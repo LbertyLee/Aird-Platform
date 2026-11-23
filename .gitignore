@@ -8,6 +8,9 @@ node_modules/
 dist/
 coverage/
 *.tsbuildinfo
+*.spec.*
+*.test.*
+**/__tests__/
 apps/web/.vite/
 apps/admin/dist/
 apps/api/dist/
