@@ -23,7 +23,13 @@ import type {
   ResearchSearchResponse,
   UploadResponse,
 } from '@agent/contracts';
-import { apiErrorMessage, getResearchFilterCatalog, getSearchModelOptions, uploadResearchFile, type SearchModelOption } from '../api/research';
+import {
+  apiErrorMessage,
+  getResearchFilterCatalog,
+  getSearchModelOptions,
+  uploadResearchFile,
+  type SearchModelOption,
+} from '../api/research';
 import {
   getResearchHistory,
   deleteResearchHistory,
@@ -37,7 +43,14 @@ import {
 import RecentSearchCharts from '../components/RecentSearchCharts';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { emptyResearchFilters } from '../filter-config';
-import { fetchDepositableLibraries, type UserKnowledgeLibrary } from '../api/knowledge';
+import {
+  fetchDepositableLibraries,
+  type UserKnowledgeLibrary,
+} from '../api/knowledge';
+import {
+  readResearchCustomOptions,
+  rememberResearchCustomOptions,
+} from '../research-custom-options';
 
 const UPLOAD_ACCEPT =
   '.txt,.md,.markdown,.html,.htm,.json,.csv,.xlsx,.xls,.pdf,.doc,.docx';
@@ -61,6 +74,12 @@ export default function ResearchPage({
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<ResearchFilters>(emptyResearchFilters);
   const [catalog, setCatalog] = useState<ResearchFilterCatalog>();
+  const [customIndicators, setCustomIndicators] = useState<string[]>(() =>
+    readResearchCustomOptions('indicators'),
+  );
+  const [customSources, setCustomSources] = useState<string[]>(() =>
+    readResearchCustomOptions('sources'),
+  );
   const [modelOptions, setModelOptions] = useState<SearchModelOption[]>([]);
   const [model, setModel] = useState('');
   const [catalogError, setCatalogError] = useState(false);
@@ -78,23 +97,36 @@ export default function ResearchPage({
   const [historyError, setHistoryError] = useState(false);
   const [analysisHistoryError, setAnalysisHistoryError] = useState(false);
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
-  const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(null);
+  const [deletingHistoryId, setDeletingHistoryId] = useState<string | null>(
+    null,
+  );
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     let active = true;
-    void getResearchFilterCatalog().then((data) => {
-      if (active) setCatalog(data);
-    }).catch(() => { if (active) setCatalogError(true); });
-    void getSearchModelOptions().then((data) => {
-      if (active) {
-        const options = data.map((option) => ({ ...option, label: option.value }));
-        setModelOptions(options);
-        setModel((current) => current || options[0]?.value || '');
-      }
-    }).catch(() => undefined);
-    return () => { active = false; };
+    void getResearchFilterCatalog()
+      .then((data) => {
+        if (active) setCatalog(data);
+      })
+      .catch(() => {
+        if (active) setCatalogError(true);
+      });
+    void getSearchModelOptions()
+      .then((data) => {
+        if (active) {
+          const options = data.map((option) => ({
+            ...option,
+            label: option.value,
+          }));
+          setModelOptions(options);
+          setModel((current) => current || options[0]?.value || '');
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
   }, []);
 
   useEffect(() => {
@@ -154,11 +186,17 @@ export default function ResearchPage({
     setLibrariesError(false);
     setFilters((current) => ({ ...current, libraryIds: [] }));
     if (session?.accessToken) {
-      void fetchDepositableLibraries().then((data) => {
-        if (active) setLibraries(data);
-      }).catch(() => { if (active) setLibrariesError(true); });
+      void fetchDepositableLibraries()
+        .then((data) => {
+          if (active) setLibraries(data);
+        })
+        .catch(() => {
+          if (active) setLibrariesError(true);
+        });
     }
-    return () => { active = false; };
+    return () => {
+      active = false;
+    };
   }, [session?.accessToken]);
 
   async function search() {
@@ -208,7 +246,10 @@ export default function ResearchPage({
     }
     onStartSearch({
       query: query.trim(),
-      filters: { ...filters, timeRanges: startYear && endYear ? [`${startYear}-${endYear}`] : [] },
+      filters: {
+        ...filters,
+        timeRanges: startYear && endYear ? [`${startYear}-${endYear}`] : [],
+      },
       mode: 'mixed',
       model: model || undefined,
       startedAt: Date.now(),
@@ -405,28 +446,148 @@ export default function ResearchPage({
             </div>
 
             <div className="filter-bar search-filter-bar restored-search-filters">
-              <Select label="模型" value={model} options={modelOptions} onChange={setModel} />
-              <MultiSelect label="国家 / 地区" value={[...filters.countries, ...filters.regions]}
-                options={[...(catalog?.countries ?? []), ...(catalog?.regions ?? [])]}
-                onChange={(values) => setFilters((current) => ({ ...current,
-                  countries: values.filter((value) => catalog?.countries.some((item) => item.value === value)),
-                  regions: values.filter((value) => catalog?.regions.some((item) => item.value === value)),
-                }))} />
-              <MultiSelect label="指定知识库" value={filters.libraryIds ?? []}
-                options={libraries.map((library) => ({ value: library.id, label: library.name }))}
-                onChange={(values) => setFilters((current) => ({ ...current, libraryIds: values }))} />
-              <MultiSelect label="指定数据源" value={filters.sources} options={catalog?.sources ?? []}
-                onChange={(values) => setFilters((current) => ({ ...current, sources: values }))} />
-              <Select label="开始年份" value={startYear} options={yearOptions} onChange={setStartYear} />
-              <Select label="结束年份" value={endYear} options={yearOptions} onChange={setEndYear} />
-              <button type="button" className="filter-reset" onClick={() => { setFilters(emptyResearchFilters()); setStartYear(''); setEndYear(''); }}>清空筛选</button>
+              <Select
+                label="模型"
+                value={model}
+                options={modelOptions}
+                onChange={setModel}
+              />
+              <MultiSelect
+                label="国家 / 地区"
+                value={[...filters.countries, ...filters.regions]}
+                options={[
+                  ...(catalog?.countries ?? []),
+                  ...(catalog?.regions ?? []),
+                ]}
+                onChange={(values) =>
+                  setFilters((current) => ({
+                    ...current,
+                    countries: values.filter((value) =>
+                      catalog?.countries.some((item) => item.value === value),
+                    ),
+                    regions: values.filter((value) =>
+                      catalog?.regions.some((item) => item.value === value),
+                    ),
+                  }))
+                }
+              />
+              <MultiSelect
+                label="指定知识库"
+                value={filters.libraryIds ?? []}
+                options={libraries.map((library) => ({
+                  value: library.id,
+                  label: library.name,
+                }))}
+                onChange={(values) =>
+                  setFilters((current) => ({ ...current, libraryIds: values }))
+                }
+              />
+              <MultiSelect
+                label="指定指标"
+                value={filters.indicators}
+                allowCustom
+                options={[
+                  ...(catalog?.indicators ?? []),
+                  ...customIndicators
+                    .filter(
+                      (value) =>
+                        !catalog?.indicators.some(
+                          (item) => item.value === value,
+                        ),
+                    )
+                    .map((value) => ({ value, label: value })),
+                ]}
+                onChange={(values) => {
+                  setFilters((current) => ({ ...current, indicators: values }));
+                  const known = new Set(
+                    catalog?.indicators.map((item) => item.value) ?? [],
+                  );
+                  setCustomIndicators(
+                    rememberResearchCustomOptions(
+                      'indicators',
+                      values.filter((value) => !known.has(value)),
+                    ),
+                  );
+                }}
+              />
+              <MultiSelect
+                label="指定数据源"
+                value={filters.sources}
+                allowCustom
+                options={[
+                  ...(catalog?.sources ?? []),
+                  ...customSources
+                    .filter(
+                      (value) =>
+                        !catalog?.sources.some((item) => item.value === value),
+                    )
+                    .map((value) => ({ value, label: value })),
+                ]}
+                onChange={(values) => {
+                  setFilters((current) => ({ ...current, sources: values }));
+                  const known = new Set(
+                    catalog?.sources.map((item) => item.value) ?? [],
+                  );
+                  setCustomSources(
+                    rememberResearchCustomOptions(
+                      'sources',
+                      values.filter((value) => !known.has(value)),
+                    ),
+                  );
+                }}
+              />
+              <Select
+                label="开始年份"
+                value={startYear}
+                options={yearOptions}
+                onChange={setStartYear}
+              />
+              <Select
+                label="结束年份"
+                value={endYear}
+                options={yearOptions}
+                onChange={setEndYear}
+              />
+              <button
+                type="button"
+                className="filter-reset"
+                onClick={() => {
+                  setFilters(emptyResearchFilters());
+                  setStartYear('');
+                  setEndYear('');
+                }}
+              >
+                清空筛选
+              </button>
             </div>
-            {librariesError && <p className="filter-load-error" role="alert">知识库选项加载失败，请刷新页面重试。</p>}
-            {catalogError && <p className="filter-load-error" role="alert">筛选选项加载失败，请刷新页面重试。</p>}
+            {librariesError && (
+              <p className="filter-load-error" role="alert">
+                知识库选项加载失败，请刷新页面重试。
+              </p>
+            )}
+            {catalogError && (
+              <p className="filter-load-error" role="alert">
+                筛选选项加载失败，请刷新页面重试。
+              </p>
+            )}
             <div className="research-prompts" aria-label="快捷预填">
               <span>快捷预填：</span>
-              {['主要经济体 2025 年 GDP 排名', '比较 2020-2025 年中美 GDP 增长率', '中国 CPI / PPI 月度走势', '全球主要经济体通胀率对比'].map((prompt) => (
-                <button type="button" key={prompt} onClick={() => { setQuery(prompt); setError(''); }}>{prompt}</button>
+              {[
+                '主要经济体 2025 年 GDP 排名',
+                '比较 2020-2025 年中美 GDP 增长率',
+                '中国 CPI / PPI 月度走势',
+                '全球主要经济体通胀率对比',
+              ].map((prompt) => (
+                <button
+                  type="button"
+                  key={prompt}
+                  onClick={() => {
+                    setQuery(prompt);
+                    setError('');
+                  }}
+                >
+                  {prompt}
+                </button>
               ))}
             </div>
           </section>
@@ -524,7 +685,11 @@ export default function ResearchPage({
           if (!pendingDeleteId) return;
           setDeletingHistoryId(pendingDeleteId);
           void deleteResearchHistory(pendingDeleteId)
-            .then(() => setHistory((current) => current.filter((row) => row.id !== pendingDeleteId)))
+            .then(() =>
+              setHistory((current) =>
+                current.filter((row) => row.id !== pendingDeleteId),
+              ),
+            )
             .catch(() => undefined)
             .finally(() => {
               setDeletingHistoryId(null);
@@ -570,18 +735,20 @@ function MultiSelect({
   value,
   options,
   onChange,
+  allowCustom = false,
 }: {
   label: string;
   value: string[];
   options: Array<{ value: string; label: string }>;
   onChange: (value: string[]) => void;
+  allowCustom?: boolean;
 }) {
   return (
     <label className="research-filter-select">
       <span className="filter-select-label">{label}</span>
       <AntdSelect
         aria-label={label}
-        mode="multiple"
+        mode={allowCustom ? 'tags' : 'multiple'}
         value={value}
         showSearch
         optionFilterProp="label"
@@ -590,10 +757,15 @@ function MultiSelect({
         maxTagCount="responsive"
         allowClear
         suffixIcon={<ChevronDown size={15} />}
-        onChange={(nextValue) => onChange(Array.isArray(nextValue) ? nextValue : [])}
+        onChange={(nextValue) =>
+          onChange(Array.isArray(nextValue) ? nextValue : [])
+        }
       />
     </label>
   );
 }
 
-const yearOptions = Array.from({ length: 301 }, (_, index) => { const year = String(1900 + index); return { value: year, label: year }; });
+const yearOptions = Array.from({ length: 301 }, (_, index) => {
+  const year = String(1900 + index);
+  return { value: year, label: year };
+});

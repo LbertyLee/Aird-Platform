@@ -88,6 +88,8 @@ export type AiQueryOptions = {
   skipBranchAnswer?: boolean;
   /** Shared retrieval/extraction constraints from prepareQuery. */
   plan?: ResearchQueryPlan;
+  /** Public structured observations already present in the persistent cache. */
+  cachedEvidence?: string[];
 };
 
 export type AiQueryResult = {
@@ -275,8 +277,10 @@ export class AiQueryService {
             ? QueryRouteType.hybrid
             : QueryRouteType.semantic;
 
-      const evidenceBlocks: string[] = [];
-      let evidenceCount = 0;
+      const evidenceBlocks = (options?.cachedEvidence ?? []).map(
+        (evidence, index) => `[E${index + 1}] 数据库结构化缓存\n${evidence}`,
+      );
+      let evidenceCount = evidenceBlocks.length;
 
       const parallelMixedRetrieval =
         mode === 'mixed' &&
@@ -942,9 +946,7 @@ export class AiQueryService {
           uniqueExaResults.map((r) => {
             const body = r.officialData?.length
               ? formatOfficialRows(r.officialData)
-              : [r.description, ...r.extraSnippets]
-                  .filter(Boolean)
-                  .join('\n');
+              : [r.description, ...r.extraSnippets].filter(Boolean).join('\n');
             const relevance = scoreDocumentRelevance(
               `${r.title}\n${body}`,
               plan,

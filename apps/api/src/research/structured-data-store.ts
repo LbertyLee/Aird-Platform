@@ -87,6 +87,10 @@ function isObservation(row: ObservationRow): boolean {
     'indicatorEnglish',
     'indicatorChinese',
     'indicatorNameZh',
+    '指标（英文）',
+    '指标（中文）',
+    '数据指标来源机构',
+    '数据指标来源项目',
     'indicatorCode',
     'indicator',
     'dataValue',
@@ -97,6 +101,9 @@ function isObservation(row: ObservationRow): boolean {
     'year',
     'Year',
     '国别地区',
+    '起始时间',
+    '截至时间',
+    '数据来源网址',
     '数据值',
   ].some((key) => row[key] != null);
 }
@@ -158,8 +165,8 @@ function booleanValue(
 ): boolean | undefined {
   const value = firstValue(row, keys);
   if (typeof value === 'boolean') return value;
-  if (value === 'true') return true;
-  if (value === 'false') return false;
+  if (value === 'true' || value === '是') return true;
+  if (value === 'false' || value === '否') return false;
   return undefined;
 }
 
@@ -169,6 +176,7 @@ function toObservationInput(
   rowIndex: number,
   namespace: Namespace,
   indicatorNames: Map<string, string>,
+  defaultIsPublic?: boolean,
 ): Prisma.StructuredDataObservationCreateManyInput {
   const year = ['year', 'Year', '年份'];
   const dataValue = firstValue(row, ['dataValue', 'value', '数据值']);
@@ -177,6 +185,7 @@ function toObservationInput(
     'indicatorCode',
     'code',
     'indicatorEnglish',
+    '指标（英文）',
   ]
     .map((key) => stringValue(row, [key]))
     .filter((value): value is string => !!value);
@@ -185,11 +194,13 @@ function toObservationInput(
     'region',
     'country',
     'entity',
+    '国别地区',
     '地区',
     '国家',
   ]);
   const rowIndicatorName = stringValue(row, [
     'indicatorEnglish',
+    '指标（英文）',
     'indicator',
     'indicatorName',
   ]);
@@ -205,6 +216,7 @@ function toObservationInput(
       .find((name) => !!name);
   const annotations = firstValue(row, [
     'annotations',
+    '其它数据标注',
     'otherMetadata',
     'metadata',
   ]);
@@ -217,6 +229,7 @@ function toObservationInput(
     namespace,
     indicatorEnglish:
       stringValue(row, ['indicatorEnglish']) ??
+      stringValue(row, ['指标（英文）']) ??
       indicatorCode ??
       (rowIndicatorName && !containsChinese(rowIndicatorName)
         ? rowIndicatorName
@@ -225,42 +238,66 @@ function toObservationInput(
     sourceOrganization: stringValue(row, [
       'sourceOrganization',
       'dataSourceOrganization',
+      '数据指标来源机构',
       'organization',
       'source',
     ]),
-    sourceProject: stringValue(row, ['sourceProject', 'project', 'revision']),
+    sourceProject: stringValue(row, [
+      'sourceProject',
+      '数据指标来源项目',
+      'project',
+      'revision',
+    ]),
     region: canonicalRegion(region),
-    regionType: stringValue(row, ['regionType', 'areaType']),
-    parentRegion: stringValue(row, ['parentRegion', 'parentArea']),
-    startTime: integerValue(row, ['startTime', 'startYear', ...year]),
-    endTime: integerValue(row, ['endTime', 'endYear', ...year]),
+    regionType: stringValue(row, [
+      'regionType',
+      '国别地区指标类型',
+      'areaType',
+    ]),
+    parentRegion: stringValue(row, ['parentRegion', '上级地区', 'parentArea']),
+    startTime: integerValue(row, [
+      'startTime',
+      'startYear',
+      '起始时间',
+      ...year,
+    ]),
+    endTime: integerValue(row, ['endTime', 'endYear', '截至时间', ...year]),
     timeIndicatorType: stringValue(row, [
       'timeIndicatorType',
+      '时间指标类型',
       'timeType',
       'estimateType',
     ]),
     ...(dataValue !== undefined
       ? { dataValue: dataValue as Prisma.InputJsonValue }
       : {}),
-    unit: stringValue(row, ['unit', '数据单位']),
-    sourceUrl: stringValue(row, ['sourceUrl', 'url']),
+    unit: stringValue(row, ['unit', '单位', '数据单位']),
+    sourceUrl: stringValue(row, ['sourceUrl', '数据来源网址', 'url']),
     publishedAt: stringValue(row, [
       'publishedAt',
+      '数据发布时间',
       'sourcePublishedAt',
       'publicationDate',
     ]),
     indicatorExplanation: stringValue(row, [
       'indicatorExplanation',
+      '数据指标解释',
       'description',
     ]),
-    inputBy: stringValue(row, ['inputBy', 'createdBy']) ?? 'system',
-    inputAt: dateValue(row, ['inputAt', 'createdAt']) ?? new Date(),
-    isPublic: booleanValue(row, ['isPublic', 'shared']),
-    dataOwner: stringValue(row, ['dataOwner', 'owner']),
+    inputBy:
+      stringValue(row, ['inputBy', '数据输入者', 'createdBy']) ?? 'system',
+    inputAt:
+      dateValue(row, ['inputAt', '数据输入时间', 'createdAt']) ?? new Date(),
+    isPublic:
+      booleanValue(row, ['isPublic', '是否公共数据', 'shared']) ??
+      defaultIsPublic,
+    dataOwner: stringValue(row, ['dataOwner', '数据所有人', 'owner']),
     lastModifiedBy:
-      stringValue(row, ['lastModifiedBy', 'updatedBy']) ?? 'system',
+      stringValue(row, ['lastModifiedBy', '数据最后修改人', 'updatedBy']) ??
+      'system',
     lastModifiedAt:
-      dateValue(row, ['lastModifiedAt', 'updatedAt']) ?? new Date(),
+      dateValue(row, ['lastModifiedAt', '数据最后修改时间', 'updatedAt']) ??
+      new Date(),
     ...(annotations !== undefined
       ? { annotations: annotations as Prisma.InputJsonValue }
       : {}),
@@ -421,6 +458,28 @@ export class StructuredDataStore {
           where: { recordId: record.id },
         });
         const rows = observationRows(data);
+        const root =
+          data && typeof data === 'object' && !Array.isArray(data)
+            ? (data as Record<string, unknown>)
+            : {};
+        const metadata =
+          root.metadata &&
+          typeof root.metadata === 'object' &&
+          !Array.isArray(root.metadata)
+            ? (root.metadata as Record<string, unknown>)
+            : {};
+        const defaultIsPublic =
+          typeof root.isPublic === 'boolean'
+            ? root.isPublic
+            : typeof metadata.isPublic === 'boolean'
+              ? metadata.isPublic
+              : namespace === 'remote' ||
+                  root.origin === 'exa' ||
+                  metadata.knowledgeScope === 'platform_public' ||
+                  metadata.provider === 'official-api' ||
+                  metadata.provider === 'world-bank-api'
+                ? true
+                : undefined;
         const indicatorCodes = [
           ...new Set(
             rows.flatMap((row) =>
@@ -458,7 +517,15 @@ export class StructuredDataStore {
             index,
             namespace,
             indicatorNames,
+            defaultIsPublic,
           );
+          const trustedOwner =
+            stringValue(root, ['dataOwner']) ??
+            stringValue(metadata, ['dataOwner']);
+          if (trustedOwner) {
+            normalized.dataOwner = trustedOwner;
+            normalized.isPublic = defaultIsPublic ?? false;
+          }
           const regionInput = stringValue(row, [
             'region',
             'country',
@@ -468,11 +535,7 @@ export class StructuredDataStore {
           ]);
           const isCanonicalRegion =
             !!regionInput && regionInput.trim() === normalized.region;
-          const dedupeKey = observationDedupeKey(
-            normalized,
-            record.id,
-            index,
-          );
+          const dedupeKey = observationDedupeKey(normalized, record.id, index);
           const current = distinctRows.get(dedupeKey);
           if (!current || (isCanonicalRegion && !current.canonicalRegion)) {
             distinctRows.set(dedupeKey, {

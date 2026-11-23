@@ -88,7 +88,7 @@ export class ResearchPlanningGraphService {
           message: '意图解析完成，正在规划检索来源',
         });
         const catalogStartedAt = Date.now();
-        const sources = await this.prisma.dataset.findMany({
+        const configuredSources = await this.prisma.dataset.findMany({
           where: {
             deletedAt: null,
             status: 'active',
@@ -100,6 +100,19 @@ export class ResearchPlanningGraphService {
           },
           select: { name: true, websiteUrl: true },
         });
+        const userSources = filters.sources.flatMap((value) => {
+          const websiteUrl = publicResearchWebsite(value);
+          return websiteUrl ? [{ name: value, websiteUrl }] : [];
+        });
+        const sources = [
+          ...configuredSources,
+          ...userSources.filter(
+            (source) =>
+              !configuredSources.some(
+                (configured) => configured.name === source.name,
+              ),
+          ),
+        ];
         this.logger.log(
           `Planning sourceCatalog durationMs=${Date.now() - catalogStartedAt} sourceCount=${sources.length}`,
         );

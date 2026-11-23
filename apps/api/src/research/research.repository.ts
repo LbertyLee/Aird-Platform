@@ -10,6 +10,8 @@ import {
 import { PrismaService } from '../infrastructure/prisma/prisma.service';
 import type { CreateSourceInput, SourceEntity } from './research.types';
 import type { WorldBankQueryCriteria } from './world-bank-data.service';
+import { StructuredDataStore } from './structured-data-store';
+import { researchSourceMatchesFilter } from './research-source-priority';
 import {
   browsableExternalUrl,
   externalUrlLookupVariants,
@@ -56,6 +58,7 @@ export class ResearchRepository {
   private readonly memorySources = new Map<string, SourceEntity>();
   private readonly memoryRuns = new Map<string, MemoryRun>();
   private readonly memoryBranchCache = new Map<string, MemoryBranchCache>();
+  private readonly structuredDataStore: StructuredDataStore;
   private useMemory: boolean;
   private readonly allowMemoryFallback: boolean;
 
@@ -64,6 +67,12 @@ export class ResearchRepository {
     config: ConfigService,
   ) {
     this.useMemory = config.get('STORAGE_DRIVER') === 'memory';
+    this.structuredDataStore = new StructuredDataStore(
+      undefined,
+      undefined,
+      (message) => this.logger.warn(message),
+      prisma,
+    );
     this.allowMemoryFallback =
       config.get<boolean>('STORAGE_FALLBACK_TO_MEMORY') ?? false;
   }
@@ -206,6 +215,30 @@ export class ResearchRepository {
         return source;
       },
     );
+    if (
+      !this.useMemory &&
+      source.storageType === 'structured' &&
+      source.structuredData != null
+    ) {
+      try {
+        await this.structuredDataStore.write('sources', source.id, {
+          sourceId: source.id,
+          origin: source.origin,
+          dataOwner: source.metadata?.dataOwner,
+          isPublic: source.metadata?.isPublic === true,
+          title: source.title,
+          sourceUrl: source.sourceUrl,
+          mimeType: source.mimeType,
+          recordCount: source.recordCount,
+          metadata: source.metadata,
+          structuredData: source.structuredData,
+        });
+      } catch (error) {
+        this.logger.warn(
+          `Structured source cache write failed: ${this.errorMessage(error)}`,
+        );
+      }
+    }
     return source;
   }
 
@@ -470,6 +503,168 @@ export class ResearchRepository {
         return filter(sources.map((source) => this.mapSource(source)));
       },
       () => filter([...this.memorySources.values()]),
+    );
+  }
+
+  async findCachedStructuredSources(criteria: {
+    indicators: string[];
+    regions: string[];
+    timeRanges: string[];
+    sources?: string[];
+    userId?: string;
+  }): Promise<SourceEntity[]> {
+    const indicators = [
+      ...new Set(
+        criteria.indicators.map((value) => value.trim()).filter(Boolean),
+      ),
+    ].slice(0, 20);
+    if (!indicators.length || this.useMemory) return [];
+    const regions = [
+      ...new Set(criteria.regions.map((value) => value.trim()).filter(Boolean)),
+    ].slice(0, 20);
+    const ranges = criteria.timeRanges.flatMap((range) => {
+      const match = range.match(/^(-?\d{1,4})(?:\s*[-–至]\s*(-?\d{1,4}))?$/);
+      if (!match) return [];
+      const start = Number(match[1]);
+      const end = match[2] == null ? start : Number(match[2]);
+      return start <= end ? [{ start, end }] : [{ start: end, end: start }];
+    });
+    const where: Prisma.StructuredDataObservationWhereInput = {
+      namespace: { in: ['sources', 'extractions'] },
+      ...(criteria.userId
+        ? {
+            OR: [
+              { isPublic: true },
+              { isPublic: false, dataOwner: criteria.userId },
+            ],
+          }
+        : { isPublic: true }),
+      AND: [
+        {
+          OR: indicators.flatMap((indicator) => [
+            { indicatorEnglish: { contains: indicator, mode: 'insensitive' } },
+            { indicatorChinese: { contains: indicator, mode: 'insensitive' } },
+          ]),
+        },
+        ...(regions.length
+          ? [
+              {
+                OR: regions.map((region) => ({
+                  region: { contains: region, mode: 'insensitive' as const },
+                })),
+              },
+            ]
+          : []),
+        ...(ranges.length
+          ? [
+              {
+                OR: ranges.map(({ start, end }) => ({
+                  startTime: { lte: end },
+                  endTime: { gte: start },
+                })),
+              },
+            ]
+          : []),
+      ],
+    };
+    return this.withStorage(
+      async () => {
+        const observations =
+          await this.prisma.structuredDataObservation.findMany({
+            where,
+            include: {
+              record: {
+                select: { data: true, namespace: true, updatedAt: true },
+              },
+            },
+            orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+            take: 500,
+          });
+        const groups = new Map<string, typeof observations>();
+        for (const observation of observations) {
+          const group = groups.get(observation.recordId) ?? [];
+          group.push(observation);
+          groups.set(observation.recordId, group);
+        }
+        const sources = [...groups.entries()].flatMap(
+          ([recordId, rows]): SourceEntity[] => {
+            const recordData = rows[0].record.data;
+            const wrapper =
+              recordData &&
+              typeof recordData === 'object' &&
+              !Array.isArray(recordData)
+                ? (recordData as Record<string, unknown>)
+                : {};
+            const sourceRows = rows.map((row) => ({
+              ...(row.rawData &&
+              typeof row.rawData === 'object' &&
+              !Array.isArray(row.rawData)
+                ? row.rawData
+                : {}),
+              indicatorEnglish: row.indicatorEnglish,
+              indicatorChinese: row.indicatorChinese,
+              region: row.region,
+              startTime: row.startTime,
+              endTime: row.endTime,
+              dataValue: row.dataValue,
+              unit: row.unit,
+              sourceOrganization: row.sourceOrganization,
+              sourceUrl: row.sourceUrl,
+            }));
+            const structuredData = sourceRows;
+            const title =
+              typeof wrapper.title === 'string'
+                ? wrapper.title
+                : `已复用结构化数据（${rows[0].record.namespace}）`;
+            const textContent = JSON.stringify(structuredData);
+            const sourceUrl =
+              typeof wrapper.sourceUrl === 'string'
+                ? wrapper.sourceUrl
+                : (rows.find((row) => row.sourceUrl)?.sourceUrl ?? null);
+            if (typeof wrapper.sourceId !== 'string') return [];
+            return [
+              {
+                id: wrapper.sourceId,
+                title: `${title}（数据库命中）`,
+                origin:
+                  wrapper.origin === 'exa'
+                    ? 'exa'
+                    : wrapper.origin === 'upload'
+                      ? 'upload'
+                      : 'local',
+                storageType: 'structured',
+                sourceUrl,
+                mimeType:
+                  typeof wrapper.mimeType === 'string'
+                    ? wrapper.mimeType
+                    : 'application/json',
+                excerpt: textContent.slice(0, 320),
+                recordCount: rows.length,
+                createdAt: rows[0].record.updatedAt.toISOString(),
+                textContent,
+                structuredData,
+                metadata: {
+                  ...(wrapper.metadata &&
+                  typeof wrapper.metadata === 'object' &&
+                  !Array.isArray(wrapper.metadata)
+                    ? (wrapper.metadata as Record<string, unknown>)
+                    : {}),
+                  cacheHit: true,
+                  cacheRecordId: recordId,
+                  originalProvider: (
+                    wrapper.metadata as Record<string, unknown> | undefined
+                  )?.provider,
+                  provider: 'structured-data-cache',
+                },
+              },
+            ];
+          },
+        );
+        return sources.filter((source) =>
+          researchSourceMatchesFilter(source, criteria.sources ?? []),
+        );
+      },
+      () => [],
     );
   }
 

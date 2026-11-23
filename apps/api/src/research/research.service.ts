@@ -49,6 +49,7 @@ import {
   toResearchSourceResponse,
 } from './query-evidence-sources.mapper';
 import { WorldBankDataService } from './world-bank-data.service';
+import { sortResearchSources } from './research-source-priority';
 import {
   SiteDataDiscoveryService,
   needsStructuredDiscovery,
@@ -124,6 +125,8 @@ export class ResearchService {
       structuredData: parsed.structuredData,
       metadata: {
         ...parsed.metadata,
+        dataOwner: actorId,
+        isPublic: false,
         originalName: file.originalname,
         size: file.size,
         storageMode: this.repository.storageMode,
@@ -397,10 +400,30 @@ export class ResearchService {
     });
 
     try {
+      const cachedSourcesBeforeSearch =
+        await this.repository.findCachedStructuredSources({
+          indicators: uniqueStrings([
+            ...normalizedFilters.indicators,
+            ...legacyPlan.indicators,
+          ]),
+          regions: uniqueStrings([
+            ...normalizedFilters.countries,
+            ...normalizedFilters.regions,
+            ...legacyPlan.countries,
+            ...legacyPlan.regions,
+          ]),
+          timeRanges: legacyPlan.timeRanges,
+          sources: normalizedFilters.sources,
+        });
       const result = await this.aiQuery.execute(
         normalizedQuery,
         normalizedFilters,
         resolvedMode,
+        {
+          cachedEvidence: cachedSourcesBeforeSearch.map(
+            (source) => `${source.title}\n${source.textContent.slice(0, 4000)}`,
+          ),
+        },
       );
       const mappedSources = await mapQueryEvidenceToSources(
         await this.prisma.queryEvidence.findMany({
@@ -409,11 +432,37 @@ export class ResearchService {
         }),
         { repository: this.repository, prisma: this.prisma },
       );
+      const plan = this.semanticToPlan(result.resolution, legacyPlan);
+      const cachedSourcesAfterPlanning =
+        await this.repository.findCachedStructuredSources({
+          indicators: uniqueStrings([
+            ...normalizedFilters.indicators,
+            ...plan.indicators,
+          ]),
+          regions: uniqueStrings([
+            ...normalizedFilters.countries,
+            ...normalizedFilters.regions,
+            ...plan.countries,
+            ...plan.regions,
+          ]),
+          timeRanges: plan.timeRanges,
+          sources: normalizedFilters.sources,
+        });
+      const cachedSources = this.dedupeSources([
+        ...cachedSourcesBeforeSearch,
+        ...cachedSourcesAfterPlanning,
+      ]);
       const sources = await this.hydrateStructuredSources(
         mappedSources,
         normalizedQuery,
       );
-      const plan = this.semanticToPlan(result.resolution, legacyPlan);
+      const cacheIds = new Set(cachedSources.map((source) => source.id));
+      const prioritizedSources = sortResearchSources(
+        this.dedupeSources([
+          ...cachedSources,
+          ...sources.filter((source) => !cacheIds.has(source.id)),
+        ]),
+      );
       const usedExa = result.stages.some(
         (stage) => stage.key === 'exa' && stage.status === 'completed',
       );
@@ -421,11 +470,11 @@ export class ResearchService {
 
       await this.repository.completeRun({
         id: runId,
-        matchedLocally: sources.length > 0,
+        matchedLocally: prioritizedSources.length > 0,
         usedExa,
-        sourceIds: sources.map((source) => source.id),
+        sourceIds: prioritizedSources.map((source) => source.id),
         sourceScores: Object.fromEntries(
-          sources
+          prioritizedSources
             .filter((source) => source.score !== undefined)
             .map((source) => [source.id, source.score!]),
         ),
@@ -435,13 +484,15 @@ export class ResearchService {
           runId,
           query: normalizedQuery,
           mode: resolvedMode,
-          matchedLocally: sources.length > 0,
+          matchedLocally: prioritizedSources.length > 0,
           usedExa,
           exaConfigured: this.exa.configured,
           cacheHit: false,
           cachedAt: null,
           plan,
-          sources: sources.map((source) => this.toResponseSource(source)),
+          sources: prioritizedSources.map((source) =>
+            this.toResponseSource(source),
+          ),
           stages: result.stages,
           answer: result.answer,
           aiQueryId: result.aiQueryId,
@@ -452,13 +503,15 @@ export class ResearchService {
         runId,
         query: normalizedQuery,
         mode: resolvedMode,
-        matchedLocally: sources.length > 0,
+        matchedLocally: prioritizedSources.length > 0,
         usedExa,
         exaConfigured: this.exa.configured,
         cacheHit: false,
         cachedAt: null,
         plan,
-        sources: sources.map((source) => this.toResponseSource(source)),
+        sources: prioritizedSources.map((source) =>
+          this.toResponseSource(source),
+        ),
         stages: result.stages,
         answer: result.answer,
         aiQueryId: result.aiQueryId,

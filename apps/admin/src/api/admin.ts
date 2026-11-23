@@ -153,6 +153,36 @@ export async function fetchStructuredObservations(params: {
     )
   ).data;
 }
+export async function exportStructuredObservations(params: {
+  namespace?: string;
+  keyword?: string;
+}) {
+  const response = await http.get<Blob>(
+    '/admin/structured-data/observations/export',
+    { params, responseType: 'blob' },
+  );
+  if (response.data.type.includes('application/json')) {
+    const text = await response.data.text();
+    let message = '导出失败';
+    try {
+      const parsed = JSON.parse(text) as { message?: string | string[] };
+      message = Array.isArray(parsed.message)
+        ? parsed.message.join('; ')
+        : parsed.message || message;
+    } catch {
+      // Keep the generic message if the response is not JSON.
+    }
+    throw new Error(message);
+  }
+  const url = URL.createObjectURL(response.data);
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `structured-data-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  URL.revokeObjectURL(url);
+}
 export async function fetchStructuredObservationDetail(id: string) {
   return (
     await http.get<StructuredObservationDetail>(

@@ -142,7 +142,8 @@ export class DeepSeekChatService {
 
   /** Parsing and source selection need short structured answers, not a thinking trace. */
   private fastPlanningParameters(): { enable_thinking?: false } {
-    const host = new URL(this.config.getOrThrow<string>('OPENAI_BASE_URL')).hostname;
+    const host = new URL(this.config.getOrThrow<string>('OPENAI_BASE_URL'))
+      .hostname;
     return /^qwen/i.test(this.selectedModel(this.model)) &&
       /^dashscope(?:-intl|-us)?\.aliyuncs\.com$/i.test(host)
       ? { enable_thinking: false }
@@ -280,9 +281,11 @@ export class DeepSeekChatService {
                 '9. discovery.entities最多32个，metrics、dimensions、dataNeeds各最多8个，必须服务于用户问题，不要任意扩展主题。用户指定的筛选条件优先。',
                 '10. 集合型对象（如主要经济体、G7、G20、新兴经济体）也是有效研究范围，不能因目录没有同名实体就丢弃。先解释采用的范围，再展开具体国家或地区；目录内成员用entityCodes，目录外成员用discovery.entities，不要把集合名称当成具体国家。显式指定的国家、范围和排除条件优先，不能擅自扩大。',
                 '11. entityGroups记录集合的name、basis（选择依据或默认口径）和members（具体成员名称）。主要经济体未指定口径时，以名义GDP规模和全球经济影响力给出通常的10至15个候选经济体；不能宣称这些候选就是指定年份的前十排名。排名、最新成员及数值要在dataNeeds里注明需要权威来源核实。没有集合型对象时entityGroups为空数组。',
-                ...(options.expandEntityGroups ? [
-                  '12. 上次解析遗漏了集合成员。这次重点完成集合展开，返回具体成员和entityGroups；不要仅返回“主要经济体”等集合名。不能确定精确名单时提供有依据的候选范围，说明不确定性，不要生成GDP数值。',
-                ] : []),
+                ...(options.expandEntityGroups
+                  ? [
+                      '12. 上次解析遗漏了集合成员。这次重点完成集合展开，返回具体成员和entityGroups；不要仅返回“主要经济体”等集合名。不能确定精确名单时提供有依据的候选范围，说明不确定性，不要生成GDP数值。',
+                    ]
+                  : []),
                 'JSON schema:',
                 '{"intent":"metric_query","confidence":0.9,"metricCodes":[],"entityCodes":[],"conceptCodes":[],"dimensionCodes":[],"entityGroups":[{"name":"集合名称","basis":"范围选择依据，成员仍需核实","members":["具体国家"]}],"time":{"type":"RANGE","start":"2020","end":"2025"},"discovery":{"metrics":[],"entities":[],"dimensions":[],"dataNeeds":[],"websites":[]},"rationale":"..."}',
               ].join('\n'),
@@ -548,13 +551,21 @@ export class DeepSeekChatService {
         ? obj.entityGroups.slice(0, 4).flatMap((value: unknown) => {
             if (!value || typeof value !== 'object') return [];
             const group = value as Record<string, unknown>;
-            const name = typeof group.name === 'string' ? group.name.trim().slice(0, 100) : '';
+            const name =
+              typeof group.name === 'string'
+                ? group.name.trim().slice(0, 100)
+                : '';
             if (!name) return [];
-            return [{
-              name,
-              basis: typeof group.basis === 'string' ? group.basis.trim().slice(0, 500) : '',
-              members: strings(group.members, 32),
-            }];
+            return [
+              {
+                name,
+                basis:
+                  typeof group.basis === 'string'
+                    ? group.basis.trim().slice(0, 500)
+                    : '',
+                members: strings(group.members, 32),
+              },
+            ];
           })
         : [],
       discovery: {
@@ -708,7 +719,7 @@ export class DeepSeekChatService {
           {
             role: 'system',
             content:
-              '你是面向中国用户的严谨数据研究助手。只能使用与问题中实体、指标、时间范围一致的证据回答；无关证据忽略并说明证据不足。不得编造数值或来源。引用证据时使用 [E1]、[E2] 编号。无论来源是中文还是英文，回答均用简洁的简体中文，英文指标首次出现给出中文名称。保留原始币种、单位、年份和统计口径，不擅自换汇或把总量、人均、实际值、名义值和增速混同；原文证据与链接保留以便核验。',
+              '你是面向中国用户的严谨数据研究助手。只能使用与问题中地区/国家、指标、时间范围一致的证据回答；无关证据忽略并说明证据不足。不得编造数值或来源。引用证据时使用 [E1]、[E2] 编号。若用户指定来源，优先按指定来源取数；未指定来源且不同来源数值冲突时，优先级为国际组织、国家来源、其它来源、本地上传。不得覆盖或平均冲突值，应说明采用的来源、冲突来源及差异并分别引用。来源包含单位、定义或统计口径差异时不得直接比较。无论来源是中文还是英文，回答均用简洁的简体中文，英文指标首次出现给出中文名称。保留原始币种、单位、年份、统计口径和来源链接以便核验。',
           },
           {
             role: 'user',

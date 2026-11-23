@@ -81,10 +81,11 @@ export function toResearchSourceResponse(
       : undefined;
   const libraryName =
     typeof metadata.libraryName === 'string' ? metadata.libraryName : undefined;
-  const officialRows =
+  const structuredPreviewRows =
     Array.isArray(source.structuredData) &&
     (typeof metadata.analysisProvider === 'string' ||
-      metadata.provider === 'official-api')
+      metadata.provider === 'official-api' ||
+      metadata.provider === 'structured-data-cache')
       ? source.structuredData
           .slice(0, 5)
           .filter(
@@ -92,14 +93,33 @@ export function toResearchSourceResponse(
               Boolean(row) && typeof row === 'object' && !Array.isArray(row),
           )
           .map((row) => {
-            const entity = String(row.country ?? row.entity ?? '');
-            const year = String(row.year ?? row.period ?? '');
-            const metric = String(
-              row.indicator ?? row.indicatorName ?? row.indicatorCode ?? '数据',
+            const entity = String(
+              row.region ?? row.country ?? row.entity ?? row['国别地区'] ?? '',
             );
-            const value = String(row.value ?? '');
-            const unit = String(row.unit ?? '');
-            return `${entity}${year ? ` ${year}年` : ''} ${metric}：${value}${unit ? ` ${unit}` : ''}`.trim();
+            const start = String(
+              row.startTime ?? row.year ?? row.period ?? row['起始时间'] ?? '',
+            );
+            const end = String(row.endTime ?? row['截至时间'] ?? start);
+            const time = start && end !== start ? `${start}-${end}` : start;
+            const metric = String(
+              row.indicator ??
+                row.indicatorName ??
+                row.indicatorCode ??
+                row.indicatorEnglish ??
+                row.indicatorChinese ??
+                row['指标（中文）'] ??
+                '数据',
+            );
+            const value = String(
+              row.value ?? row.dataValue ?? row['数据值'] ?? '',
+            );
+            const unit = String(row.unit ?? row['单位'] ?? '');
+            const organization = String(
+              row.sourceOrganization ?? row['数据指标来源机构'] ?? '',
+            );
+            const url = String(row.sourceUrl ?? row['数据来源网址'] ?? '');
+            const attribution = [organization, url].filter(Boolean).join(' · ');
+            return `${entity}${time ? ` ${time}` : ''} ${metric}：${value}${unit ? ` ${unit}` : ''}${attribution ? `（来源：${attribution}）` : ''}`.trim();
           })
           .join('；')
       : '';
@@ -111,7 +131,7 @@ export function toResearchSourceResponse(
     storageType: source.storageType,
     sourceUrl: source.sourceUrl,
     mimeType: source.mimeType,
-    excerpt: officialRows || source.excerpt,
+    excerpt: structuredPreviewRows || source.excerpt,
     recordCount: source.recordCount,
     structuredData: source.structuredData,
     score: source.score,
@@ -224,6 +244,12 @@ export async function mapQueryEvidenceToSources(
           evidenceId: item.id,
           evidenceType: item.evidenceType,
           ...metadata,
+          ...(!isExternal && deps.userId
+            ? {
+                dataOwner: deps.userId,
+                isPublic: knowledgeScope === 'platform_public',
+              }
+            : {}),
           ...(isKnowledgeVector && item.sourceId
             ? { knowledgeItemId: item.sourceId }
             : {}),

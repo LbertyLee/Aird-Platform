@@ -31,7 +31,10 @@ import {
 } from '../../research/exa-content-hydration.service';
 import type { SourceEntity } from '../../research/research.types';
 import { KnowledgeAccessScopeService } from '../knowledge/knowledge-access-scope.service';
-import type { CreateAnalysisSessionDto, AnalysisReportEditDto } from './dto/analysis-session.dto';
+import type {
+  CreateAnalysisSessionDto,
+  AnalysisReportEditDto,
+} from './dto/analysis-session.dto';
 import { DeepSeekChatService } from '../../infrastructure/ai/deepseek-chat.service';
 import type { LlmExtractionTrace } from '../../infrastructure/ai/deepseek-chat.service';
 import type {
@@ -355,7 +358,14 @@ export class AnalysisSessionService {
     const dataset = validatePresentation(scopedDatasets, presentation);
     let visualReport: AnalysisVisualReport | undefined = session.visualReport;
     if (generateReport) {
-      visualReport = buildVisualReport(dataset, presentation, session.warnings, scopedDatasets.find((item) => item.id === presentation.comparisonDatasetIds?.[0]));
+      visualReport = buildVisualReport(
+        dataset,
+        presentation,
+        session.warnings,
+        scopedDatasets.find(
+          (item) => item.id === presentation.comparisonDatasetIds?.[0],
+        ),
+      );
     }
     const {
       id: _id,
@@ -382,19 +392,61 @@ export class AnalysisSessionService {
     const session = await this.get(userId, id);
     const report = session.visualReport;
     if (!report) throw new BadRequestException('请先生成分析报告。');
-    const datasets = report.presentation.sourceIds ? buildVisualDatasets({ ...session, observations: session.observations.filter((item) => report.presentation.sourceIds!.includes(item.sourceId)) }) : session.visualDatasets;
-    const allowedIds = [report.presentation.datasetId, ...(report.presentation.comparisonDatasetIds ?? [])];
-    const primary = datasets.find((item) => item.id === report.presentation.datasetId);
-    const periods = report.presentation.periods ?? primary?.periods.slice(primary.periods.indexOf(report.presentation.startPeriod), primary.periods.indexOf(report.presentation.endPeriod) + 1) ?? [];
+    const datasets = report.presentation.sourceIds
+      ? buildVisualDatasets({
+          ...session,
+          observations: session.observations.filter((item) =>
+            report.presentation.sourceIds!.includes(item.sourceId),
+          ),
+        })
+      : session.visualDatasets;
+    const allowedIds = [
+      report.presentation.datasetId,
+      ...(report.presentation.comparisonDatasetIds ?? []),
+    ];
+    const primary = datasets.find(
+      (item) => item.id === report.presentation.datasetId,
+    );
+    const periods =
+      report.presentation.periods ??
+      primary?.periods.slice(
+        primary.periods.indexOf(report.presentation.startPeriod),
+        primary.periods.indexOf(report.presentation.endPeriod) + 1,
+      ) ??
+      [];
     const keys = new Set<string>();
     for (const edit of dto.edits) {
       const key = JSON.stringify([edit.datasetId, edit.entity, edit.period]);
-      if (!allowedIds.includes(edit.datasetId) || !report.presentation.entities.includes(edit.entity) || !periods.includes(edit.period) || keys.has(key)) throw new BadRequestException('报告表格修改包含无效或重复的单元格。');
+      if (
+        !allowedIds.includes(edit.datasetId) ||
+        !report.presentation.entities.includes(edit.entity) ||
+        !periods.includes(edit.period) ||
+        keys.has(key)
+      )
+        throw new BadRequestException('报告表格修改包含无效或重复的单元格。');
       keys.add(key);
     }
-    const { id: _id, createdAt: _createdAt, visualDatasets: _datasets, ...result } = session;
-    const visualReport = { ...report, title: dto.title, sections: dto.sections, edits: dto.edits };
-    const saved = await this.prisma.analysisSession.updateMany({ where: { id, userId }, data: { resultJson: { ...result, visualReport } as unknown as Prisma.InputJsonValue } });
+    const {
+      id: _id,
+      createdAt: _createdAt,
+      visualDatasets: _datasets,
+      ...result
+    } = session;
+    const visualReport = {
+      ...report,
+      title: dto.title,
+      sections: dto.sections,
+      edits: dto.edits,
+    };
+    const saved = await this.prisma.analysisSession.updateMany({
+      where: { id, userId },
+      data: {
+        resultJson: {
+          ...result,
+          visualReport,
+        } as unknown as Prisma.InputJsonValue,
+      },
+    });
     if (!saved.count) throw new NotFoundException('分析会话不存在或无权访问。');
     return { ...session, visualReport };
   }
@@ -840,6 +892,20 @@ export class AnalysisSessionService {
         ...(isPublicSource ? {} : { sourceId: source.id }),
         ...extractionContext,
       });
+      const scopeForCache = (
+        value: Awaited<ReturnType<DeepSeekChatService['extractIndicators']>>,
+      ): Awaited<ReturnType<DeepSeekChatService['extractIndicators']>> =>
+        Object.assign(value, {
+          isPublic:
+            isPublicSource ||
+            source.metadata?.knowledgeScope === 'platform_public',
+          dataOwner: source.metadata?.dataOwner,
+          sourceId: source.id,
+          title: source.title,
+          sourceUrl: source.sourceUrl,
+          origin: source.origin,
+          metadata: source.metadata,
+        });
       // Access to the selected source was checked before prepare(); source IDs isolate private evidence.
       const runExtraction = () =>
         this.structuredStore.getOrLoad(
@@ -855,9 +921,9 @@ export class AnalysisSessionService {
               legacy.items.length > 0 &&
               !legacy.trace?.error
             ) {
-              return legacy;
+              return scopeForCache(legacy);
             }
-            return this.chat.extractIndicators(
+            const extracted = await this.chat.extractIndicators(
               {
                 title: source.title,
                 origin: source.origin,
@@ -874,6 +940,7 @@ export class AnalysisSessionService {
                 plan: queryPlan,
               },
             );
+            return scopeForCache(extracted);
           },
           (result) =>
             Array.isArray(result.items) &&

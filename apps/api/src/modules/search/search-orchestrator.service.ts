@@ -46,6 +46,7 @@ import {
   withResearchProgress,
 } from './research-progress';
 import { backgroundJobId } from '../../common/utils/background-job-id';
+import { sortResearchSources } from '../../research/research-source-priority';
 import { ModelSelectionService } from '../../infrastructure/ai/model-selection.service';
 
 const EXA_PREVIEW_MAX_CHARS = 200_000;
@@ -99,11 +100,14 @@ export class SearchOrchestratorService {
     mode: ResearchSearchMode = 'mixed',
     model?: string,
   ): Promise<ResearchSearchResponse> {
-    if (model && !(await this.modelSelection.resolve(model))) throw new BadRequestException('所选模型当前不可用，请刷新后重试。');
+    if (model && !(await this.modelSelection.resolve(model)))
+      throw new BadRequestException('所选模型当前不可用，请刷新后重试。');
     await this.membership.assertCanSearch(userId);
     const reference = randomUUID();
     const metered = await this.usageMeter.measure(() =>
-      this.modelSelection.run(model, () => this.searchUnmetered(userId, query, filters, mode)),
+      this.modelSelection.run(model, () =>
+        this.searchUnmetered(userId, query, filters, mode),
+      ),
     );
     await this.membership.consumeLlmUsagePoints(
       userId,
@@ -121,8 +125,13 @@ export class SearchOrchestratorService {
     requestId?: string,
     model?: string,
   ) {
-    if (model && !(await this.modelSelection.resolve(model))) throw new BadRequestException('所选模型当前不可用，请刷新后重试。');
-    const jobId = backgroundJobId(userId, { query, filters, mode, model }, requestId);
+    if (model && !(await this.modelSelection.resolve(model)))
+      throw new BadRequestException('所选模型当前不可用，请刷新后重试。');
+    const jobId = backgroundJobId(
+      userId,
+      { query, filters, mode, model },
+      requestId,
+    );
     if (requestId && (await this.readSearchJob(jobId)))
       return { jobId, status: 'running' as const };
     await this.membership.assertCanSearch(userId);
@@ -234,7 +243,9 @@ export class SearchOrchestratorService {
         },
         () =>
           this.usageMeter.measure(() =>
-          this.modelSelection.run(model, () => this.searchUnmetered(userId, query, filters, mode)),
+            this.modelSelection.run(model, () =>
+              this.searchUnmetered(userId, query, filters, mode),
+            ),
           ),
       );
       await progressWrites;
@@ -353,21 +364,48 @@ export class SearchOrchestratorService {
       const branchesStartedAt = Date.now();
       await reportResearchProgress({
         stage: 'searching',
-        message: '正在检索知识库及相关网站',
+        message: '正在优先检索本地结构化数据库及知识库',
       });
-      const [knowledgeBranch, externalBranch] = await Promise.allSettled([
+      const [knowledgeBranch] = await Promise.allSettled([
         this.knowledge.search(userId, query, filters, {
           persistHistory: false,
           prepared,
           skipBranchAnswer: true,
         }),
-        this.external.search(userId, query, filters, {
-          persistHistory: false,
-          prepared,
-          skipBranchAnswer: true,
-          mode: 'ai-search',
-        }),
       ]);
+      const localComplete =
+        knowledgeBranch.status === 'fulfilled' &&
+        knowledgeBranch.value.localCoverageComplete;
+      const externalBranch: PromiseSettledResult<ResearchSearchResponse> =
+        localComplete
+          ? {
+              status: 'fulfilled',
+              value: {
+                sources: [],
+                stages: [
+                  {
+                    key: 'exa',
+                    label: '外部搜索补充',
+                    status: 'skipped',
+                    detail:
+                      '本地结构化数据已覆盖所需地区、时间和指标，无需联网。',
+                  },
+                ],
+                answer: '',
+                usedExa: false,
+                exaConfigured: false,
+              } as unknown as ResearchSearchResponse,
+            }
+          : (
+              await Promise.allSettled([
+                this.external.search(userId, query, filters, {
+                  persistHistory: false,
+                  prepared,
+                  skipBranchAnswer: true,
+                  mode: 'ai-search',
+                }),
+              ])
+            )[0];
       mark('branches', branchesStartedAt);
       const knowledge =
         knowledgeBranch.status === 'fulfilled' ? knowledgeBranch.value : null;
@@ -393,7 +431,10 @@ export class SearchOrchestratorService {
         usedExa: external?.usedExa ?? false,
         exaConfigured: external?.exaConfigured ?? false,
         matchedLocally: knowledge?.matchedLocally ?? false,
-        sources: [...(knowledge?.sources ?? []), ...(external?.sources ?? [])],
+        sources: sortResearchSources([
+          ...(knowledge?.sources ?? []),
+          ...(external?.sources ?? []),
+        ]),
         stages: [
           ...knowledgeStages.map((stage) => ({
             ...stage,

@@ -2,10 +2,7 @@ import { createHash } from 'node:crypto';
 import { randomUUID } from 'node:crypto';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import type {
-  ResearchFilters,
-  ResearchSearchResponse,
-} from '@agent/contracts';
+import type { ResearchFilters, ResearchSearchResponse } from '@agent/contracts';
 import { EmbeddingService } from '../../infrastructure/ai/embedding.service';
 import { MilvusService } from '../../infrastructure/milvus/milvus.service';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
@@ -19,7 +16,12 @@ import {
   mapQueryEvidenceToSources,
   toResearchSourceResponse,
 } from '../../research/query-evidence-sources.mapper';
-import { normalizeFilters, normalizeQuery } from '../search/search-normalization';
+import { sortResearchSources } from '../../research/research-source-priority';
+import { structuredCoverageComplete } from '../../research/structured-coverage';
+import {
+  normalizeFilters,
+  normalizeQuery,
+} from '../search/search-normalization';
 import { timeRangeLabelsForPlan } from '../../common/utils/recent-years';
 
 /**
@@ -67,7 +69,7 @@ export class DataAnalysisService {
       };
       skipBranchAnswer?: boolean;
     } = {},
-  ): Promise<ResearchSearchResponse> {
+  ): Promise<ResearchSearchResponse & { localCoverageComplete: boolean }> {
     const persistHistory = options.persistHistory ?? true;
     const normalizedQuery = normalizeQuery(query);
     const normalizedFilters = normalizeFilters(filters);
@@ -77,7 +79,10 @@ export class DataAnalysisService {
       catalog,
       normalizedFilters,
     );
-    const fingerprint = this.queryFingerprint(normalizedQuery, normalizedFilters);
+    const fingerprint = this.queryFingerprint(
+      normalizedQuery,
+      normalizedFilters,
+    );
     const runId = persistHistory
       ? await this.repository.createRun({
           query: normalizedQuery,
@@ -88,13 +93,39 @@ export class DataAnalysisService {
       : randomUUID();
 
     try {
-      const prepared = options.prepared ?? (await this.aiQuery.prepareQuery(normalizedQuery, normalizedFilters));
+      const prepared =
+        options.prepared ??
+        (await this.aiQuery.prepareQuery(normalizedQuery, normalizedFilters));
+      const cachedSources = sortResearchSources(
+        await this.repository.findCachedStructuredSources({
+          userId,
+          indicators: prepared.plan.metrics ?? [],
+          regions: prepared.plan.regions?.length
+            ? prepared.plan.regions
+            : (prepared.plan.entities ?? []),
+          timeRanges: prepared.plan.periods ?? [],
+          sources: normalizedFilters.sources,
+        }),
+      );
+      const localCoverageComplete = structuredCoverageComplete(
+        cachedSources,
+        prepared.plan,
+      );
       const knowledgeResult = await this.aiQuery.execute(
         normalizedQuery,
         normalizedFilters,
         'knowledge',
         {
           userId,
+          cachedEvidence: cachedSources.map((source) =>
+            JSON.stringify({
+              title: source.title,
+              sourceUrl: source.sourceUrl,
+              origin: source.origin,
+              rows: source.structuredData,
+            }),
+          ),
+          disableInternalSearch: localCoverageComplete,
           disableExternalSearch: true,
           optimizedQuery: prepared.optimizedQuery,
           resolution: prepared.resolution,
@@ -102,7 +133,7 @@ export class DataAnalysisService {
           skipBranchAnswer: options.skipBranchAnswer,
         },
       );
-      const sources = await mapQueryEvidenceToSources(
+      const mappedSources = await mapQueryEvidenceToSources(
         await this.prisma.queryEvidence.findMany({
           where: { aiQueryId: knowledgeResult.aiQueryId },
           orderBy: { createdAt: 'asc' },
@@ -113,6 +144,14 @@ export class DataAnalysisService {
           userId,
         },
       );
+      const sources = sortResearchSources([
+        ...new Map(
+          [...cachedSources, ...mappedSources].map((source) => [
+            source.id,
+            source,
+          ]),
+        ).values(),
+      ]);
       const plan = this.semanticToPlan(
         normalizedQuery,
         prepared.optimizedQuery,
@@ -122,9 +161,7 @@ export class DataAnalysisService {
       const usedExa = false;
       const answer = knowledgeResult.answer;
       const stages = knowledgeResult.stages;
-      const cacheExpiresAt = new Date(
-        Date.now() + this.cacheTtlSeconds * 1000,
-      );
+      const cacheExpiresAt = new Date(Date.now() + this.cacheTtlSeconds * 1000);
 
       if (persistHistory) {
         await this.repository.completeRun({
@@ -140,14 +177,26 @@ export class DataAnalysisService {
           cacheExpiresAt,
           reportMarkdown: answer,
           resultJson: {
-            runId, query: normalizedQuery, mode: 'knowledge', matchedLocally: sources.length > 0,
-            usedExa, exaConfigured: false, cacheHit: false, cachedAt: null, plan,
-            sources: sources.map((source) => this.toResponseSource(source)), stages, answer, aiQueryId: knowledgeResult.aiQueryId,
+            runId,
+            query: normalizedQuery,
+            mode: 'knowledge',
+            localCoverageComplete,
+            matchedLocally: sources.length > 0,
+            usedExa,
+            exaConfigured: false,
+            cacheHit: false,
+            cachedAt: null,
+            plan,
+            sources: sources.map((source) => this.toResponseSource(source)),
+            stages,
+            answer,
+            aiQueryId: knowledgeResult.aiQueryId,
           },
         });
       }
 
       return {
+        localCoverageComplete,
         runId,
         query: normalizedQuery,
         mode: 'knowledge',
@@ -161,7 +210,7 @@ export class DataAnalysisService {
         stages,
         answer,
         aiQueryId: knowledgeResult.aiQueryId,
-      } as ResearchSearchResponse;
+      };
     } catch (error) {
       this.logger.error(
         `Data analysis search failed: ${this.errorMessage(error)}`,
@@ -215,8 +264,7 @@ export class DataAnalysisService {
           resolution.time.type === 'YEAR' ? resolution.time.value : undefined,
         start:
           resolution.time.type === 'RANGE' ? resolution.time.start : undefined,
-        end:
-          resolution.time.type === 'RANGE' ? resolution.time.end : undefined,
+        end: resolution.time.type === 'RANGE' ? resolution.time.end : undefined,
       },
     );
     const timeRanges = resolvedTimeRanges.length
@@ -263,14 +311,13 @@ export class DataAnalysisService {
     return toResearchSourceResponse(source);
   }
 
-  private queryFingerprint(
-    query: string,
-    filters: ResearchFilters,
-  ): string {
+  private queryFingerprint(query: string, filters: ResearchFilters): string {
     const canonicalFilters = Object.fromEntries(
       Object.entries(filters).map(([key, values]) => [
         key,
-        [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort(),
+        [
+          ...new Set(values.map((value) => value.trim()).filter(Boolean)),
+        ].sort(),
       ]),
     );
     return createHash('sha256')

@@ -1,4 +1,9 @@
-import { EyeOutlined, ReloadOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  DownloadOutlined,
+  EyeOutlined,
+  ReloadOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import {
   Button,
   Drawer,
@@ -15,6 +20,7 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   fetchStructuredObservationDetail,
   fetchStructuredObservations,
+  exportStructuredObservations,
   type StructuredObservation,
   type StructuredObservationDetail,
 } from '../api/admin';
@@ -53,6 +59,7 @@ export function StructuredDataPage() {
   }>();
   const [detail, setDetail] = useState<StructuredObservationDetail>();
   const [detailLoading, setDetailLoading] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   const load = useCallback(
     async (nextPage = 1) => {
@@ -87,6 +94,20 @@ export function StructuredDataPage() {
       message.error('加载数据详情失败');
     } finally {
       setDetailLoading(false);
+    }
+  };
+
+  const exportRows = async () => {
+    setExporting(true);
+    try {
+      await exportStructuredObservations({
+        namespace,
+        keyword: keyword.trim() || undefined,
+      });
+    } catch (error) {
+      message.error(error instanceof Error ? error.message : '导出失败');
+    } finally {
+      setExporting(false);
     }
   };
 
@@ -228,6 +249,13 @@ export function StructuredDataPage() {
         </Button>
         <Button icon={<ReloadOutlined />} onClick={() => void load(page)}>
           刷新
+        </Button>
+        <Button
+          icon={<DownloadOutlined />}
+          loading={exporting}
+          onClick={() => void exportRows()}
+        >
+          导出筛选结果
         </Button>
       </Space>
       <Table

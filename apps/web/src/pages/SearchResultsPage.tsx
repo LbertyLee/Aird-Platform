@@ -47,6 +47,7 @@ import {
 } from '../search-progress';
 import { renderMarkdown } from '../utils/markdown';
 import { browsableExternalUrl } from '../utils/browsable-external-url';
+import { rememberResearchCustomOptions } from '../research-custom-options';
 import {
   buildSemanticParseSummary,
   formatSemanticList,
@@ -393,6 +394,12 @@ export default function SearchResultsPage({
     () => buildSemanticParseSummary(result),
     [result],
   );
+
+  useEffect(() => {
+    if (semanticSummary?.metrics.length) {
+      rememberResearchCustomOptions('indicators', semanticSummary.metrics);
+    }
+  }, [semanticSummary]);
 
   const showSemanticPending =
     running && !semanticSummary && progressStages[0]?.state === 'done';
