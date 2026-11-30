@@ -56,6 +56,7 @@ import {
 } from './site-data-discovery.service';
 import { reportResearchProgress } from '../modules/search/research-progress';
 import { publicResearchWebsite } from '../common/utils/external-search-domain';
+import { ExaContentHydrationService } from './exa-content-hydration.service';
 
 @Injectable()
 export class ResearchService {
@@ -83,6 +84,8 @@ export class ResearchService {
     private readonly accessScope?: KnowledgeAccessScopeService,
     @Optional()
     private readonly siteDataDiscovery?: SiteDataDiscoveryService,
+    @Optional()
+    private readonly exaContent?: ExaContentHydrationService,
   ) {
     this.structuredStore = new StructuredDataStore(
       undefined,
@@ -455,7 +458,7 @@ export class ResearchService {
       throw new BadRequestException('单次报告最多使用 100 个来源。');
     }
 
-    const sources = await this.repository.getSourcesByIds(ids);
+    let sources = await this.repository.getSourcesByIds(ids);
     if (sources.length !== ids.length) {
       throw new NotFoundException('部分所选来源已失效，请重新检索。');
     }
@@ -481,6 +484,14 @@ export class ResearchService {
       !(await this.repository.userRunContainsSources(runId, actorId, ids))
     )
       throw new ForbiddenException('所选来源不属于当前检索任务。');
+    const manualLinks = sources.filter(
+      (source) => source.metadata?.manualSupplementLink === true,
+    );
+    if (this.exaContent && manualLinks.length) {
+      const hydrated = await this.exaContent.ensureFullText(manualLinks);
+      const byId = new Map(hydrated.map((source) => [source.id, source]));
+      sources = sources.map((source) => byId.get(source.id) ?? source);
+    }
     const report = await this.reports.generate(normalizedQuery, sources);
     if (runId && actorId) {
       const saved = await this.repository.updateUserRunReport(

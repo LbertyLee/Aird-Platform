@@ -23,6 +23,7 @@ import type {
   ResearchSearchProgress,
 } from '@agent/contracts';
 import ResearchReport from '../components/ResearchReport';
+import ReanalysisProgress from '../components/ReanalysisProgress';
 import DepositKnowledgeModal from '../components/DepositKnowledgeModal';
 import { knowledgeSourceAttribution } from '../utils/knowledge-source';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -90,7 +91,7 @@ export default function SearchResultsPage({
   onClearPending: () => void;
   onHistorySelect: (result: ResearchSearchResponse) => void;
   onAnalysisPending: (pending: boolean) => void;
-  onAnalysisReady: (id: string) => void;
+  onAnalysisReady: (id: string | null) => void;
   onSearchFailed: (failed: boolean) => void;
   onLogout: () => void;
   onBack: () => void;
@@ -113,6 +114,7 @@ export default function SearchResultsPage({
   const [supplementBusy, setSupplementBusy] = useState(false);
   const [queryDraft, setQueryDraft] = useState(result?.query ?? '');
   const [reanalyzing, setReanalyzing] = useState(false);
+  const [reanalysisStep, setReanalysisStep] = useState(0);
   const [highlightedSourceId, setHighlightedSourceId] = useState<string>();
   const [depositInfo, setDepositInfo] = useState('');
   const [progressStatus, setProgressStatus] = useState<
@@ -368,8 +370,8 @@ export default function SearchResultsPage({
     !sameSourceSelection(selectedIds, currentAnalysis.selectedSourceIds),
   );
   const progressStages = buildSearchWorkflowSteps({
-    status: progressStatus,
-    stage: liveStage,
+    status: reanalyzing ? 'running' : progressStatus,
+    stage: reanalyzing ? 'planning' : liveStage,
     hasResult: Boolean(result),
     creatingAnalysis,
     analysisStatus: currentAnalysis?.status,
@@ -481,6 +483,7 @@ export default function SearchResultsPage({
     reanalysisAbortRef.current?.abort();
     reanalysisAbortRef.current = controller;
     setReanalyzing(true);
+    setReanalysisStep(0);
     setActionError('');
     setLiveProgress('正在重新理解问题并检索来源…');
     document
@@ -494,8 +497,10 @@ export default function SearchResultsPage({
         controller.signal,
         undefined,
         (snapshot) => {
-          if (!controller.signal.aborted && snapshot.progress)
+          if (!controller.signal.aborted && snapshot.progress) {
             setLiveProgress(snapshot.progress.message);
+            setReanalysisStep(snapshot.progress.stage === 'planning' ? 0 : 1);
+          }
         },
         `reanalyze:${previous.runId}:${Date.now()}`,
         previous.model,
@@ -506,6 +511,7 @@ export default function SearchResultsPage({
         reanalysisAbortRef.current !== controller
       )
         return;
+      setReanalysisStep(2);
       setLiveProgress('检索完成，正在保留原来源并整理新的初步结果…');
       const preserved = await carryResearchSources(
         next.runId,
@@ -525,15 +531,8 @@ export default function SearchResultsPage({
             .map((source) => source.id),
         ]),
       ];
-      const analysis = await createAnalysisSession(
-        { runId: next.runId, query, sourceIds },
-        controller.signal,
-      );
-      if (
-        controller.signal.aborted ||
-        reanalysisAbortRef.current !== controller
-      )
-        return;
+      setReanalysisStep(3);
+      setLiveProgress('正在基于所选来源生成最新报告，完成后将自动更新…');
       const report = await generateResearchReport(
         query,
         sourceIds,
@@ -545,7 +544,7 @@ export default function SearchResultsPage({
         reanalysisAbortRef.current !== controller
       )
         return;
-      setSavedAnalysis(analysis);
+      setSavedAnalysis(undefined);
       onResult({
         ...next,
         query,
@@ -554,7 +553,7 @@ export default function SearchResultsPage({
         answerSourceIds: sourceIds,
       });
       onSelectionChange(sourceIds);
-      onAnalysisReady(analysis.id);
+      onAnalysisReady(null);
     } catch (error) {
       if (!controller.signal.aborted) setActionError(apiErrorMessage(error));
     } finally {
@@ -738,138 +737,150 @@ export default function SearchResultsPage({
               <h1>{displayQuery}</h1>
             )}
             <p>
-              {running || reanalyzing
-                ? liveProgress
-                : result
-                  ? `检索任务 ${result.runId} · 已完成多源搜索与内容整理${queryDraft.trim() !== result.query ? ' · 问题已修改，点击右侧“重新分析”生效' : ''}`
-                  : searchError || '暂无结果'}
+              {reanalyzing
+                ? '正在重新分析，进度见下方'
+                : running
+                  ? liveProgress
+                  : result
+                    ? `检索任务 ${result.runId} · 已完成多源搜索与内容整理${queryDraft.trim() !== result.query ? ' · 问题已修改，点击右侧“重新分析”生效' : ''}`
+                    : searchError || '暂无结果'}
             </p>
           </div>
 
-          <div
-            className={`search-progress exec-progress ${progressStatus}`}
-            role="status"
-            aria-live="polite"
-          >
-            <div className="search-progress-head">
-              <div className="exec-progress-title">
-                {running ? (
-                  <LoaderCircle className="spin" size={16} />
-                ) : progressStatus === 'error' ? (
-                  <AlertCircle size={16} />
-                ) : (
-                  <CheckCircle2 size={16} />
-                )}
-                <span>
-                  {running
-                    ? '搜索仍在进行中'
-                    : progressStatus === 'error'
-                      ? searchFailureKind === 'client_timeout'
-                        ? '等待超时 · 已停止轮询'
-                        : searchFailureKind === 'cancelled'
-                          ? '检索已取消'
-                          : '检索失败'
-                      : creatingAnalysis
-                        ? '正在生成研究报告'
-                        : currentAnalysis
-                          ? '研究报告 · 可溯源'
-                          : '检索完成'}
-                </span>
-              </div>
-              {running ? (
-                <div className="search-progress-head-actions">
-                  <small>已用时 {elapsedSec.toFixed(0)} 秒</small>
-                  <button
-                    type="button"
-                    className="results-cancel-search"
-                    onClick={cancelSearch}
-                  >
-                    <X size={13} /> 取消搜索
-                  </button>
-                </div>
-              ) : null}
-            </div>
-            <ol
-              className="exec-progress-steps search-progress-steps"
-              aria-label="搜索与分析流程"
+          {reanalyzing ? (
+            <ReanalysisProgress
+              query={queryDraft.trim()}
+              step={reanalysisStep}
+              message={liveProgress}
+            />
+          ) : (
+            <div
+              className={`search-progress exec-progress ${reanalyzing ? 'running' : progressStatus}`}
+              role="status"
+              aria-live="polite"
             >
-              {progressStages.map((stage, index) => {
-                const stateLabel =
-                  stage.state === 'active'
-                    ? '进行中'
-                    : stage.state === 'interrupted'
-                      ? progressStatus === 'error'
-                        ? '已中断'
-                        : '存在缺项'
-                      : stage.state === 'pending'
-                        ? '等待中'
-                        : '已完成';
-                return (
-                  <li
-                    key={stage.key}
-                    className={stage.state}
-                    title={`${stage.label}：${stateLabel}`}
-                    aria-label={`${stage.label}：${stateLabel}`}
-                    aria-current={stage.state === 'active' ? 'step' : undefined}
-                  >
-                    <i aria-hidden />
-                    <em>{stage.label}</em>
-                    {index < progressStages.length - 1 ? (
-                      <span className="exec-progress-arrow" aria-hidden>
-                        ›
-                      </span>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ol>
-            <p className="exec-progress-meta">
-              {running
-                ? liveProgress
-                : progressStatus === 'error'
-                  ? searchError
-                  : creatingAnalysis
-                    ? '正在提取所选来源，进行标准化、清洗与交叉验证，完成后在此展示研究报告。'
-                    : currentAnalysis?.status === 'partial'
-                      ? '所选来源已处理，流程已完成；部分指标或年份缺少来源数据，请进入分析工作台查看缺项与口径提示。'
-                      : currentAnalysis?.status === 'ready'
-                        ? '研究报告与数据处理已完成，可进入工作台调整数据与图表，再生成最终分析结果。'
-                        : savedAnalysisLoading
-                          ? '检索已完成，正在确认后续分析进度…'
-                          : savedAnalysisError
-                            ? '检索已完成，历史分析进度查找失败，请重试。'
-                            : '检索完成，勾选要分析的来源后点击生成数据分析表。'}
-            </p>
-
-            {semanticSummary ? (
-              <div className="semantic-parse-panel" aria-label="语义解析结果">
-                <p className="semantic-parse-panel-title">语义解析结果</p>
-                <dl className="semantic-parse-grid">
-                  <div>
-                    <dt>实体</dt>
-                    <dd>{formatSemanticList(semanticSummary.entities)}</dd>
+              <div className="search-progress-head">
+                <div className="exec-progress-title">
+                  {running || reanalyzing ? (
+                    <LoaderCircle className="spin" size={16} />
+                  ) : progressStatus === 'error' ? (
+                    <AlertCircle size={16} />
+                  ) : (
+                    <CheckCircle2 size={16} />
+                  )}
+                  <span>
+                    {running || reanalyzing
+                      ? '搜索仍在进行中'
+                      : progressStatus === 'error'
+                        ? searchFailureKind === 'client_timeout'
+                          ? '等待超时 · 已停止轮询'
+                          : searchFailureKind === 'cancelled'
+                            ? '检索已取消'
+                            : '检索失败'
+                        : creatingAnalysis
+                          ? '正在生成研究报告'
+                          : currentAnalysis
+                            ? '研究报告 · 可溯源'
+                            : '检索完成'}
+                  </span>
+                </div>
+                {running ? (
+                  <div className="search-progress-head-actions">
+                    <small>已用时 {elapsedSec.toFixed(0)} 秒</small>
+                    <button
+                      type="button"
+                      className="results-cancel-search"
+                      onClick={cancelSearch}
+                    >
+                      <X size={13} /> 取消搜索
+                    </button>
                   </div>
-                  <div>
-                    <dt>维度</dt>
-                    <dd>{formatSemanticList(semanticSummary.dimensions)}</dd>
-                  </div>
-                  <div>
-                    <dt>指标</dt>
-                    <dd>{formatSemanticList(semanticSummary.metrics)}</dd>
-                  </div>
-                </dl>
-                {semanticSummary.explanation ? (
-                  <p className="semantic-parse-explanation">
-                    {semanticSummary.explanation}
-                  </p>
                 ) : null}
               </div>
-            ) : showSemanticPending ? (
-              <p className="semantic-parse-pending">
-                语义层正在整理实体、维度与指标，完成后将显示在此处…
+              <ol
+                className="exec-progress-steps search-progress-steps"
+                aria-label="搜索与分析流程"
+              >
+                {progressStages.map((stage, index) => {
+                  const stateLabel =
+                    stage.state === 'active'
+                      ? '进行中'
+                      : stage.state === 'interrupted'
+                        ? progressStatus === 'error'
+                          ? '已中断'
+                          : '存在缺项'
+                        : stage.state === 'pending'
+                          ? '等待中'
+                          : '已完成';
+                  return (
+                    <li
+                      key={stage.key}
+                      className={stage.state}
+                      title={`${stage.label}：${stateLabel}`}
+                      aria-label={`${stage.label}：${stateLabel}`}
+                      aria-current={
+                        stage.state === 'active' ? 'step' : undefined
+                      }
+                    >
+                      <i aria-hidden />
+                      <em>{stage.label}</em>
+                      {index < progressStages.length - 1 ? (
+                        <span className="exec-progress-arrow" aria-hidden>
+                          ›
+                        </span>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ol>
+              <p className="exec-progress-meta">
+                {running
+                  ? liveProgress
+                  : progressStatus === 'error'
+                    ? searchError
+                    : creatingAnalysis
+                      ? '正在提取所选来源，进行标准化、清洗与交叉验证，完成后在此展示研究报告。'
+                      : currentAnalysis?.status === 'partial'
+                        ? '所选来源已处理，流程已完成；部分指标或年份缺少来源数据，请进入分析工作台查看缺项与口径提示。'
+                        : currentAnalysis?.status === 'ready'
+                          ? '研究报告与数据处理已完成，可进入工作台调整数据与图表，再生成最终分析结果。'
+                          : savedAnalysisLoading
+                            ? '检索已完成，正在确认后续分析进度…'
+                            : savedAnalysisError
+                              ? '检索已完成，历史分析进度查找失败，请重试。'
+                              : '检索完成，勾选要分析的来源后点击生成数据分析表。'}
               </p>
-            ) : null}
-          </div>
+
+              {semanticSummary ? (
+                <div className="semantic-parse-panel" aria-label="语义解析结果">
+                  <p className="semantic-parse-panel-title">语义解析结果</p>
+                  <dl className="semantic-parse-grid">
+                    <div>
+                      <dt>实体</dt>
+                      <dd>{formatSemanticList(semanticSummary.entities)}</dd>
+                    </div>
+                    <div>
+                      <dt>维度</dt>
+                      <dd>{formatSemanticList(semanticSummary.dimensions)}</dd>
+                    </div>
+                    <div>
+                      <dt>指标</dt>
+                      <dd>{formatSemanticList(semanticSummary.metrics)}</dd>
+                    </div>
+                  </dl>
+                  {semanticSummary.explanation ? (
+                    <p className="semantic-parse-explanation">
+                      {semanticSummary.explanation}
+                    </p>
+                  ) : null}
+                </div>
+              ) : showSemanticPending ? (
+                <p className="semantic-parse-pending">
+                  语义层正在整理实体、维度与指标，完成后将显示在此处…
+                </p>
+              ) : null}
+            </div>
+          )}
 
           {depositInfo ? (
             <div className="deposit-toast">
@@ -912,7 +923,7 @@ export default function SearchResultsPage({
             </section>
           ) : null}
 
-          {running ? (
+          {reanalyzing ? null : running ? (
             <div className="empty-source-preview">
               <LoaderCircle className="spin" size={28} />
               <p>正在检索与整理来源，请稍候…</p>
@@ -949,7 +960,7 @@ export default function SearchResultsPage({
               </section>
             </div>
           )}
-          {!running && result ? (
+          {!running && !reanalyzing && result ? (
             <footer className="results-actions">
               <div>
                 <strong>

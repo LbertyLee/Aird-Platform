@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import {
   cleanup,
+  act,
   fireEvent,
   render,
   screen,
@@ -20,6 +21,10 @@ import {
   createAnalysisSession,
 } from '../api/data-analysis';
 import { carryResearchSources, generateResearchReport } from '../api/research';
+
+vi.mock('lottie-web/build/player/lottie_svg', () => ({
+  default: { loadAnimation: vi.fn() },
+}));
 
 vi.mock('../layouts/ResearchLayout', () => ({
   default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -54,6 +59,100 @@ vi.mock('../api/research', () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: Error) => void;
+  const promise = new Promise<T>((yes, no) => {
+    resolve = yes;
+    reject = no;
+  });
+  return { promise, resolve, reject };
+}
+
+it('红框内按实际请求更新重新分析阶段，完成前隐藏旧报告', async () => {
+  const search = deferred<ResearchSearchResponse>();
+  const carry = deferred<ResearchSource[]>();
+  const report = deferred<Awaited<ReturnType<typeof generateResearchReport>>>();
+  vi.mocked(searchDataAnalysisAsync).mockReturnValue(search.promise);
+  vi.mocked(carryResearchSources).mockReturnValue(carry.promise);
+  vi.mocked(generateResearchReport).mockReturnValue(report.promise);
+  render(
+    <MemoryRouter>
+      <Page />
+    </MemoryRouter>,
+  );
+  const button = screen.getByRole('button', { name: '重新分析' });
+  await waitFor(() =>
+    expect((button as HTMLButtonElement).disabled).toBe(false),
+  );
+  fireEvent.click(button);
+  expect(screen.getByRole('region', { name: '重新分析进度' })).toBeTruthy();
+  expect(screen.queryByText('原初步报告')).toBeNull();
+  expect(screen.queryByText('检索完成')).toBeNull();
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(
+    '0',
+  );
+  const onSnapshot = vi.mocked(searchDataAnalysisAsync).mock.calls[0][5]!;
+  act(() =>
+    onSnapshot({
+      progress: { stage: 'searching', message: '正在刷新多源检索' },
+    } as Parameters<typeof onSnapshot>[0]),
+  );
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(
+    '1',
+  );
+  expect(screen.getByRole('status').textContent).toContain('正在刷新多源检索');
+  await act(async () => search.resolve({ ...initial, runId: 'new' }));
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(
+    '2',
+  );
+  await act(async () => carry.resolve(oldSources));
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(
+    '3',
+  );
+  expect(screen.queryByText('原初步报告')).toBeNull();
+  await act(async () =>
+    report.resolve({
+      title: '新报告',
+      markdown: '新进度测试报告',
+      generatedBy: 'ai',
+      createdAt: '2026-11-30T00:00:00Z',
+    }),
+  );
+  await screen.findByText('新进度测试报告');
+  expect(screen.queryByRole('region', { name: '重新分析进度' })).toBeNull();
+});
+
+it('重新分析失败后退出加载并恢复旧报告和来源勾选', async () => {
+  const search = deferred<ResearchSearchResponse>();
+  vi.mocked(searchDataAnalysisAsync).mockReturnValue(search.promise);
+  render(
+    <MemoryRouter>
+      <Page />
+    </MemoryRouter>,
+  );
+  const button = screen.getByRole('button', { name: '重新分析' });
+  await waitFor(() =>
+    expect((button as HTMLButtonElement).disabled).toBe(false),
+  );
+  fireEvent.click(button);
+  await act(async () => search.reject(new Error('重新检索失败，请重试')));
+  await screen.findByText('重新检索失败，请重试');
+  expect(screen.getByText('原初步报告')).toBeTruthy();
+  expect(screen.queryByRole('region', { name: '重新分析进度' })).toBeNull();
+  expect(
+    (screen.getByRole('button', { name: '重新分析' }) as HTMLButtonElement)
+      .disabled,
+  ).toBe(false);
+  expect(
+    (
+      document
+        .getElementById('research-source-unchecked')!
+        .querySelector('input') as HTMLInputElement
+    ).checked,
+  ).toBe(false);
 });
 const source = (id: string): ResearchSource => ({
   id,
@@ -151,10 +250,7 @@ it('重新分析真正重新检索，保留旧来源和取消勾选状态，再�
     expect.any(AbortSignal),
     'new',
   );
-  expect(createAnalysisSession).toHaveBeenCalledWith(
-    { runId: 'new', query: '修改后的研究问题', sourceIds: ['kept', 'fresh'] },
-    expect.any(AbortSignal),
-  );
+  expect(createAnalysisSession).not.toHaveBeenCalled();
   expect(document.getElementById('research-source-unchecked')).toBeTruthy();
   expect(
     (
