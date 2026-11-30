@@ -9,7 +9,6 @@ import {
   History,
   LoaderCircle,
   LockKeyhole,
-  Plus,
   Search,
   TableProperties,
   Trash2,
@@ -398,16 +397,13 @@ export default function ResearchPage({
               <button
                 type="button"
                 className="query-icon query-upload-trigger"
-                title="上传补充资料（写入用户补充数据知识库）"
-                aria-label="上传补充资料"
+                title="上传补充数据（写入用户补充数据知识库）"
+                aria-label="上传数据"
                 disabled={uploading}
                 onClick={() => fileInput.current?.click()}
               >
-                {uploading ? (
-                  <LoaderCircle className="spin" size={20} />
-                ) : (
-                  <Plus size={20} />
-                )}
+                {uploading ? <LoaderCircle className="spin" size={14} /> : null}
+                <span>{uploading ? '上传中…' : '上传数据'}</span>
               </button>
               <textarea
                 aria-label="研究问题"

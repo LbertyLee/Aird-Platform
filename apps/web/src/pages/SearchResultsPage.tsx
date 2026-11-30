@@ -43,6 +43,7 @@ import {
 import {
   addResearchSourceLink,
   apiErrorMessage,
+  generateResearchReport,
   uploadSupplementalResearchFiles,
 } from '../api/research';
 import { isMembershipRequiredError } from '../api/membership';
@@ -109,6 +110,9 @@ export default function SearchResultsPage({
   const [linkDescription, setLinkDescription] = useState('');
   const [supplementFiles, setSupplementFiles] = useState<File[]>([]);
   const [supplementBusy, setSupplementBusy] = useState(false);
+  const [queryDraft, setQueryDraft] = useState(result?.query ?? '');
+  const [reanalyzing, setReanalyzing] = useState(false);
+  const [highlightedSourceId, setHighlightedSourceId] = useState<string>();
   const [depositInfo, setDepositInfo] = useState('');
   const [progressStatus, setProgressStatus] = useState<
     'running' | 'done' | 'error'
@@ -137,16 +141,22 @@ export default function SearchResultsPage({
   const [searchAttempt, setSearchAttempt] = useState(0);
   const searchAbortRef = useRef<AbortController | null>(null);
   const analysisAbortRef = useRef<AbortController | null>(null);
+  const reanalysisAbortRef = useRef<AbortController | null>(null);
   const analysisRunRef = useRef(result?.runId);
   analysisRunRef.current = pendingSearch ? undefined : result?.runId;
 
   useEffect(
     () => () => {
       analysisAbortRef.current?.abort();
+      reanalysisAbortRef.current?.abort();
     },
     [],
   );
   const displayQuery = pendingSearch?.query || result?.query || '';
+  useEffect(() => {
+    setQueryDraft(result?.query ?? '');
+    setHighlightedSourceId(undefined);
+  }, [result?.runId, result?.query]);
   useEffect(() => {
     analysisAbortRef.current?.abort();
     analysisAbortRef.current = null;
@@ -459,6 +469,65 @@ export default function SearchResultsPage({
     }
   }
 
+  async function reanalyzeInPlace() {
+    if (!result || !queryDraft.trim() || !selectedSources.length || reanalyzing)
+      return;
+    const query = queryDraft.trim();
+    const sourceIds = selectedSources.map((source) => source.id);
+    const controller = new AbortController();
+    reanalysisAbortRef.current?.abort();
+    reanalysisAbortRef.current = controller;
+    setReanalyzing(true);
+    setActionError('');
+    try {
+      const analysis = await createAnalysisSession(
+        { runId: result.runId, query, sourceIds },
+        controller.signal,
+      );
+      if (
+        controller.signal.aborted ||
+        reanalysisAbortRef.current !== controller
+      )
+        return;
+      const report = await generateResearchReport(
+        query,
+        sourceIds,
+        controller.signal,
+        result.runId,
+      );
+      if (
+        controller.signal.aborted ||
+        reanalysisAbortRef.current !== controller
+      )
+        return;
+      setSavedAnalysis(analysis);
+      onResult({
+        ...result,
+        query,
+        answer: report.markdown,
+        answerSourceIds: sourceIds,
+      });
+      onAnalysisReady(analysis.id);
+    } catch (error) {
+      if (!controller.signal.aborted) setActionError(apiErrorMessage(error));
+    } finally {
+      if (reanalysisAbortRef.current === controller) {
+        reanalysisAbortRef.current = null;
+        setReanalyzing(false);
+      }
+    }
+  }
+
+  function highlightCitationSource(source: ResearchSource) {
+    setHighlightedSourceId(source.id);
+    if (source.origin === 'exa') setTab('exa');
+    else if (localCount > 0) setTab('local');
+    window.requestAnimationFrame(() => {
+      const card = document.getElementById(`research-source-${source.id}`);
+      card?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    });
+  }
+
   async function enterAnalysis(
     sourceIds = allSources.map((source) => source.id),
   ) {
@@ -601,12 +670,31 @@ export default function SearchResultsPage({
           className={`results-center${running ? ' is-search-running' : ''}`}
         >
           <div className="result-query-card">
-            <h1>{displayQuery}</h1>
+            {result && !running ? (
+              <label className="result-query-editor">
+                研究问题
+                <input
+                  aria-label="研究问题"
+                  value={queryDraft}
+                  maxLength={500}
+                  disabled={reanalyzing}
+                  onChange={(event) => setQueryDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void reanalyzeInPlace();
+                    }
+                  }}
+                />
+              </label>
+            ) : (
+              <h1>{displayQuery}</h1>
+            )}
             <p>
               {running
                 ? liveProgress
                 : result
-                  ? `检索任务 ${result.runId} · 已完成多源搜索与内容整理`
+                  ? `检索任务 ${result.runId} · 已完成多源搜索与内容整理${queryDraft.trim() !== result.query ? ' · 问题已修改，点击右侧“重新分析”生效' : ''}`
                   : searchError || '暂无结果'}
             </p>
           </div>
@@ -786,8 +874,9 @@ export default function SearchResultsPage({
             <ResearchReport
               result={result}
               analysis={currentAnalysis}
-              busy={creatingAnalysis || savedAnalysisLoading}
+              busy={creatingAnalysis || savedAnalysisLoading || reanalyzing}
               onSource={setActive}
+              onCitation={highlightCitationSource}
             />
           ) : null}
           {active && (
@@ -924,7 +1013,7 @@ export default function SearchResultsPage({
             </small>
             <button
               type="button"
-              disabled={running || !allSources.length}
+              disabled={running || reanalyzing || !allSources.length}
               onClick={() =>
                 onSelectionChange(
                   selectedIds.length === allSources.length
@@ -984,6 +1073,31 @@ export default function SearchResultsPage({
                 <Database size={13} /> 知识库 <em>{localCount}</em>
               </button>
             ) : null}
+            <button
+              type="button"
+              className="source-reanalyze-action"
+              disabled={
+                running ||
+                reanalyzing ||
+                creatingAnalysis ||
+                savedAnalysisLoading ||
+                queryDraft.trim().length < 2 ||
+                !selectedSources.length
+              }
+              onClick={() => void reanalyzeInPlace()}
+              title={
+                !selectedSources.length
+                  ? '请先勾选要参与分析的来源'
+                  : '使用当前问题和已选来源重新生成本页结果'
+              }
+            >
+              {reanalyzing ? (
+                <LoaderCircle className="spin" size={13} />
+              ) : (
+                <RotateCcw size={13} />
+              )}
+              {reanalyzing ? '正在重新分析' : '重新分析'}
+            </button>
           </div>
           <div className="source-list">
             {running ? (
@@ -995,7 +1109,9 @@ export default function SearchResultsPage({
                   source={source}
                   index={index + 1}
                   active={active?.id === source.id}
+                  citationHighlighted={highlightedSourceId === source.id}
                   selected={selectedIds.includes(source.id)}
+                  selectDisabled={reanalyzing}
                   onActivate={() =>
                     source.userAdded && source.sourceUrl
                       ? window.open(
@@ -1006,6 +1122,7 @@ export default function SearchResultsPage({
                       : setActive(source)
                   }
                   onSelect={() =>
+                    !reanalyzing &&
                     onSelectionChange(
                       selectedIds.includes(source.id)
                         ? selectedIds.filter((id) => id !== source.id)
@@ -1111,10 +1228,10 @@ export default function SearchResultsPage({
               </button>
             </header>
             <label className="supplement-drop">
-              选择 Excel / CSV 文件
+              选择 PDF、CSV、XLS、XLSX、DOC、DOCX、TXT、MD、HTML 或 JSON 文件
               <input
                 type="file"
-                accept=".xlsx,.xls,.csv"
+                accept=".pdf,.csv,.xls,.xlsx,.doc,.docx,.txt,.md,.markdown,.html,.htm,.json"
                 multiple
                 onChange={(event) =>
                   setSupplementFiles((current) => [
@@ -1217,20 +1334,25 @@ function SourceCard({
   source,
   index,
   active,
+  citationHighlighted,
   selected,
+  selectDisabled,
   onActivate,
   onSelect,
 }: {
   source: ResearchSource;
   index: number;
   active: boolean;
+  citationHighlighted: boolean;
   selected: boolean;
+  selectDisabled: boolean;
   onActivate: () => void;
   onSelect: () => void;
 }) {
   return (
     <article
-      className={`source-card ${active ? 'active' : ''} ${selected ? 'selected' : ''}`}
+      id={`research-source-${source.id}`}
+      className={`source-card ${active ? 'active' : ''} ${citationHighlighted ? 'citation-highlighted' : ''} ${selected ? 'selected' : ''}`}
       onClick={onActivate}
       role="button"
       tabIndex={0}
@@ -1288,7 +1410,12 @@ function SourceCard({
           </a>
         ) : null}
         <label onClick={(event) => event.stopPropagation()}>
-          <input type="checkbox" checked={selected} onChange={onSelect} />{' '}
+          <input
+            type="checkbox"
+            checked={selected}
+            disabled={selectDisabled}
+            onChange={onSelect}
+          />{' '}
           选择来源（用于分析及入库）
         </label>
       </div>

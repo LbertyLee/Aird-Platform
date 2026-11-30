@@ -4,7 +4,10 @@ import type { ReactNode } from 'react';
  * Render the subset of Markdown used by uploaded research documents.
  * React escapes text nodes, while links are limited to http(s) URLs.
  */
-export function renderMarkdown(text: string): ReactNode[] {
+export function renderMarkdown(
+  text: string,
+  onCitation?: (sourceNumber: number) => void,
+): ReactNode[] {
   const lines = text.replace(/\r\n?/g, '\n').split('\n');
   const nodes: ReactNode[] = [];
   let paragraph: string[] = [];
@@ -17,7 +20,7 @@ export function renderMarkdown(text: string): ReactNode[] {
     if (!paragraph.length) return;
     nodes.push(
       <p key={`paragraph-${nodes.length}`}>
-        {renderInlineMarkdown(paragraph.join(' '))}
+        {renderInlineMarkdown(paragraph.join(' '), onCitation)}
       </p>,
     );
     paragraph = [];
@@ -29,7 +32,9 @@ export function renderMarkdown(text: string): ReactNode[] {
     nodes.push(
       <List key={`list-${nodes.length}`}>
         {listItems.map((item, index) => (
-          <li key={`${index}-${item}`}>{renderInlineMarkdown(item)}</li>
+          <li key={`${index}-${item}`}>
+            {renderInlineMarkdown(item, onCitation)}
+          </li>
         ))}
       </List>,
     );
@@ -41,7 +46,9 @@ export function renderMarkdown(text: string): ReactNode[] {
     nodes.push(
       <blockquote key={`quote-${nodes.length}`}>
         {quoteLines.map((line, index) => (
-          <p key={`${index}-${line}`}>{renderInlineMarkdown(line)}</p>
+          <p key={`${index}-${line}`}>
+            {renderInlineMarkdown(line, onCitation)}
+          </p>
         ))}
       </blockquote>,
     );
@@ -88,7 +95,7 @@ export function renderMarkdown(text: string): ReactNode[] {
       const Tag = `h${heading[1].length}` as keyof JSX.IntrinsicElements;
       nodes.push(
         <Tag key={`heading-${nodes.length}`}>
-          {renderInlineMarkdown(heading[2])}
+          {renderInlineMarkdown(heading[2], onCitation)}
         </Tag>,
       );
       continue;
@@ -121,7 +128,10 @@ export function renderMarkdown(text: string): ReactNode[] {
     if (listItems.length) flushList();
 
     const next = lines[index + 1]?.trim() ?? '';
-    if (trimmed.includes('|') && /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(next)) {
+    if (
+      trimmed.includes('|') &&
+      /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(next)
+    ) {
       flushBlocks();
       const header = splitTableRow(trimmed);
       const rows: string[][] = [];
@@ -137,7 +147,9 @@ export function renderMarkdown(text: string): ReactNode[] {
             <thead>
               <tr>
                 {header.map((cell, cellIndex) => (
-                  <th key={`${cellIndex}-${cell}`}>{renderInlineMarkdown(cell)}</th>
+                  <th key={`${cellIndex}-${cell}`}>
+                    {renderInlineMarkdown(cell, onCitation)}
+                  </th>
                 ))}
               </tr>
             </thead>
@@ -146,7 +158,7 @@ export function renderMarkdown(text: string): ReactNode[] {
                 <tr key={`row-${rowIndex}`}>
                   {header.map((_, cellIndex) => (
                     <td key={`${rowIndex}-${cellIndex}`}>
-                      {renderInlineMarkdown(row[cellIndex] ?? '')}
+                      {renderInlineMarkdown(row[cellIndex] ?? '', onCitation)}
                     </td>
                   ))}
                 </tr>
@@ -177,14 +189,37 @@ function splitTableRow(line: string): string[] {
   return value.split('|').map((cell) => cell.trim());
 }
 
-function renderInlineMarkdown(value: string): ReactNode[] {
-  const pattern = /(\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g;
+function renderInlineMarkdown(
+  value: string,
+  onCitation?: (sourceNumber: number) => void,
+): ReactNode[] {
+  const pattern =
+    /(\[(?:E|S)\d+\]|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|\*[^*]+\*|_[^_]+_|`[^`]+`|\[[^\]]+\]\(https?:\/\/[^\s)]+\))/g;
   const nodes: ReactNode[] = [];
   let cursor = 0;
   value.replace(pattern, (match, _group, offset: number) => {
     if (offset > cursor) nodes.push(value.slice(cursor, offset));
-    if (match.startsWith('**') || match.startsWith('__')) {
-      nodes.push(<strong key={`${offset}-strong`}>{match.slice(2, -2)}</strong>);
+    const citation = match.match(/^\[(?:E|S)(\d+)\]$/);
+    if (citation) {
+      const sourceNumber = Number(citation[1]);
+      nodes.push(
+        onCitation ? (
+          <button
+            type="button"
+            className="research-citation"
+            key={`${offset}-citation`}
+            onClick={() => onCitation(sourceNumber)}
+          >
+            {match}
+          </button>
+        ) : (
+          match
+        ),
+      );
+    } else if (match.startsWith('**') || match.startsWith('__')) {
+      nodes.push(
+        <strong key={`${offset}-strong`}>{match.slice(2, -2)}</strong>,
+      );
     } else if (match.startsWith('~~')) {
       nodes.push(<del key={`${offset}-delete`}>{match.slice(2, -2)}</del>);
     } else if (match.startsWith('*') || match.startsWith('_')) {
@@ -195,7 +230,12 @@ function renderInlineMarkdown(value: string): ReactNode[] {
       const link = match.match(/^\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)$/);
       if (link) {
         nodes.push(
-          <a key={`${offset}-link`} href={link[2]} target="_blank" rel="noreferrer">
+          <a
+            key={`${offset}-link`}
+            href={link[2]}
+            target="_blank"
+            rel="noreferrer"
+          >
             {link[1]}
           </a>,
         );

@@ -96,6 +96,7 @@ export class WorkJobsService {
               data.input.query,
               data.input.sourceIds,
               data.userId,
+              data.input.runId,
             );
       await this.write({
         ...current,

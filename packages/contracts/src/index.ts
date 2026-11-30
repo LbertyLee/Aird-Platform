@@ -143,6 +143,7 @@ export const researchSearchResponseSchema = z.object({
   sources: z.array(researchSourceSchema),
   stages: z.array(researchStageSchema),
   answer: z.string().optional(),
+  answerSourceIds: z.array(z.string()).optional(),
   aiQueryId: z.string().optional(),
 });
 

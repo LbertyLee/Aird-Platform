@@ -48,5 +48,26 @@ describe('ResearchRepository supplemental sources', () => {
         }),
       ],
     });
+    await expect(
+      repository.userRunContainsSources(runId, 'owner', [source.id]),
+    ).resolves.toBe(true);
+    await expect(
+      repository.updateUserRunReport(runId, 'owner', 'revised question', [source.id], {
+        title: 'Revised report',
+        markdown: 'Updated answer [S1]',
+        generatedBy: 'template',
+        createdAt: new Date().toISOString(),
+      }),
+    ).resolves.toBe(true);
+    const [reanalyzed] = await repository.listUserRuns('owner');
+    expect(reanalyzed).toMatchObject({
+      query: 'revised question',
+      result: {
+        query: 'revised question',
+        answer: 'Updated answer [S1]',
+        answerSourceIds: [source.id],
+        sources: [expect.objectContaining({ id: source.id })],
+      },
+    });
   });
 });

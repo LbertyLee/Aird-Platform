@@ -227,7 +227,10 @@ export class AnalysisSessionService {
         selectedIndicatorIds: {
           equals: uniqueIds(dto.indicatorIds ?? []).sort(),
         },
-        resultJson: { path: ['runId'], equals: dto.runId },
+        AND: [
+          { resultJson: { path: ['runId'], equals: dto.runId } },
+          { resultJson: { path: ['query'], equals: dto.query.trim() } },
+        ],
       },
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
       select: { id: true, createdAt: true, resultJson: true },
@@ -251,7 +254,7 @@ export class AnalysisSessionService {
     );
     const prepareStartedAt = Date.now();
     const result = await this.prepare(
-      run.query,
+      dto.query.trim(),
       hydratedSources,
       dto.indicatorIds,
       searchContext(run.filters, run.resultJson),
@@ -265,7 +268,7 @@ export class AnalysisSessionService {
     const session = await this.prisma.analysisSession.create({
       data: {
         userId,
-        query: run.query,
+        query: dto.query.trim(),
         status:
           result.status === 'ready'
             ? AnalysisSessionStatus.READY

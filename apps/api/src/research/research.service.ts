@@ -222,10 +222,15 @@ export class ResearchService {
       throw new NotFoundException('未找到当前用户的已完成检索任务。');
     const items = await Promise.all(
       files.map(async (file) => {
-        if (!/\.(xlsx|xls|csv)$/i.test(file.originalname))
+        if (
+          !/\.(pdf|csv|xls|xlsx|doc|docx|txt|md|markdown|html|htm|json)$/i.test(
+            file.originalname,
+          )
+        )
           return {
             fileName: file.originalname,
-            error: '仅支持 Excel 或 CSV 文件。',
+            error:
+              '仅支持 PDF、CSV、XLS、XLSX、DOC、DOCX、TXT、MD、HTML 或 JSON 文件。',
           };
         try {
           const upload = await this.upload(file, actorId);
@@ -432,7 +437,12 @@ export class ResearchService {
     return item;
   }
 
-  async generateReport(query: string, sourceIds: string[], actorId?: string) {
+  async generateReport(
+    query: string,
+    sourceIds: string[],
+    actorId?: string,
+    runId?: string,
+  ) {
     const normalizedQuery = query.trim();
     const ids = [...new Set(sourceIds.map((id) => id.trim()).filter(Boolean))];
     if (normalizedQuery.length < 2) {
@@ -465,7 +475,24 @@ export class ResearchService {
       }
     }
 
-    return this.reports.generate(normalizedQuery, sources);
+    if (
+      runId &&
+      actorId &&
+      !(await this.repository.userRunContainsSources(runId, actorId, ids))
+    )
+      throw new ForbiddenException('所选来源不属于当前检索任务。');
+    const report = await this.reports.generate(normalizedQuery, sources);
+    if (runId && actorId) {
+      const saved = await this.repository.updateUserRunReport(
+        runId,
+        actorId,
+        normalizedQuery,
+        ids,
+        report,
+      );
+      if (!saved) throw new ForbiddenException('所选来源不属于当前检索任务。');
+    }
+    return report;
   }
 
   async search(

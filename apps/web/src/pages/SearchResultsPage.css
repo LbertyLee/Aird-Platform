@@ -95,7 +95,7 @@
 .results-page{width:min(1480px,100%);grid-template-columns:210px minmax(0,1fr) 300px;background:#f8fafc}
 .results-history{padding:18px 12px;background:#fff}
 .results-center{padding:20px 24px 40px}
-.result-query-card{display:none}
+.result-query-card{display:block;margin-top:0;margin-bottom:16px}
 .results-center.is-search-running .result-query-card{display:block;margin-top:0;margin-bottom:16px}
 .exec-progress{margin:0 0 16px;padding:14px 16px;border-radius:12px;box-shadow:none}
 .exec-progress-title{font-size:13px}
@@ -116,6 +116,7 @@
 .research-report p{margin:0 0 10px}.research-report ul{padding-left:20px;margin:0 0 10px}
 .research-report-copy h1,.research-report-copy h2,.research-report-copy h3{font-size:15px;margin:14px 0 8px}
 .research-citation{vertical-align:super;margin:0 2px;padding:0 3px;border:0;border-radius:5px;background:#eff6ff;color:#2563eb;font-size:10px;cursor:pointer}
+.result-query-editor{display:grid;gap:8px;color:#607895;font-size:12px;font-weight:650}.result-query-editor input{width:100%;padding:2px 0;color:#142d55;background:transparent;border:0;border-bottom:1px solid #dce7f4;border-radius:0;font:inherit;font-size:23px;font-weight:700;outline:0}.result-query-editor input:focus{border-bottom-color:#2563eb}.source-tabs .source-reanalyze-action{margin-left:auto;color:#2563eb;background:#eaf2ff;border:1px solid #c7dcfb;font-weight:700}.source-tabs .source-reanalyze-action:disabled{opacity:.5}.source-card.citation-highlighted{border-color:#2563eb;background:#eff6ff;box-shadow:0 0 0 3px #bfdbfe;animation:citation-focus 1.4s ease-out}.source-card.citation-highlighted .source-index{color:#fff;background:#2563eb}@keyframes citation-focus{0%{box-shadow:0 0 0 5px #93c5fd}100%{box-shadow:0 0 0 2px #dbeafe}}
 .research-report-kpis{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:18px 0}
 .research-report-kpis>div{padding:14px 12px;border:1px solid #e2e8f0;border-radius:12px}
 .research-report-kpis span{display:block;font-size:12px;color:#64748b}.research-report-kpis strong{display:block;margin-top:6px;font-size:20px}

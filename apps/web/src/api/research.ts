@@ -78,8 +78,13 @@ export async function generateResearchReport(
   query: string,
   sourceIds: string[],
   signal?: AbortSignal,
+  runId?: string,
 ): Promise<ResearchReport> {
-  return runWorkJob<ResearchReport>('report', { query, sourceIds }, signal);
+  return runWorkJob<ResearchReport>(
+    'report',
+    { query, sourceIds, ...(runId ? { runId } : {}) },
+    signal,
+  );
 }
 
 export function apiErrorMessage(error: unknown): string {
