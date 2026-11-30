@@ -17,6 +17,16 @@
   border-right: 1px solid #294240;
 }
 
+@supports (height: 100dvh) {
+  .app-shell {
+    min-height: 100dvh;
+  }
+
+  .sidebar {
+    height: 100dvh;
+  }
+}
+
 .brand-block {
   display: flex;
   align-items: center;
