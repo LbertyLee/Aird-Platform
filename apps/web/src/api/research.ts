@@ -5,6 +5,7 @@ import type {
   ResearchFilterCatalog,
   ResearchReport,
   UploadResponse,
+  ResearchSource,
 } from '@agent/contracts';
 
 export type SearchModelOption = { value: string; label: string };
@@ -43,6 +44,34 @@ export async function uploadResearchFile(file: File): Promise<UploadResponse> {
   form.append('file', file);
   const response = await http.post<UploadResponse>('/research/upload', form);
   return response.data;
+}
+
+export async function addResearchSourceLink(
+  runId: string,
+  input: { title: string; url: string; description?: string },
+): Promise<ResearchSource> {
+  const response = await http.post<ResearchSource>(
+    `/research/runs/${encodeURIComponent(runId)}/sources/link`,
+    input,
+  );
+  return response.data;
+}
+
+export type SupplementalUploadResult =
+  | { source: ResearchSource; message: string }
+  | { fileName: string; error: string };
+
+export async function uploadSupplementalResearchFiles(
+  runId: string,
+  files: File[],
+): Promise<SupplementalUploadResult[]> {
+  const form = new FormData();
+  files.forEach((file) => form.append('files', file));
+  const response = await http.post<{ items: SupplementalUploadResult[] }>(
+    `/research/runs/${encodeURIComponent(runId)}/sources/upload`,
+    form,
+  );
+  return response.data.items;
 }
 
 export async function generateResearchReport(

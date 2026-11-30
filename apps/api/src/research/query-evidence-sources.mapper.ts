@@ -138,6 +138,10 @@ export function toResearchSourceResponse(
     createdAt: source.createdAt,
     knowledgeScope,
     libraryName,
+    userAdded: metadata.userAdded === true,
+    ...(typeof metadata.description === 'string'
+      ? { description: metadata.description }
+      : {}),
   };
 }
 

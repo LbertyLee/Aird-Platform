@@ -107,6 +107,8 @@ export const researchSourceSchema = z.object({
   knowledgeScope: knowledgeSourceScopeSchema.optional(),
   /** 所属知识库名称（展示用） */
   libraryName: z.string().optional(),
+  userAdded: z.boolean().optional(),
+  description: z.string().optional(),
 });
 
 export const researchStageSchema = z.object({

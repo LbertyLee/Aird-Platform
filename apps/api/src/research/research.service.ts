@@ -55,6 +55,7 @@ import {
   needsStructuredDiscovery,
 } from './site-data-discovery.service';
 import { reportResearchProgress } from '../modules/search/research-progress';
+import { publicResearchWebsite } from '../common/utils/external-search-domain';
 
 @Injectable()
 export class ResearchService {
@@ -125,6 +126,7 @@ export class ResearchService {
       structuredData: parsed.structuredData,
       metadata: {
         ...parsed.metadata,
+        userAdded: true,
         dataOwner: actorId,
         isPublic: false,
         originalName: file.originalname,
@@ -151,6 +153,105 @@ export class ResearchService {
           ? `已解析 ${parsed.recordCount} 条结构化记录，并已写入「用户补充数据知识库」开始学习。`
           : '文档已解析并写入「用户补充数据知识库」，正在学习建索引。',
     };
+  }
+
+  async addSupplementalLink(
+    runId: string,
+    actorId: string,
+    input: { title: string; url: string; description?: string },
+  ) {
+    if (!(await this.repository.appendSourcesToRun(runId, actorId, [])))
+      throw new NotFoundException('未找到当前用户的已完成检索任务。');
+    const title = input.title.trim();
+    const description = input.description?.trim() ?? '';
+    if (!title || title.length > 256)
+      throw new BadRequestException('来源名称必填且不能超过 256 个字符。');
+    if (description.length > 2000)
+      throw new BadRequestException('来源说明不能超过 2000 个字符。');
+    const rawUrl = input.url.trim();
+    const url = /^[a-z][a-z\d+.-]*:\/\//i.test(rawUrl)
+      ? rawUrl
+      : `https://${rawUrl}`;
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new BadRequestException('来源链接格式无效。');
+    }
+    if (
+      !['http:', 'https:'].includes(parsed.protocol) ||
+      parsed.username ||
+      parsed.password ||
+      parsed.port ||
+      !publicResearchWebsite(url)
+    )
+      throw new BadRequestException('仅支持公开 HTTP/HTTPS 网站链接。');
+    parsed.hash = '';
+    const normalizedUrl = parsed.toString();
+    if (await this.repository.findSourceByUrl(normalizedUrl))
+      throw new BadRequestException('已存在该来源链接。');
+    const source = await this.repository.createSource({
+      title,
+      origin: 'local',
+      storageType: 'knowledge',
+      sourceUrl: normalizedUrl,
+      mimeType: 'text/html',
+      textContent: description || title,
+      searchText: `${title}\n${description}\n${normalizedUrl}`,
+      recordCount: 0,
+      metadata: {
+        userAdded: true,
+        manualSupplementLink: true,
+        description,
+        contentMode: 'deferred',
+      },
+    });
+    if (!(await this.repository.appendSourcesToRun(runId, actorId, [source])))
+      throw new NotFoundException('未找到当前用户的已完成检索任务。');
+    return toResearchSourceResponse(source);
+  }
+
+  async uploadSupplementalFiles(
+    runId: string,
+    actorId: string,
+    files: Express.Multer.File[],
+  ) {
+    if (!files.length)
+      throw new BadRequestException('请选择至少一个 Excel 或 CSV 文件。');
+    if (!(await this.repository.appendSourcesToRun(runId, actorId, [])))
+      throw new NotFoundException('未找到当前用户的已完成检索任务。');
+    const items = await Promise.all(
+      files.map(async (file) => {
+        if (!/\.(xlsx|xls|csv)$/i.test(file.originalname))
+          return {
+            fileName: file.originalname,
+            error: '仅支持 Excel 或 CSV 文件。',
+          };
+        try {
+          const upload = await this.upload(file, actorId);
+          const source = await this.repository.getSourceById(upload.source.id);
+          if (!source)
+            return { fileName: file.originalname, error: '来源记录读取失败。' };
+          if (
+            !(await this.repository.appendSourcesToRun(runId, actorId, [
+              source,
+            ]))
+          )
+            return { fileName: file.originalname, error: '检索任务已不存在。' };
+          return {
+            source: toResearchSourceResponse(source),
+            message: upload.message,
+          };
+        } catch (error) {
+          return {
+            fileName: file.originalname,
+            error:
+              error instanceof Error ? error.message : '文件解析或入库失败。',
+          };
+        }
+      }),
+    );
+    return { items };
   }
 
   /**

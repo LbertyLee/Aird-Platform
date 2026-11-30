@@ -1,4 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { lookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { ExaSearchService } from './exa-search.service';
 import { ResearchRepository } from './research.repository';
 import type { SourceEntity } from './research.types';
@@ -38,19 +40,33 @@ export class ExaContentHydrationService {
       .filter((url): url is string => typeof url === 'string' && Boolean(url));
 
     // Persisted provenance controls Fetch even after the user changes modes.
-    const deepseekUrls = new Set(pending.filter((source) =>
-      source.metadata?.provider === 'deepseek-search' ||
-      source.metadata?.contentProvider === 'deepseek-fetch',
-    ).map((source) => browsableExternalUrl(source.sourceUrl!)));
+    const deepseekUrls = new Set(
+      pending
+        .filter(
+          (source) =>
+            source.metadata?.provider === 'deepseek-search' ||
+            source.metadata?.contentProvider === 'deepseek-fetch',
+        )
+        .map((source) => browsableExternalUrl(source.sourceUrl!)),
+    );
     const loadContents = async (requested: string[]) => {
-      const contents = new Map<string, { title?: string; text: string; url: string }>();
+      const contents = new Map<
+        string,
+        { title?: string; text: string; url: string }
+      >();
       const legacy = requested.filter((url) => !deepseekUrls.has(url));
       const ai = requested.filter((url) => deepseekUrls.has(url));
       if (legacy.length && this.exa.configured) {
-        for (const [url, page] of await this.exa.getContents(legacy)) contents.set(url, page);
+        for (const [url, page] of await this.exa.getContents(legacy))
+          contents.set(url, page);
       }
       if (ai.length && this.exa.isConfigured('deepseek')) {
-        for (const [url, page] of await this.exa.getContents(ai, 50_000, 'deepseek')) contents.set(url, page);
+        for (const [url, page] of await this.exa.getContents(
+          ai,
+          50_000,
+          'deepseek',
+        ))
+          contents.set(url, page);
       }
       return contents;
     };
@@ -71,9 +87,7 @@ export class ExaContentHydrationService {
             let hydrated = false;
             for (let attempt = 1; attempt <= 2 && !hydrated; attempt += 1) {
               const contents =
-                attempt === 1
-                  ? initialContents
-                  : await loadContents([url]);
+                attempt === 1 ? initialContents : await loadContents([url]);
               let text =
                 contents.get(url)?.text ??
                 contents.get(source.sourceUrl!)?.text ??
@@ -81,7 +95,9 @@ export class ExaContentHydrationService {
                   urlsMatch(key, url),
                 )?.[1]?.text ??
                 '';
-              let provider = deepseekUrls.has(url) ? 'deepseek-fetch' : 'exa-contents';
+              let provider = deepseekUrls.has(url)
+                ? 'deepseek-fetch'
+                : 'exa-contents';
 
               // Exa may flatten HTML tables into one-cell-per-line text. Fetch
               // the page HTML again so preview and analysis retain column pairs.
@@ -181,17 +197,8 @@ export class ExaContentHydrationService {
 
   private async fetchSinglePageText(url: string): Promise<string | null> {
     try {
-      const response = await fetch(url, {
-        signal: AbortSignal.timeout(12_000),
-        headers: {
-          Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.8',
-          // Prefer a normal browser UA — many *.gov.cn sites reject bot UAs.
-          'User-Agent':
-            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
-        },
-        redirect: 'follow',
-      });
+      const response = await this.fetchPublicPage(url);
+      if (!response) return null;
       if (!response.ok) {
         this.logger.warn(`直连抓取失败 ${response.status}: ${url}`);
         return null;
@@ -204,10 +211,27 @@ export class ExaContentHydrationService {
         this.logger.warn(`直连抓取跳过非 HTML: ${contentType} (${url})`);
         return null;
       }
-      const html = decodeExternalHtml(
-        await response.arrayBuffer(),
-        contentType,
-      );
+      const reader = response.body?.getReader();
+      if (!reader) return null;
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > 2_000_000) {
+          await reader.cancel();
+          return null;
+        }
+        chunks.push(value);
+      }
+      const bytes = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        bytes.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      const html = decodeExternalHtml(bytes.buffer, contentType);
       const text = htmlToPlainText(html);
       return text.length >= 20 ? text.slice(0, 50_000) : null;
     } catch (error) {
@@ -215,10 +239,76 @@ export class ExaContentHydrationService {
       return null;
     }
   }
+
+  private async fetchPublicPage(initialUrl: string): Promise<Response | null> {
+    let current = new URL(initialUrl);
+    for (let redirects = 0; redirects <= 5; redirects += 1) {
+      if (
+        !['http:', 'https:'].includes(current.protocol) ||
+        current.username ||
+        current.password ||
+        current.port
+      )
+        return null;
+      const host = current.hostname.replace(/^\[|\]$/g, '');
+      if (
+        !host.includes('.') ||
+        /(^|\.)(localhost|local|internal|test|invalid|example)$/i.test(host)
+      )
+        return null;
+      const addresses = isIP(host)
+        ? [{ address: host }]
+        : await lookup(host, { all: true, verbatim: true });
+      if (
+        !addresses.length ||
+        addresses.some(({ address }) => isPrivateAddress(address))
+      )
+        return null;
+      const response = await fetch(current, {
+        signal: AbortSignal.timeout(12_000),
+        headers: {
+          Accept: 'text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8',
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+        },
+        redirect: 'manual',
+      });
+      if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+      const location = response.headers.get('location');
+      await response.body?.cancel();
+      if (!location || redirects === 5) return null;
+      current = new URL(location, current);
+    }
+    return null;
+  }
+}
+
+function isPrivateAddress(address: string): boolean {
+  const value = address.toLowerCase();
+  if (value === '::1' || value === '::' || /^(fe[89ab]|fc|fd)/.test(value))
+    return true;
+  const v4 = value.startsWith('::ffff:') ? value.slice(7) : value;
+  if (isIP(v4) !== 4) return isIP(value) !== 6;
+  const [a, b] = v4.split('.').map(Number);
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    a! >= 224 ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b! >= 16 && b! <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b! >= 64 && b! <= 127)
+  );
 }
 
 export function needsFullText(source: SourceEntity): boolean {
-  if (source.origin !== 'exa' || !source.sourceUrl) return false;
+  if (
+    (!source.metadata?.manualSupplementLink && source.origin !== 'exa') ||
+    !source.sourceUrl
+  )
+    return false;
   if (hasStructuredRows(source.structuredData)) return false;
   if (hasFlattenedTableText(source.textContent)) return true;
   if (
