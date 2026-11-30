@@ -52,12 +52,18 @@ describe('ResearchRepository supplemental sources', () => {
       repository.userRunContainsSources(runId, 'owner', [source.id]),
     ).resolves.toBe(true);
     await expect(
-      repository.updateUserRunReport(runId, 'owner', 'revised question', [source.id], {
-        title: 'Revised report',
-        markdown: 'Updated answer [S1]',
-        generatedBy: 'template',
-        createdAt: new Date().toISOString(),
-      }),
+      repository.updateUserRunReport(
+        runId,
+        'owner',
+        'revised question',
+        [source.id],
+        {
+          title: 'Revised report',
+          markdown: 'Updated answer [S1]',
+          generatedBy: 'template',
+          createdAt: new Date().toISOString(),
+        },
+      ),
     ).resolves.toBe(true);
     const [reanalyzed] = await repository.listUserRuns('owner');
     expect(reanalyzed).toMatchObject({

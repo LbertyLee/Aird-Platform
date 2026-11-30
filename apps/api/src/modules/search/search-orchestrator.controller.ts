@@ -63,6 +63,7 @@ export class SearchOrchestratorController {
       body.mode,
       requestId,
       body.model,
+      body.forceRefresh,
     );
   }
 

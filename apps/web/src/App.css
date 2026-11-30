@@ -1356,8 +1356,9 @@
   width: auto;
   height: 28px;
   padding: 0 8px;
-  border: 0;
-  background: transparent;
+  border: 1px solid #bfd4f4;
+  border-radius: 6px;
+  background: #f5f9ff;
   cursor: pointer;
   color: #2563eb;
   font-size: 12px;

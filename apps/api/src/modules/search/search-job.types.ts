@@ -8,4 +8,5 @@ export interface SearchJobData {
   filters?: Partial<ResearchFilters>;
   mode: ResearchSearchMode;
   model?: string;
+  forceRefresh?: boolean;
 }

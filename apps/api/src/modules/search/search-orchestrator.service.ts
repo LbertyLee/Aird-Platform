@@ -106,7 +106,7 @@ export class SearchOrchestratorService {
     const reference = randomUUID();
     const metered = await this.usageMeter.measure(() =>
       this.modelSelection.run(model, () =>
-        this.searchUnmetered(userId, query, filters, mode),
+        this.searchUnmetered(userId, query, filters, mode, false, model),
       ),
     );
     await this.membership.consumeLlmUsagePoints(
@@ -124,12 +124,13 @@ export class SearchOrchestratorService {
     mode: ResearchSearchMode = 'mixed',
     requestId?: string,
     model?: string,
+    forceRefresh = false,
   ) {
     if (model && !(await this.modelSelection.resolve(model)))
       throw new BadRequestException('所选模型当前不可用，请刷新后重试。');
     const jobId = backgroundJobId(
       userId,
-      { query, filters, mode, model },
+      { query, filters, mode, model, forceRefresh },
       requestId,
     );
     if (requestId && (await this.readSearchJob(jobId)))
@@ -160,7 +161,7 @@ export class SearchOrchestratorService {
       try {
         await this.searchQueue.add(
           'search',
-          { jobId, userId, query, filters, mode, model },
+          { jobId, userId, query, filters, mode, model, forceRefresh },
           {
             jobId,
             attempts: 1,
@@ -183,6 +184,7 @@ export class SearchOrchestratorService {
         filters,
         mode,
         model,
+        forceRefresh,
       ).catch((error: unknown) =>
         this.logger.error(
           `search job ${jobId}: background execution failed`,
@@ -222,6 +224,7 @@ export class SearchOrchestratorService {
     filters: Partial<ResearchFilters> | undefined,
     mode: ResearchSearchMode,
     model?: string,
+    forceRefresh = false,
   ) {
     try {
       await this.patchSearchJob(jobId, {
@@ -244,7 +247,14 @@ export class SearchOrchestratorService {
         () =>
           this.usageMeter.measure(() =>
             this.modelSelection.run(model, () =>
-              this.searchUnmetered(userId, query, filters, mode),
+              this.searchUnmetered(
+                userId,
+                query,
+                filters,
+                mode,
+                forceRefresh,
+                model,
+              ),
             ),
           ),
       );
@@ -329,16 +339,24 @@ export class SearchOrchestratorService {
     query: string,
     filters?: Partial<ResearchFilters>,
     mode: ResearchSearchMode = 'mixed',
+    forceRefresh = false,
+    model?: string,
   ): Promise<ResearchSearchResponse> {
     const startedAt = Date.now();
     const mark = (stage: string, stageStartedAt: number) =>
       this.logger.log(
         `search stage=${stage} durationMs=${Date.now() - stageStartedAt} totalMs=${Date.now() - startedAt} mode=${mode}`,
       );
-    const cacheKey = this.cacheKey(userId, query, filters, mode);
-    const cached = await this.readCachedResult(cacheKey);
+    const cacheKey = this.cacheKey(userId, query, filters, mode, model);
+    const cached = forceRefresh ? null : await this.readCachedResult(cacheKey);
     if (cached)
-      return { ...cached, cacheHit: true, cachedAt: new Date().toISOString() };
+      return {
+        ...cached,
+        filters: normalizeFilters(filters),
+        ...(model ? { model } : {}),
+        cacheHit: true,
+        cachedAt: new Date().toISOString(),
+      };
     let result: ResearchSearchResponse;
     if (mode === 'knowledge') {
       await reportResearchProgress({
@@ -428,6 +446,8 @@ export class SearchOrchestratorService {
       const merged = {
         ...(knowledge ?? external),
         mode: 'mixed',
+        filters: normalizeFilters(filters),
+        ...(model ? { model } : {}),
         usedExa: external?.usedExa ?? false,
         exaConfigured: external?.exaConfigured ?? false,
         matchedLocally: knowledge?.matchedLocally ?? false,
@@ -675,8 +695,12 @@ export class SearchOrchestratorService {
     query: string,
     filters: Partial<ResearchFilters> | undefined,
     mode: ResearchSearchMode,
+    model?: string,
   ) {
-    return this.mixedFingerprint(query, filters, userId) + `:${mode}`;
+    return (
+      this.mixedFingerprint(query, filters, userId) +
+      `:${mode}:${model ?? 'default'}`
+    );
   }
 
   private async readCachedResult(

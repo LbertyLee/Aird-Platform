@@ -87,6 +87,21 @@ export async function generateResearchReport(
   );
 }
 
+export async function carryResearchSources(
+  runId: string,
+  previousRunId: string,
+  sourceIds: string[],
+  signal?: AbortSignal,
+): Promise<ResearchSource[]> {
+  return (
+    await http.post<ResearchSource[]>(
+      `/research/runs/${encodeURIComponent(runId)}/sources/carry`,
+      { previousRunId, sourceIds },
+      { signal },
+    )
+  ).data;
+}
+
 export function apiErrorMessage(error: unknown): string {
   if (axios.isAxiosError(error)) {
     const data = error.response?.data as

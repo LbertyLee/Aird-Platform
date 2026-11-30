@@ -61,10 +61,11 @@ export async function createSearchJob(
   signal?: AbortSignal,
   requestId?: string,
   model?: string,
+  forceRefresh = false,
 ): Promise<ResearchSearchJobCreateResponse> {
   const response = await http.post<ResearchSearchJobCreateResponse>(
     '/search/jobs',
-    { query, filters, mode, model },
+    { query, filters, mode, model, forceRefresh },
     {
       signal,
       timeout: 30_000,
@@ -245,11 +246,28 @@ export async function searchDataAnalysisAsync(
   onSnapshot?: (snapshot: ResearchSearchJobSnapshot) => void,
   searchIdentity?: string | number,
   model?: string,
+  forceRefresh = false,
 ): Promise<ResearchSearchResponse> {
   return resumeTask(
-    { kind: 'search', query, filters, mode, searchIdentity, model },
+    {
+      kind: 'search',
+      query,
+      filters,
+      mode,
+      searchIdentity,
+      model,
+      forceRefresh,
+    },
     (requestId) =>
-      createSearchJob(query, filters, mode, signal, requestId, model),
+      createSearchJob(
+        query,
+        filters,
+        mode,
+        signal,
+        requestId,
+        model,
+        forceRefresh,
+      ),
     (jobId) => waitForSearchJob(jobId, { signal, maxWaitMs, onSnapshot }),
     signal,
   );
@@ -433,10 +451,20 @@ export async function saveAnalysisPresentation(
   ).data;
 }
 
-export async function saveAnalysisReportEdits(id: string, report: AnalysisVisualReport): Promise<AnalysisSession> {
-  return (await http.put<AnalysisSession>(`/analysis/sessions/${encodeURIComponent(id)}/report`, {
-    title: report.title, sections: report.sections, edits: report.edits ?? [],
-  })).data;
+export async function saveAnalysisReportEdits(
+  id: string,
+  report: AnalysisVisualReport,
+): Promise<AnalysisSession> {
+  return (
+    await http.put<AnalysisSession>(
+      `/analysis/sessions/${encodeURIComponent(id)}/report`,
+      {
+        title: report.title,
+        sections: report.sections,
+        edits: report.edits ?? [],
+      },
+    )
+  ).data;
 }
 
 export async function createAnalysisSession(

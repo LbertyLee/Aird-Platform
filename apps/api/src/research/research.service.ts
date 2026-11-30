@@ -495,6 +495,32 @@ export class ResearchService {
     return report;
   }
 
+  async carryResearchSources(
+    runId: string,
+    previousRunId: string,
+    actorId: string,
+    sourceIds: string[],
+  ) {
+    const ids = [...new Set(sourceIds)];
+    if (
+      !(await this.repository.userRunContainsSources(
+        previousRunId,
+        actorId,
+        ids,
+      )) ||
+      !(await this.repository.userRunContainsSources(runId, actorId, []))
+    ) {
+      throw new ForbiddenException('无法访问原检索任务或新检索任务的来源。');
+    }
+    const sources = await this.repository.getSourcesByIds(ids);
+    if (sources.length !== ids.length)
+      throw new NotFoundException('部分原任务来源已失效，请移除后重试。');
+    if (!(await this.repository.appendSourcesToRun(runId, actorId, sources))) {
+      throw new NotFoundException('新的检索任务已不存在。');
+    }
+    return sources.map(toResearchSourceResponse);
+  }
+
   async search(
     query: string,
     filters?: Partial<ResearchFilters>,

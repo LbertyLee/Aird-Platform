@@ -134,6 +134,8 @@ export const researchSearchResponseSchema = z.object({
   runId: z.string(),
   query: z.string(),
   mode: researchSearchModeSchema,
+  filters: researchFiltersSchema.optional(),
+  model: z.string().optional(),
   matchedLocally: z.boolean(),
   usedExa: z.boolean(),
   exaConfigured: z.boolean(),

@@ -42,6 +42,7 @@ import {
 } from '../api/data-analysis';
 import {
   addResearchSourceLink,
+  carryResearchSources,
   apiErrorMessage,
   generateResearchReport,
   uploadSupplementalResearchFiles,
@@ -473,15 +474,59 @@ export default function SearchResultsPage({
     if (!result || !queryDraft.trim() || !selectedSources.length || reanalyzing)
       return;
     const query = queryDraft.trim();
-    const sourceIds = selectedSources.map((source) => source.id);
+    const previous = result;
+    const previousIds = new Set(previous.sources.map((source) => source.id));
+    const selected = new Set(selectedSources.map((source) => source.id));
     const controller = new AbortController();
     reanalysisAbortRef.current?.abort();
     reanalysisAbortRef.current = controller;
     setReanalyzing(true);
     setActionError('');
+    setLiveProgress('正在重新理解问题并检索来源…');
+    document
+      .querySelector('.results-center')
+      ?.scrollTo?.({ top: 0, behavior: 'smooth' });
     try {
+      const next = await searchDataAnalysisAsync(
+        query,
+        previous.filters,
+        previous.mode,
+        controller.signal,
+        undefined,
+        (snapshot) => {
+          if (!controller.signal.aborted && snapshot.progress)
+            setLiveProgress(snapshot.progress.message);
+        },
+        `reanalyze:${previous.runId}:${Date.now()}`,
+        previous.model,
+        true,
+      );
+      if (
+        controller.signal.aborted ||
+        reanalysisAbortRef.current !== controller
+      )
+        return;
+      setLiveProgress('检索完成，正在保留原来源并整理新的初步结果…');
+      const preserved = await carryResearchSources(
+        next.runId,
+        previous.runId,
+        [...previousIds],
+        controller.signal,
+      );
+      const merged = new Map(next.sources.map((source) => [source.id, source]));
+      preserved.forEach((source) => {
+        if (!merged.has(source.id)) merged.set(source.id, source);
+      });
+      const sourceIds = [
+        ...new Set([
+          ...selected,
+          ...next.sources
+            .filter((source) => !previousIds.has(source.id))
+            .map((source) => source.id),
+        ]),
+      ];
       const analysis = await createAnalysisSession(
-        { runId: result.runId, query, sourceIds },
+        { runId: next.runId, query, sourceIds },
         controller.signal,
       );
       if (
@@ -493,7 +538,7 @@ export default function SearchResultsPage({
         query,
         sourceIds,
         controller.signal,
-        result.runId,
+        next.runId,
       );
       if (
         controller.signal.aborted ||
@@ -502,11 +547,13 @@ export default function SearchResultsPage({
         return;
       setSavedAnalysis(analysis);
       onResult({
-        ...result,
+        ...next,
         query,
+        sources: [...merged.values()],
         answer: report.markdown,
         answerSourceIds: sourceIds,
       });
+      onSelectionChange(sourceIds);
       onAnalysisReady(analysis.id);
     } catch (error) {
       if (!controller.signal.aborted) setActionError(apiErrorMessage(error));
@@ -529,7 +576,7 @@ export default function SearchResultsPage({
   }
 
   async function enterAnalysis(
-    sourceIds = allSources.map((source) => source.id),
+    sourceIds = selectedSources.map((source) => source.id),
   ) {
     if (!sourceIds.length || creatingAnalysis || !result || running) return;
     analysisAbortRef.current?.abort();
@@ -691,7 +738,7 @@ export default function SearchResultsPage({
               <h1>{displayQuery}</h1>
             )}
             <p>
-              {running
+              {running || reanalyzing
                 ? liveProgress
                 : result
                   ? `检索任务 ${result.runId} · 已完成多源搜索与内容整理${queryDraft.trim() !== result.query ? ' · 问题已修改，点击右侧“重新分析”生效' : ''}`
@@ -929,7 +976,7 @@ export default function SearchResultsPage({
                 <button
                   type="button"
                   className="reserve-action"
-                  disabled={!allSources.length}
+                  disabled={reanalyzing || !selectedSources.length}
                   onClick={openDeposit}
                 >
                   <Upload size={14} /> 存入知识库
@@ -950,6 +997,7 @@ export default function SearchResultsPage({
                   className="generate-analysis-action"
                   disabled={
                     (!currentAnalysis && !selectedSources.length) ||
+                    reanalyzing ||
                     creatingAnalysis ||
                     savedAnalysisLoading
                   }
@@ -978,6 +1026,7 @@ export default function SearchResultsPage({
                     className="generate-analysis-action"
                     disabled={
                       !selectedSources.length ||
+                      reanalyzing ||
                       creatingAnalysis ||
                       savedAnalysisLoading
                     }
@@ -1028,7 +1077,7 @@ export default function SearchResultsPage({
           <div className="supplement-actions">
             <button
               type="button"
-              disabled={running || !result}
+              disabled={running || reanalyzing || !result}
               onClick={() => (session ? setLinkOpen(true) : navigate('/login'))}
             >
               <Link2 size={13} />
@@ -1036,7 +1085,7 @@ export default function SearchResultsPage({
             </button>
             <button
               type="button"
-              disabled={running || !result}
+              disabled={running || reanalyzing || !result}
               onClick={() =>
                 session ? setUploadOpen(true) : navigate('/login')
               }

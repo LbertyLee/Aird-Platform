@@ -518,9 +518,19 @@ export class ResearchRepository {
       async () => {
         const run = await this.prisma.researchRun.findFirst({
           where: { id: runId, userId, status: ResearchRunStatus.COMPLETED },
-          select: { sourceIds: true },
+          select: { sourceIds: true, resultJson: true },
         });
-        const available = new Set(this.stringArray(run?.sourceIds ?? null));
+        const result = run?.resultJson as {
+          sources?: Array<{ id?: string }>;
+        } | null;
+        const available = new Set([
+          ...this.stringArray(run?.sourceIds ?? null),
+          ...(Array.isArray(result?.sources)
+            ? result.sources.flatMap((source) =>
+                typeof source.id === 'string' ? [source.id] : [],
+              )
+            : []),
+        ]);
         return Boolean(run) && sourceIds.every((id) => available.has(id));
       },
       () => {

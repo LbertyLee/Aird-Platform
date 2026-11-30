@@ -17,7 +17,19 @@ import { Public } from '../common/decorators/public.decorator';
 import { CurrentUser } from '../common/decorators/current-user.decorator';
 import type { AuthUserContext } from '../common/types/auth-user.context';
 import { memoryStorage } from 'multer';
-import { IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsOptional,
+  IsString,
+  MaxLength,
+  MinLength,
+} from 'class-validator';
+
+class CarryResearchSourcesDto {
+  @IsString() @MaxLength(100) previousRunId!: string;
+  @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) sourceIds!: string[];
+}
 
 class AddSupplementalLinkDto {
   @IsString() @MinLength(1) @MaxLength(256) title!: string;
@@ -52,6 +64,21 @@ export class ResearchController {
     @CurrentUser() user: AuthUserContext,
   ) {
     return this.research.addSupplementalLink(runId, user.userId, body);
+  }
+
+  @Post('runs/:runId/sources/carry')
+  @ApiOperation({ summary: '重新检索后将本人原任务来源保留到新任务' })
+  carrySources(
+    @Param('runId') runId: string,
+    @Body() body: CarryResearchSourcesDto,
+    @CurrentUser() user: AuthUserContext,
+  ) {
+    return this.research.carryResearchSources(
+      runId,
+      body.previousRunId,
+      user.userId,
+      body.sourceIds,
+    );
   }
 
   @Post('runs/:runId/sources/upload')
