@@ -1280,6 +1280,16 @@
   text-decoration: underline;
 }
 
+@supports (height: 100dvh) {
+  .analysis-app {
+    min-height: 100dvh;
+  }
+
+  .analysis-sidebar {
+    height: 100dvh;
+  }
+}
+
 @media (max-width: 980px) {
   .analysis-app {
     grid-template-columns: 72px minmax(0, 1fr);

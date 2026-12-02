@@ -427,6 +427,238 @@ export class ResearchRepository {
     );
   }
 
+  async appendSourcesToRun(
+    runId: string,
+    userId: string,
+    sources: SourceEntity[],
+  ) {
+    return this.withStorage(
+      async () => {
+        const run = await this.prisma.researchRun.findFirst({
+          where: { id: runId, userId, status: ResearchRunStatus.COMPLETED },
+          select: { sourceIds: true, resultJson: true },
+        });
+        if (!run) return false;
+        const ids = [
+          ...new Set([
+            ...this.stringArray(run.sourceIds),
+            ...sources.map((source) => source.id),
+          ]),
+        ];
+        const result =
+          run.resultJson &&
+          typeof run.resultJson === 'object' &&
+          !Array.isArray(run.resultJson)
+            ? (run.resultJson as Record<string, unknown>)
+            : {};
+        const existing = Array.isArray(result.sources)
+          ? (result.sources as Array<Record<string, unknown>>)
+          : [];
+        const sourceViews = this.sourceViews(sources);
+        await this.prisma.researchRun.update({
+          where: { id: runId },
+          data: {
+            sourceIds: ids,
+            resultJson: {
+              ...result,
+              sources: [
+                ...existing.filter(
+                  (item) => !sourceViews.some((added) => added.id === item.id),
+                ),
+                ...sourceViews,
+              ],
+            } as Prisma.InputJsonValue,
+          },
+        });
+        return true;
+      },
+      () => {
+        const run = this.memoryRuns.get(runId);
+        if (
+          !run ||
+          run.userId !== userId ||
+          run.status !== ResearchRunStatus.COMPLETED
+        )
+          return false;
+        const ids = [
+          ...new Set([
+            ...(run.sourceIds ?? []),
+            ...sources.map((source) => source.id),
+          ]),
+        ];
+        const result =
+          run.resultJson && typeof run.resultJson === 'object'
+            ? (run.resultJson as Record<string, unknown>)
+            : {};
+        const existing = Array.isArray(result.sources)
+          ? (result.sources as Array<Record<string, unknown>>)
+          : [];
+        const sourceViews = this.sourceViews(sources);
+        run.sourceIds = ids;
+        run.resultJson = {
+          ...result,
+          sources: [
+            ...existing.filter(
+              (item) => !sourceViews.some((added) => added.id === item.id),
+            ),
+            ...sourceViews,
+          ],
+        };
+        return true;
+      },
+    );
+  }
+
+  async userRunContainsSources(
+    runId: string,
+    userId: string,
+    sourceIds: string[],
+  ) {
+    return this.withStorage(
+      async () => {
+        const run = await this.prisma.researchRun.findFirst({
+          where: { id: runId, userId, status: ResearchRunStatus.COMPLETED },
+          select: { sourceIds: true, resultJson: true },
+        });
+        const result = run?.resultJson as {
+          sources?: Array<{ id?: string }>;
+        } | null;
+        const available = new Set([
+          ...this.stringArray(run?.sourceIds ?? null),
+          ...(Array.isArray(result?.sources)
+            ? result.sources.flatMap((source) =>
+                typeof source.id === 'string' ? [source.id] : [],
+              )
+            : []),
+        ]);
+        return Boolean(run) && sourceIds.every((id) => available.has(id));
+      },
+      () => {
+        const run = this.memoryRuns.get(runId);
+        const available = new Set(run?.sourceIds ?? []);
+        return (
+          Boolean(
+            run &&
+            run.userId === userId &&
+            run.status === ResearchRunStatus.COMPLETED,
+          ) && sourceIds.every((id) => available.has(id))
+        );
+      },
+    );
+  }
+
+  async updateUserRunReport(
+    runId: string,
+    userId: string,
+    query: string,
+    sourceIds: string[],
+    report: {
+      title: string;
+      markdown: string;
+      generatedBy: string;
+      createdAt: string;
+    },
+  ) {
+    return this.withStorage(
+      async () => {
+        const run = await this.prisma.researchRun.findFirst({
+          where: { id: runId, userId, status: ResearchRunStatus.COMPLETED },
+          select: { sourceIds: true, resultJson: true },
+        });
+        if (!run) return false;
+        const available = new Set(this.stringArray(run.sourceIds));
+        if (sourceIds.some((id) => !available.has(id))) return false;
+        const result =
+          run.resultJson &&
+          typeof run.resultJson === 'object' &&
+          !Array.isArray(run.resultJson)
+            ? (run.resultJson as Record<string, unknown>)
+            : {};
+        await this.prisma.researchRun.update({
+          where: { id: runId },
+          data: {
+            query,
+            reportTitle: report.title,
+            reportMarkdown: report.markdown,
+            resultJson: {
+              ...result,
+              query,
+              answer: report.markdown,
+              answerSourceIds: sourceIds,
+            } as Prisma.InputJsonValue,
+          },
+        });
+        return true;
+      },
+      () => {
+        const run = this.memoryRuns.get(runId);
+        if (
+          !run ||
+          run.userId !== userId ||
+          run.status !== ResearchRunStatus.COMPLETED
+        )
+          return false;
+        const available = new Set(run.sourceIds ?? []);
+        if (sourceIds.some((id) => !available.has(id))) return false;
+        const result =
+          run.resultJson && typeof run.resultJson === 'object'
+            ? (run.resultJson as Record<string, unknown>)
+            : {};
+        run.query = query;
+        run.resultJson = {
+          ...result,
+          query,
+          answer: report.markdown,
+          answerSourceIds: sourceIds,
+        };
+        return true;
+      },
+    );
+  }
+
+  private sourceViews(sources: SourceEntity[]) {
+    return sources.map((source) => ({
+      id: source.id,
+      title: source.title,
+      origin: source.origin,
+      storageType: source.storageType,
+      sourceUrl: source.sourceUrl ?? null,
+      mimeType: source.mimeType ?? null,
+      excerpt: source.excerpt,
+      recordCount: source.recordCount,
+      createdAt: source.createdAt,
+      ...(source.structuredData !== undefined
+        ? { structuredData: source.structuredData }
+        : {}),
+      ...(source.metadata?.userAdded === true ? { userAdded: true } : {}),
+      ...(typeof source.metadata?.description === 'string'
+        ? { description: source.metadata.description }
+        : {}),
+    }));
+  }
+
+  async findSourceByUrl(url: string): Promise<SourceEntity | null> {
+    return this.withStorage(
+      async () => {
+        const variants = externalUrlLookupVariants(url);
+        const source = await this.prisma.researchSource.findFirst({
+          where: { sourceUrl: { in: variants } },
+          orderBy: { updatedAt: 'desc' },
+        });
+        return source ? this.mapSource(source) : null;
+      },
+      () => {
+        const variants = externalUrlLookupVariants(url);
+        return (
+          [...this.memorySources.values()].find(
+            (source) =>
+              source.sourceUrl != null && variants.includes(source.sourceUrl),
+          ) ?? null
+        );
+      },
+    );
+  }
+
   async findCachedRun(fingerprint: string): Promise<CachedResearchRun | null> {
     const now = new Date();
     return this.withStorage(

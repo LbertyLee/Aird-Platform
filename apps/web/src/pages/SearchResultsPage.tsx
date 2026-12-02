@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   ArrowLeft,
@@ -7,6 +7,7 @@ import {
   Database,
   ExternalLink,
   FileText,
+  Link2,
   Globe2,
   Search,
   Upload,
@@ -22,6 +23,7 @@ import type {
   ResearchSearchProgress,
 } from '@agent/contracts';
 import ResearchReport from '../components/ResearchReport';
+import ReanalysisProgress from '../components/ReanalysisProgress';
 import DepositKnowledgeModal from '../components/DepositKnowledgeModal';
 import { knowledgeSourceAttribution } from '../utils/knowledge-source';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -39,7 +41,13 @@ import {
   type ResearchHistoryItem,
   type AnalysisSession,
 } from '../api/data-analysis';
-import { apiErrorMessage } from '../api/research';
+import {
+  addResearchSourceLink,
+  carryResearchSources,
+  apiErrorMessage,
+  generateResearchReport,
+  uploadSupplementalResearchFiles,
+} from '../api/research';
 import { isMembershipRequiredError } from '../api/membership';
 import {
   buildSearchWorkflowSteps,
@@ -83,7 +91,7 @@ export default function SearchResultsPage({
   onClearPending: () => void;
   onHistorySelect: (result: ResearchSearchResponse) => void;
   onAnalysisPending: (pending: boolean) => void;
-  onAnalysisReady: (id: string) => void;
+  onAnalysisReady: (id: string | null) => void;
   onSearchFailed: (failed: boolean) => void;
   onLogout: () => void;
   onBack: () => void;
@@ -97,6 +105,17 @@ export default function SearchResultsPage({
     useState<KnowledgeSourcePreview>();
   const [history, setHistory] = useState<ResearchHistoryItem[]>([]);
   const [depositOpen, setDepositOpen] = useState(false);
+  const [linkOpen, setLinkOpen] = useState(false);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [linkTitle, setLinkTitle] = useState('');
+  const [linkUrl, setLinkUrl] = useState('');
+  const [linkDescription, setLinkDescription] = useState('');
+  const [supplementFiles, setSupplementFiles] = useState<File[]>([]);
+  const [supplementBusy, setSupplementBusy] = useState(false);
+  const [queryDraft, setQueryDraft] = useState(result?.query ?? '');
+  const [reanalyzing, setReanalyzing] = useState(false);
+  const [reanalysisStep, setReanalysisStep] = useState(0);
+  const [highlightedSourceId, setHighlightedSourceId] = useState<string>();
   const [depositInfo, setDepositInfo] = useState('');
   const [progressStatus, setProgressStatus] = useState<
     'running' | 'done' | 'error'
@@ -125,18 +144,22 @@ export default function SearchResultsPage({
   const [searchAttempt, setSearchAttempt] = useState(0);
   const searchAbortRef = useRef<AbortController | null>(null);
   const analysisAbortRef = useRef<AbortController | null>(null);
-  const autoAnalysisRunIdRef = useRef<string | null>(null);
+  const reanalysisAbortRef = useRef<AbortController | null>(null);
   const analysisRunRef = useRef(result?.runId);
   analysisRunRef.current = pendingSearch ? undefined : result?.runId;
-  const [analysisLookupRun, setAnalysisLookupRun] = useState<string>();
 
   useEffect(
     () => () => {
       analysisAbortRef.current?.abort();
+      reanalysisAbortRef.current?.abort();
     },
     [],
   );
   const displayQuery = pendingSearch?.query || result?.query || '';
+  useEffect(() => {
+    setQueryDraft(result?.query ?? '');
+    setHighlightedSourceId(undefined);
+  }, [result?.runId, result?.query]);
   useEffect(() => {
     analysisAbortRef.current?.abort();
     analysisAbortRef.current = null;
@@ -145,11 +168,9 @@ export default function SearchResultsPage({
     setActive(undefined);
     setActionError('');
     setSavedAnalysis(undefined);
-    setAnalysisLookupRun(undefined);
     setSavedAnalysisError(false);
     if (!result?.runId || !session?.accessToken || pendingSearch) {
       setSavedAnalysisLoading(false);
-      setAnalysisLookupRun(result?.runId);
       return;
     }
     const controller = new AbortController();
@@ -175,7 +196,6 @@ export default function SearchResultsPage({
       .finally(() => {
         if (!controller.signal.aborted) {
           setSavedAnalysisLoading(false);
-          setAnalysisLookupRun(result.runId);
         }
       });
     return () => controller.abort();
@@ -332,38 +352,6 @@ export default function SearchResultsPage({
   const localCount = allSources.length - exaCount;
   const running = progressStatus === 'running';
 
-  // A new search processes all sources once. Existing analyses are restored
-  // without regeneration; changing their source selection requires a click.
-  useEffect(() => {
-    if (
-      running ||
-      !result ||
-      !allSources.length ||
-      creatingAnalysis ||
-      savedAnalysisError ||
-      analysisLookupRun !== result.runId ||
-      savedAnalysis?.runId === result.runId ||
-      autoAnalysisRunIdRef.current === result.runId
-    ) {
-      return;
-    }
-    autoAnalysisRunIdRef.current = result.runId;
-    const allIds = allSources.map((source) => source.id);
-    onSelectionChange(allIds);
-    void enterAnalysis(allIds);
-    // The run id is the intended trigger; source list contents are immutable
-    // for a completed search.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [
-    result?.runId,
-    running,
-    allSources.length,
-    analysisLookupRun,
-    savedAnalysis,
-    savedAnalysisError,
-    creatingAnalysis,
-  ]);
-
   useEffect(() => {
     if (!running) return;
     const update = () =>
@@ -382,8 +370,8 @@ export default function SearchResultsPage({
     !sameSourceSelection(selectedIds, currentAnalysis.selectedSourceIds),
   );
   const progressStages = buildSearchWorkflowSteps({
-    status: progressStatus,
-    stage: liveStage,
+    status: reanalyzing ? 'running' : progressStatus,
+    stage: reanalyzing ? 'planning' : liveStage,
     hasResult: Boolean(result),
     creatingAnalysis,
     analysisStatus: currentAnalysis?.status,
@@ -424,8 +412,170 @@ export default function SearchResultsPage({
     setDepositOpen(true);
   }
 
+  function appendSources(added: ResearchSource[]) {
+    if (!result || !added.length) return;
+    const byId = new Map(result.sources.map((source) => [source.id, source]));
+    added.forEach((source) => byId.set(source.id, source));
+    onResult({ ...result, sources: [...byId.values()] });
+  }
+
+  async function submitSupplementalLink(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!result || !linkTitle.trim() || !linkUrl.trim()) return;
+    setSupplementBusy(true);
+    setActionError('');
+    try {
+      const source = await addResearchSourceLink(result.runId, {
+        title: linkTitle.trim(),
+        url: linkUrl.trim(),
+        description: linkDescription.trim() || undefined,
+      });
+      appendSources([source]);
+      setLinkOpen(false);
+      setLinkTitle('');
+      setLinkUrl('');
+      setLinkDescription('');
+    } catch (error) {
+      setActionError(apiErrorMessage(error));
+    } finally {
+      setSupplementBusy(false);
+    }
+  }
+
+  async function submitSupplementalFiles() {
+    if (!result || !supplementFiles.length) return;
+    setSupplementBusy(true);
+    setActionError('');
+    try {
+      const items = await uploadSupplementalResearchFiles(
+        result.runId,
+        supplementFiles,
+      );
+      appendSources(
+        items.flatMap((item) => ('source' in item ? [item.source] : [])),
+      );
+      const failures = items.filter((item) => 'error' in item);
+      if (failures.length)
+        setActionError(
+          failures
+            .map((item) =>
+              'error' in item ? `${item.fileName}：${item.error}` : '',
+            )
+            .join('；'),
+        );
+      setSupplementFiles([]);
+      if (!failures.length) setUploadOpen(false);
+    } catch (error) {
+      setActionError(apiErrorMessage(error));
+    } finally {
+      setSupplementBusy(false);
+    }
+  }
+
+  async function reanalyzeInPlace() {
+    if (!result || !queryDraft.trim() || !selectedSources.length || reanalyzing)
+      return;
+    const query = queryDraft.trim();
+    const previous = result;
+    const previousIds = new Set(previous.sources.map((source) => source.id));
+    const selected = new Set(selectedSources.map((source) => source.id));
+    const controller = new AbortController();
+    reanalysisAbortRef.current?.abort();
+    reanalysisAbortRef.current = controller;
+    setReanalyzing(true);
+    setReanalysisStep(0);
+    setActionError('');
+    setLiveProgress('正在重新理解问题并检索来源…');
+    document
+      .querySelector('.results-center')
+      ?.scrollTo?.({ top: 0, behavior: 'smooth' });
+    try {
+      const next = await searchDataAnalysisAsync(
+        query,
+        previous.filters,
+        previous.mode,
+        controller.signal,
+        undefined,
+        (snapshot) => {
+          if (!controller.signal.aborted && snapshot.progress) {
+            setLiveProgress(snapshot.progress.message);
+            setReanalysisStep(snapshot.progress.stage === 'planning' ? 0 : 1);
+          }
+        },
+        `reanalyze:${previous.runId}:${Date.now()}`,
+        previous.model,
+        true,
+      );
+      if (
+        controller.signal.aborted ||
+        reanalysisAbortRef.current !== controller
+      )
+        return;
+      setReanalysisStep(2);
+      setLiveProgress('检索完成，正在保留原来源并整理新的初步结果…');
+      const preserved = await carryResearchSources(
+        next.runId,
+        previous.runId,
+        [...previousIds],
+        controller.signal,
+      );
+      const merged = new Map(next.sources.map((source) => [source.id, source]));
+      preserved.forEach((source) => {
+        if (!merged.has(source.id)) merged.set(source.id, source);
+      });
+      const sourceIds = [
+        ...new Set([
+          ...selected,
+          ...next.sources
+            .filter((source) => !previousIds.has(source.id))
+            .map((source) => source.id),
+        ]),
+      ];
+      setReanalysisStep(3);
+      setLiveProgress('正在基于所选来源生成最新报告，完成后将自动更新…');
+      const report = await generateResearchReport(
+        query,
+        sourceIds,
+        controller.signal,
+        next.runId,
+      );
+      if (
+        controller.signal.aborted ||
+        reanalysisAbortRef.current !== controller
+      )
+        return;
+      setSavedAnalysis(undefined);
+      onResult({
+        ...next,
+        query,
+        sources: [...merged.values()],
+        answer: report.markdown,
+        answerSourceIds: sourceIds,
+      });
+      onSelectionChange(sourceIds);
+      onAnalysisReady(null);
+    } catch (error) {
+      if (!controller.signal.aborted) setActionError(apiErrorMessage(error));
+    } finally {
+      if (reanalysisAbortRef.current === controller) {
+        reanalysisAbortRef.current = null;
+        setReanalyzing(false);
+      }
+    }
+  }
+
+  function highlightCitationSource(source: ResearchSource) {
+    setHighlightedSourceId(source.id);
+    if (source.origin === 'exa') setTab('exa');
+    else if (localCount > 0) setTab('local');
+    window.requestAnimationFrame(() => {
+      const card = document.getElementById(`research-source-${source.id}`);
+      card?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    });
+  }
+
   async function enterAnalysis(
-    sourceIds = allSources.map((source) => source.id),
+    sourceIds = selectedSources.map((source) => source.id),
   ) {
     if (!sourceIds.length || creatingAnalysis || !result || running) return;
     analysisAbortRef.current?.abort();
@@ -566,140 +716,171 @@ export default function SearchResultsPage({
           className={`results-center${running ? ' is-search-running' : ''}`}
         >
           <div className="result-query-card">
-            <h1>{displayQuery}</h1>
+            {result && !running ? (
+              <label className="result-query-editor">
+                研究问题
+                <input
+                  aria-label="研究问题"
+                  value={queryDraft}
+                  maxLength={500}
+                  disabled={reanalyzing}
+                  onChange={(event) => setQueryDraft(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      void reanalyzeInPlace();
+                    }
+                  }}
+                />
+              </label>
+            ) : (
+              <h1>{displayQuery}</h1>
+            )}
             <p>
-              {running
-                ? liveProgress
-                : result
-                  ? `检索任务 ${result.runId} · 已完成多源搜索与内容整理`
-                  : searchError || '暂无结果'}
+              {reanalyzing
+                ? '正在重新分析，进度见下方'
+                : running
+                  ? liveProgress
+                  : result
+                    ? `检索任务 ${result.runId} · 已完成多源搜索与内容整理${queryDraft.trim() !== result.query ? ' · 问题已修改，点击右侧“重新分析”生效' : ''}`
+                    : searchError || '暂无结果'}
             </p>
           </div>
 
-          <div
-            className={`search-progress exec-progress ${progressStatus}`}
-            role="status"
-            aria-live="polite"
-          >
-            <div className="search-progress-head">
-              <div className="exec-progress-title">
-                {running ? (
-                  <LoaderCircle className="spin" size={16} />
-                ) : progressStatus === 'error' ? (
-                  <AlertCircle size={16} />
-                ) : (
-                  <CheckCircle2 size={16} />
-                )}
-                <span>
-                  {running
-                    ? '搜索仍在进行中'
-                    : progressStatus === 'error'
-                      ? searchFailureKind === 'client_timeout'
-                        ? '等待超时 · 已停止轮询'
-                        : searchFailureKind === 'cancelled'
-                          ? '检索已取消'
-                          : '检索失败'
-                      : creatingAnalysis
-                        ? '正在生成研究报告'
-                        : currentAnalysis
-                          ? '研究报告 · 可溯源'
-                          : '检索完成'}
-                </span>
-              </div>
-              {running ? (
-                <div className="search-progress-head-actions">
-                  <small>已用时 {elapsedSec.toFixed(0)} 秒</small>
-                  <button
-                    type="button"
-                    className="results-cancel-search"
-                    onClick={cancelSearch}
-                  >
-                    <X size={13} /> 取消搜索
-                  </button>
-                </div>
-              ) : null}
-            </div>
-            <ol
-              className="exec-progress-steps search-progress-steps"
-              aria-label="搜索与分析流程"
+          {reanalyzing ? (
+            <ReanalysisProgress
+              query={queryDraft.trim()}
+              step={reanalysisStep}
+              message={liveProgress}
+            />
+          ) : (
+            <div
+              className={`search-progress exec-progress ${reanalyzing ? 'running' : progressStatus}`}
+              role="status"
+              aria-live="polite"
             >
-              {progressStages.map((stage, index) => {
-                const stateLabel =
-                  stage.state === 'active'
-                    ? '进行中'
-                    : stage.state === 'interrupted'
-                      ? progressStatus === 'error'
-                        ? '已中断'
-                        : '存在缺项'
-                      : stage.state === 'pending'
-                        ? '等待中'
-                        : '已完成';
-                return (
-                  <li
-                    key={stage.key}
-                    className={stage.state}
-                    title={`${stage.label}：${stateLabel}`}
-                    aria-label={`${stage.label}：${stateLabel}`}
-                    aria-current={stage.state === 'active' ? 'step' : undefined}
-                  >
-                    <i aria-hidden />
-                    <em>{stage.label}</em>
-                    {index < progressStages.length - 1 ? (
-                      <span className="exec-progress-arrow" aria-hidden>
-                        ›
-                      </span>
-                    ) : null}
-                  </li>
-                );
-              })}
-            </ol>
-            <p className="exec-progress-meta">
-              {running
-                ? liveProgress
-                : progressStatus === 'error'
-                  ? searchError
-                  : creatingAnalysis
-                    ? '正在提取所选来源，进行标准化、清洗与交叉验证，完成后在此展示研究报告。'
-                    : currentAnalysis?.status === 'partial'
-                      ? '所选来源已处理，流程已完成；部分指标或年份缺少来源数据，请进入分析工作台查看缺项与口径提示。'
-                      : currentAnalysis?.status === 'ready'
-                        ? '研究报告与数据处理已完成，可进入工作台调整数据与图表，再生成最终分析结果。'
-                        : savedAnalysisLoading
-                          ? '检索已完成，正在确认后续分析进度…'
-                          : savedAnalysisError
-                            ? '检索已完成，历史分析进度查找失败，请重试。'
-                            : '检索完成，等待处理全部来源。'}
-            </p>
-
-            {semanticSummary ? (
-              <div className="semantic-parse-panel" aria-label="语义解析结果">
-                <p className="semantic-parse-panel-title">语义解析结果</p>
-                <dl className="semantic-parse-grid">
-                  <div>
-                    <dt>实体</dt>
-                    <dd>{formatSemanticList(semanticSummary.entities)}</dd>
+              <div className="search-progress-head">
+                <div className="exec-progress-title">
+                  {running || reanalyzing ? (
+                    <LoaderCircle className="spin" size={16} />
+                  ) : progressStatus === 'error' ? (
+                    <AlertCircle size={16} />
+                  ) : (
+                    <CheckCircle2 size={16} />
+                  )}
+                  <span>
+                    {running || reanalyzing
+                      ? '搜索仍在进行中'
+                      : progressStatus === 'error'
+                        ? searchFailureKind === 'client_timeout'
+                          ? '等待超时 · 已停止轮询'
+                          : searchFailureKind === 'cancelled'
+                            ? '检索已取消'
+                            : '检索失败'
+                        : creatingAnalysis
+                          ? '正在生成研究报告'
+                          : currentAnalysis
+                            ? '研究报告 · 可溯源'
+                            : '检索完成'}
+                  </span>
+                </div>
+                {running ? (
+                  <div className="search-progress-head-actions">
+                    <small>已用时 {elapsedSec.toFixed(0)} 秒</small>
+                    <button
+                      type="button"
+                      className="results-cancel-search"
+                      onClick={cancelSearch}
+                    >
+                      <X size={13} /> 取消搜索
+                    </button>
                   </div>
-                  <div>
-                    <dt>维度</dt>
-                    <dd>{formatSemanticList(semanticSummary.dimensions)}</dd>
-                  </div>
-                  <div>
-                    <dt>指标</dt>
-                    <dd>{formatSemanticList(semanticSummary.metrics)}</dd>
-                  </div>
-                </dl>
-                {semanticSummary.explanation ? (
-                  <p className="semantic-parse-explanation">
-                    {semanticSummary.explanation}
-                  </p>
                 ) : null}
               </div>
-            ) : showSemanticPending ? (
-              <p className="semantic-parse-pending">
-                语义层正在整理实体、维度与指标，完成后将显示在此处…
+              <ol
+                className="exec-progress-steps search-progress-steps"
+                aria-label="搜索与分析流程"
+              >
+                {progressStages.map((stage, index) => {
+                  const stateLabel =
+                    stage.state === 'active'
+                      ? '进行中'
+                      : stage.state === 'interrupted'
+                        ? progressStatus === 'error'
+                          ? '已中断'
+                          : '存在缺项'
+                        : stage.state === 'pending'
+                          ? '等待中'
+                          : '已完成';
+                  return (
+                    <li
+                      key={stage.key}
+                      className={stage.state}
+                      title={`${stage.label}：${stateLabel}`}
+                      aria-label={`${stage.label}：${stateLabel}`}
+                      aria-current={
+                        stage.state === 'active' ? 'step' : undefined
+                      }
+                    >
+                      <i aria-hidden />
+                      <em>{stage.label}</em>
+                      {index < progressStages.length - 1 ? (
+                        <span className="exec-progress-arrow" aria-hidden>
+                          ›
+                        </span>
+                      ) : null}
+                    </li>
+                  );
+                })}
+              </ol>
+              <p className="exec-progress-meta">
+                {running
+                  ? liveProgress
+                  : progressStatus === 'error'
+                    ? searchError
+                    : creatingAnalysis
+                      ? '正在提取所选来源，进行标准化、清洗与交叉验证，完成后在此展示研究报告。'
+                      : currentAnalysis?.status === 'partial'
+                        ? '所选来源已处理，流程已完成；部分指标或年份缺少来源数据，请进入分析工作台查看缺项与口径提示。'
+                        : currentAnalysis?.status === 'ready'
+                          ? '研究报告与数据处理已完成，可进入工作台调整数据与图表，再生成最终分析结果。'
+                          : savedAnalysisLoading
+                            ? '检索已完成，正在确认后续分析进度…'
+                            : savedAnalysisError
+                              ? '检索已完成，历史分析进度查找失败，请重试。'
+                              : '检索完成，勾选要分析的来源后点击生成数据分析表。'}
               </p>
-            ) : null}
-          </div>
+
+              {semanticSummary ? (
+                <div className="semantic-parse-panel" aria-label="语义解析结果">
+                  <p className="semantic-parse-panel-title">语义解析结果</p>
+                  <dl className="semantic-parse-grid">
+                    <div>
+                      <dt>实体</dt>
+                      <dd>{formatSemanticList(semanticSummary.entities)}</dd>
+                    </div>
+                    <div>
+                      <dt>维度</dt>
+                      <dd>{formatSemanticList(semanticSummary.dimensions)}</dd>
+                    </div>
+                    <div>
+                      <dt>指标</dt>
+                      <dd>{formatSemanticList(semanticSummary.metrics)}</dd>
+                    </div>
+                  </dl>
+                  {semanticSummary.explanation ? (
+                    <p className="semantic-parse-explanation">
+                      {semanticSummary.explanation}
+                    </p>
+                  ) : null}
+                </div>
+              ) : showSemanticPending ? (
+                <p className="semantic-parse-pending">
+                  语义层正在整理实体、维度与指标，完成后将显示在此处…
+                </p>
+              ) : null}
+            </div>
+          )}
 
           {depositInfo ? (
             <div className="deposit-toast">
@@ -742,7 +923,7 @@ export default function SearchResultsPage({
             </section>
           ) : null}
 
-          {running ? (
+          {reanalyzing ? null : running ? (
             <div className="empty-source-preview">
               <LoaderCircle className="spin" size={28} />
               <p>正在检索与整理来源，请稍候…</p>
@@ -751,8 +932,9 @@ export default function SearchResultsPage({
             <ResearchReport
               result={result}
               analysis={currentAnalysis}
-              busy={creatingAnalysis || savedAnalysisLoading}
+              busy={creatingAnalysis || savedAnalysisLoading || reanalyzing}
               onSource={setActive}
+              onCitation={highlightCitationSource}
             />
           ) : null}
           {active && (
@@ -778,7 +960,7 @@ export default function SearchResultsPage({
               </section>
             </div>
           )}
-          {!running && result ? (
+          {!running && !reanalyzing && result ? (
             <footer className="results-actions">
               <div>
                 <strong>
@@ -798,14 +980,14 @@ export default function SearchResultsPage({
                           ? selectionChanged
                             ? `来源选择已变更（已选 ${selectedSources.length} 个），重新生成后生效；当前仍展示原分析。`
                             : '研究报告已整理。进入工作台确认数据与图表后，点击生成最终分析结果。'
-                          : '全部来源将自动处理，无需勾选来源。')}
+                          : '勾选要使用的来源，再点击生成数据分析表。')}
                 </span>
               </div>
               <div>
                 <button
                   type="button"
                   className="reserve-action"
-                  disabled={!allSources.length}
+                  disabled={reanalyzing || !selectedSources.length}
                   onClick={openDeposit}
                 >
                   <Upload size={14} /> 存入知识库
@@ -825,7 +1007,8 @@ export default function SearchResultsPage({
                   type="button"
                   className="generate-analysis-action"
                   disabled={
-                    (!allSources.length && !currentAnalysis) ||
+                    (!currentAnalysis && !selectedSources.length) ||
+                    reanalyzing ||
                     creatingAnalysis ||
                     savedAnalysisLoading
                   }
@@ -844,7 +1027,9 @@ export default function SearchResultsPage({
                   )}
                   {creatingAnalysis
                     ? '正在处理所选文档…'
-                    : '查看数据分析工作台'}
+                    : currentAnalysis
+                      ? '查看数据分析工作台'
+                      : '生成数据分析表'}
                 </button>
                 {selectionChanged && (
                   <button
@@ -852,6 +1037,7 @@ export default function SearchResultsPage({
                     className="generate-analysis-action"
                     disabled={
                       !selectedSources.length ||
+                      reanalyzing ||
                       creatingAnalysis ||
                       savedAnalysisLoading
                     }
@@ -861,7 +1047,7 @@ export default function SearchResultsPage({
                       )
                     }
                   >
-                    <RotateCcw size={16} /> 按所选来源重新生成分析
+                    <Database size={16} /> 生成数据分析表
                   </button>
                 )}
                 {creatingAnalysis && (
@@ -880,11 +1066,14 @@ export default function SearchResultsPage({
 
         <aside className="results-sources">
           <div className="source-heading">
-            <strong>来源锚点</strong>
+            <strong>全部来源</strong>
             <span>{allSources.length}</span>
+            <small>
+              已选 {selectedIds.length}/{allSources.length}
+            </small>
             <button
               type="button"
-              disabled={running || !allSources.length}
+              disabled={running || reanalyzing || !allSources.length}
               onClick={() =>
                 onSelectionChange(
                   selectedIds.length === allSources.length
@@ -894,6 +1083,26 @@ export default function SearchResultsPage({
               }
             >
               {selectedIds.length === allSources.length ? '清空' : '全选'}
+            </button>
+          </div>
+          <div className="supplement-actions">
+            <button
+              type="button"
+              disabled={running || reanalyzing || !result}
+              onClick={() => (session ? setLinkOpen(true) : navigate('/login'))}
+            >
+              <Link2 size={13} />
+              补充来源链接
+            </button>
+            <button
+              type="button"
+              disabled={running || reanalyzing || !result}
+              onClick={() =>
+                session ? setUploadOpen(true) : navigate('/login')
+              }
+            >
+              <Upload size={13} />
+              上传数据
             </button>
           </div>
           <div className="source-tabs">
@@ -924,6 +1133,31 @@ export default function SearchResultsPage({
                 <Database size={13} /> 知识库 <em>{localCount}</em>
               </button>
             ) : null}
+            <button
+              type="button"
+              className="source-reanalyze-action"
+              disabled={
+                running ||
+                reanalyzing ||
+                creatingAnalysis ||
+                savedAnalysisLoading ||
+                queryDraft.trim().length < 2 ||
+                !selectedSources.length
+              }
+              onClick={() => void reanalyzeInPlace()}
+              title={
+                !selectedSources.length
+                  ? '请先勾选要参与分析的来源'
+                  : '使用当前问题和已选来源重新生成本页结果'
+              }
+            >
+              {reanalyzing ? (
+                <LoaderCircle className="spin" size={13} />
+              ) : (
+                <RotateCcw size={13} />
+              )}
+              {reanalyzing ? '正在重新分析' : '重新分析'}
+            </button>
           </div>
           <div className="source-list">
             {running ? (
@@ -935,9 +1169,20 @@ export default function SearchResultsPage({
                   source={source}
                   index={index + 1}
                   active={active?.id === source.id}
+                  citationHighlighted={highlightedSourceId === source.id}
                   selected={selectedIds.includes(source.id)}
-                  onActivate={() => setActive(source)}
+                  selectDisabled={reanalyzing}
+                  onActivate={() =>
+                    source.userAdded && source.sourceUrl
+                      ? window.open(
+                          browsableExternalUrl(source.sourceUrl),
+                          '_blank',
+                          'noopener,noreferrer',
+                        )
+                      : setActive(source)
+                  }
                   onSelect={() =>
+                    !reanalyzing &&
                     onSelectionChange(
                       selectedIds.includes(source.id)
                         ? selectedIds.filter((id) => id !== source.id)
@@ -950,6 +1195,157 @@ export default function SearchResultsPage({
           </div>
         </aside>
       </main>
+
+      {linkOpen && (
+        <div
+          className="supplement-overlay"
+          role="presentation"
+          onMouseDown={() => !supplementBusy && setLinkOpen(false)}
+        >
+          <form
+            className="supplement-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="supplement-link-title"
+            onSubmit={submitSupplementalLink}
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header>
+              <strong id="supplement-link-title">补充来源链接</strong>
+              <button
+                type="button"
+                aria-label="关闭"
+                onClick={() => setLinkOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </header>
+            <label>
+              来源名称 *
+              <input
+                required
+                maxLength={256}
+                value={linkTitle}
+                onChange={(event) => setLinkTitle(event.target.value)}
+                placeholder="例如：国家统计局年度公报"
+              />
+            </label>
+            <label>
+              来源链接 *
+              <input
+                required
+                type="text"
+                value={linkUrl}
+                onChange={(event) => setLinkUrl(event.target.value)}
+                placeholder="自动补全 https://"
+              />
+            </label>
+            <label>
+              来源说明（可选）
+              <textarea
+                maxLength={2000}
+                value={linkDescription}
+                onChange={(event) => setLinkDescription(event.target.value)}
+                placeholder="说明该来源的数据范围或口径"
+              />
+            </label>
+            {actionError && <p role="alert">{actionError}</p>}
+            <p>
+              链接只会加入当前历史任务；勾选后点击“生成数据分析表”时才抓取并提取数据。
+            </p>
+            <footer>
+              <button type="button" onClick={() => setLinkOpen(false)}>
+                取消
+              </button>
+              <button type="submit" disabled={supplementBusy}>
+                {supplementBusy ? '添加中…' : '添加来源'}
+              </button>
+            </footer>
+          </form>
+        </div>
+      )}
+      {uploadOpen && (
+        <div
+          className="supplement-overlay"
+          role="presentation"
+          onMouseDown={() => !supplementBusy && setUploadOpen(false)}
+        >
+          <section
+            className="supplement-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="supplement-upload-title"
+            onMouseDown={(event) => event.stopPropagation()}
+          >
+            <header>
+              <strong id="supplement-upload-title">上传补充数据</strong>
+              <button
+                type="button"
+                aria-label="关闭"
+                onClick={() => setUploadOpen(false)}
+              >
+                <X size={16} />
+              </button>
+            </header>
+            <label className="supplement-drop">
+              选择 PDF、CSV、XLS、XLSX、DOC、DOCX、TXT、MD、HTML 或 JSON 文件
+              <input
+                type="file"
+                accept=".pdf,.csv,.xls,.xlsx,.doc,.docx,.txt,.md,.markdown,.html,.htm,.json"
+                multiple
+                onChange={(event) =>
+                  setSupplementFiles((current) => [
+                    ...current,
+                    ...Array.from(event.target.files ?? []).filter(
+                      (file) =>
+                        !current.some(
+                          (item) =>
+                            item.name === file.name && item.size === file.size,
+                        ),
+                    ),
+                  ])
+                }
+              />
+            </label>
+            <ul className="supplement-file-list">
+              {supplementFiles.map((file, index) => (
+                <li key={`${file.name}-${file.size}-${index}`}>
+                  <span>
+                    {file.name} · {Math.ceil(file.size / 1024)} KB
+                  </span>
+                  <button
+                    type="button"
+                    disabled={supplementBusy}
+                    onClick={() =>
+                      setSupplementFiles((current) =>
+                        current.filter((_, i) => i !== index),
+                      )
+                    }
+                  >
+                    移除
+                  </button>
+                </li>
+              ))}
+            </ul>
+            {actionError && <p role="alert">{actionError}</p>}
+            <p>
+              成功文件进入“用户补充数据知识库”，加入当前任务来源列表并默认不勾选；上传不会触发分析。
+            </p>
+            <footer>
+              <button type="button" onClick={() => setUploadOpen(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={supplementBusy || !supplementFiles.length}
+                onClick={() => void submitSupplementalFiles()}
+              >
+                {supplementBusy ? '上传并解析中…' : '上传并入库'}
+              </button>
+            </footer>
+          </section>
+        </div>
+      )}
 
       {depositOpen && result ? (
         <DepositKnowledgeModal
@@ -998,20 +1394,25 @@ function SourceCard({
   source,
   index,
   active,
+  citationHighlighted,
   selected,
+  selectDisabled,
   onActivate,
   onSelect,
 }: {
   source: ResearchSource;
   index: number;
   active: boolean;
+  citationHighlighted: boolean;
   selected: boolean;
+  selectDisabled: boolean;
   onActivate: () => void;
   onSelect: () => void;
 }) {
   return (
     <article
-      className={`source-card ${active ? 'active' : ''} ${selected ? 'selected' : ''}`}
+      id={`research-source-${source.id}`}
+      className={`source-card ${active ? 'active' : ''} ${citationHighlighted ? 'citation-highlighted' : ''} ${selected ? 'selected' : ''}`}
       onClick={onActivate}
       role="button"
       tabIndex={0}
@@ -1026,20 +1427,36 @@ function SourceCard({
         {source.origin === 'exa' ? index : <FileText size={16} />}
       </div>
       <div className="source-card-body">
-        <div className="source-title">
-          {source.title}{' '}
-          {source.origin === 'exa' ? <ExternalLink size={12} /> : null}
-        </div>
+        {source.userAdded && source.sourceUrl ? (
+          <a
+            className="source-title source-title-link"
+            href={browsableExternalUrl(source.sourceUrl)}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(event) => event.stopPropagation()}
+          >
+            {source.title} <ExternalLink size={12} />
+          </a>
+        ) : (
+          <div className="source-title">
+            {source.title}{' '}
+            {source.origin === 'exa' ? <ExternalLink size={12} /> : null}
+          </div>
+        )}
         <p>
           {source.excerpt ||
             (source as ResearchSource & { content?: string }).content ||
             '暂无摘要'}
         </p>
         <small>
-          {knowledgeSourceAttribution(source)} · {source.recordCount || 1}{' '}
-          个内容片段
+          {source.userAdded
+            ? source.origin === 'upload'
+              ? '用户上传'
+              : '用户补充'
+            : knowledgeSourceAttribution(source)}{' '}
+          · {source.recordCount || 1} 个内容片段
         </small>
-        {source.origin === 'exa' && source.sourceUrl ? (
+        {!source.userAdded && source.origin === 'exa' && source.sourceUrl ? (
           <a
             className="source-site"
             href={browsableExternalUrl(source.sourceUrl)}
@@ -1053,7 +1470,12 @@ function SourceCard({
           </a>
         ) : null}
         <label onClick={(event) => event.stopPropagation()}>
-          <input type="checkbox" checked={selected} onChange={onSelect} />{' '}
+          <input
+            type="checkbox"
+            checked={selected}
+            disabled={selectDisabled}
+            onChange={onSelect}
+          />{' '}
           选择来源（用于分析及入库）
         </label>
       </div>

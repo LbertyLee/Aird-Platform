@@ -107,6 +107,8 @@ export const researchSourceSchema = z.object({
   knowledgeScope: knowledgeSourceScopeSchema.optional(),
   /** 所属知识库名称（展示用） */
   libraryName: z.string().optional(),
+  userAdded: z.boolean().optional(),
+  description: z.string().optional(),
 });
 
 export const researchStageSchema = z.object({
@@ -132,6 +134,8 @@ export const researchSearchResponseSchema = z.object({
   runId: z.string(),
   query: z.string(),
   mode: researchSearchModeSchema,
+  filters: researchFiltersSchema.optional(),
+  model: z.string().optional(),
   matchedLocally: z.boolean(),
   usedExa: z.boolean(),
   exaConfigured: z.boolean(),
@@ -141,6 +145,7 @@ export const researchSearchResponseSchema = z.object({
   sources: z.array(researchSourceSchema),
   stages: z.array(researchStageSchema),
   answer: z.string().optional(),
+  answerSourceIds: z.array(z.string()).optional(),
   aiQueryId: z.string().optional(),
 });
 

@@ -17,6 +17,16 @@
   border-right: 1px solid #294240;
 }
 
+@supports (height: 100dvh) {
+  .app-shell {
+    min-height: 100dvh;
+  }
+
+  .sidebar {
+    height: 100dvh;
+  }
+}
+
 .brand-block {
   display: flex;
   align-items: center;
@@ -1304,7 +1314,7 @@
 .research-main .search-panel { max-width: 1240px; margin: 0 auto; padding: 12px; border-color: #cbd9eb; border-radius: 18px; box-shadow: 0 14px 34px rgba(30,73,126,.08); }
 .research-main .query-row { --search-button-width: 108px; grid-template-columns: minmax(0,1fr) var(--search-button-width); }
 .research-main .query-icon { top: 13px; left: 13px; padding: 0; color: #2563eb; }
-.research-main .query-row textarea { min-height: 45px; height: 45px; padding: 12px 40px 10px 44px; border: 0; border-radius: 10px; background: #fff; font-size: 14px; line-height: 1.4; resize: none; }
+.research-main .query-row textarea { min-height: 45px; height: 45px; padding: 12px 40px 10px 98px; border: 0; border-radius: 10px; background: #fff; font-size: 14px; line-height: 1.4; resize: none; }
 .research-main .query-row textarea:focus { outline: 0; box-shadow: none; }
 .query-clear { position: absolute; top: 13px; right: calc(var(--search-button-width) + 12px); display: grid; width: 24px; height: 24px; padding: 0; place-items: center; color: #91a2b8; background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
 .query-clear:hover { color: #2563eb; background: #eff6ff; }
@@ -1350,13 +1360,20 @@
   cursor: pointer;
 }
 .research-main .query-upload-trigger {
-  display: grid;
-  place-items: center;
-  width: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: auto;
   height: 28px;
-  border: 0;
-  background: transparent;
+  padding: 0 8px;
+  border: 1px solid #bfd4f4;
+  border-radius: 6px;
+  background: #f5f9ff;
   cursor: pointer;
+  color: #2563eb;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
 }
 .research-main .query-upload-trigger:disabled {
   cursor: wait;

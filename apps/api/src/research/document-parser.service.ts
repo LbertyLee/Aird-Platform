@@ -3,10 +3,18 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { parse as parseCsv } from 'csv-parse/sync';
 import ExcelJS from 'exceljs';
 import mammoth from 'mammoth';
-import { extractLegacyWord, readLegacyExcel } from '../modules/dataset/legacy-office';
+import {
+  extractLegacyWord,
+  readLegacyExcel,
+} from '../modules/dataset/legacy-office';
 import { PdfTextExtractor } from './pdf-text.extractor';
 import type { ParsedDocument } from './research.types';
-import { countryCode, inferQueryCountries } from '../common/utils/query-countries';
+import {
+  countryCode,
+  inferQueryCountries,
+} from '../common/utils/query-countries';
+import { htmlToPlainText } from './exa-content-hydration.service';
+import { decodeExternalHtml } from '../common/utils/external-text-quality';
 
 @Injectable()
 export class DocumentParserService {
@@ -45,8 +53,13 @@ export class DocumentParserService {
       });
     }
     if (extension === '.doc') {
-      try { return this.knowledge(await extractLegacyWord(buffer), { format: 'doc' }); }
-      catch { throw new BadRequestException('DOC 文件无法解析。'); }
+      try {
+        return this.knowledge(await extractLegacyWord(buffer), {
+          format: 'doc',
+        });
+      } catch {
+        throw new BadRequestException('DOC 文件无法解析。');
+      }
     }
     if (
       extension === '.docx' ||
@@ -59,6 +72,17 @@ export class DocumentParserService {
       });
     }
     if (
+      ['.html', '.htm'].includes(extension) ||
+      mimeType.includes('text/html')
+    ) {
+      const bytes = new Uint8Array(buffer.byteLength);
+      bytes.set(buffer);
+      const text = htmlToPlainText(
+        decodeExternalHtml(bytes.buffer as ArrayBuffer, mimeType),
+      );
+      return this.knowledge(text, { format: 'html' });
+    }
+    if (
       ['.txt', '.md', '.markdown'].includes(extension) ||
       mimeType.startsWith('text/')
     ) {
@@ -66,7 +90,7 @@ export class DocumentParserService {
     }
 
     throw new BadRequestException(
-      '暂不支持该文件类型，请上传 TXT、Markdown、JSON、CSV、Excel、PDF、DOC 或 DOCX。',
+      '暂不支持该文件类型，请上传 PDF、CSV、XLS、XLSX、DOC、DOCX、TXT、MD、HTML 或 JSON。',
     );
   }
 
@@ -115,12 +139,23 @@ export class DocumentParserService {
     }
   }
 
-  private async parseExcel(buffer: Buffer, query?: string, legacy = false): Promise<ParsedDocument> {
+  private async parseExcel(
+    buffer: Buffer,
+    query?: string,
+    legacy = false,
+  ): Promise<ParsedDocument> {
     try {
-      const workbook = legacy ? readLegacyExcel(buffer) : new ExcelJS.Workbook();
+      const workbook = legacy
+        ? readLegacyExcel(buffer)
+        : new ExcelJS.Workbook();
       if (!legacy) await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
       if (!workbook.worksheets.length) throw new Error('没有工作表');
-      const sheets: Array<{ name: string; headers: string[]; records: Record<string, string>[]; headerRow: number }> = [];
+      const sheets: Array<{
+        name: string;
+        headers: string[];
+        records: Record<string, string>[];
+        headerRow: number;
+      }> = [];
       for (const worksheet of workbook.worksheets) {
         const headerRow = findHeaderRow(worksheet);
         if (!headerRow) continue;
@@ -129,23 +164,39 @@ export class DocumentParserService {
           const normalized = cellText(value).trim();
           return normalized || `column_${index + 1}`;
         });
-        if (allHeaders.filter((header) => !/^column_\d+$/.test(header)).length < 2)
+        if (
+          allHeaders.filter((header) => !/^column_\d+$/.test(header)).length < 2
+        )
           continue;
-        const selectedHeaders = query ? selectHeaders(allHeaders, query) : allHeaders;
+        const selectedHeaders = query
+          ? selectHeaders(allHeaders, query)
+          : allHeaders;
         const headers = selectedHeaders.length ? selectedHeaders : allHeaders;
-        const selectedIndexes = headers.map((header) => allHeaders.indexOf(header));
+        const selectedIndexes = headers.map((header) =>
+          allHeaders.indexOf(header),
+        );
         const records: Record<string, string>[] = [];
-        for (let rowNumber = headerRow + 1; rowNumber <= worksheet.rowCount; rowNumber += 1) {
-          const values = (worksheet.getRow(rowNumber).values as unknown[]).slice(1);
+        for (
+          let rowNumber = headerRow + 1;
+          rowNumber <= worksheet.rowCount;
+          rowNumber += 1
+        ) {
+          const values = (
+            worksheet.getRow(rowNumber).values as unknown[]
+          ).slice(1);
           if (values.every((value) => cellText(value).trim() === '')) continue;
           if (query && !matchesQueryScope(values, allHeaders, query)) continue;
           records.push(
             Object.fromEntries(
-              headers.map((header, index) => [header, cellText(values[selectedIndexes[index]]).trim()]),
+              headers.map((header, index) => [
+                header,
+                cellText(values[selectedIndexes[index]]).trim(),
+              ]),
             ),
           );
         }
-        if (records.length) sheets.push({ name: worksheet.name, headers, records, headerRow });
+        if (records.length)
+          sheets.push({ name: worksheet.name, headers, records, headerRow });
       }
       if (!sheets.length) throw new Error('没有可识别的数据表');
       const worksheet = sheets[0];
@@ -161,11 +212,13 @@ export class DocumentParserService {
           [
             `工作表: ${sheets.map((sheet) => sheet.name).join(' | ')}`,
             `字段: ${headers.join(' | ')}`,
-            ...records.slice(0, 200).map((record) =>
-              headers
-                .map((header) => `${header}=${record[header] ?? ''}`)
-                .join(' | '),
-            ),
+            ...records
+              .slice(0, 200)
+              .map((record) =>
+                headers
+                  .map((header) => `${header}=${record[header] ?? ''}`)
+                  .join(' | '),
+              ),
           ].join('\n'),
         ),
         structuredData: records,
@@ -173,7 +226,11 @@ export class DocumentParserService {
         metadata: {
           format: legacy ? 'xls' : 'xlsx',
           sheet: worksheet.name,
-          sheets: sheets.map((sheet) => ({ name: sheet.name, headerRow: sheet.headerRow, recordCount: sheet.records.length })),
+          sheets: sheets.map((sheet) => ({
+            name: sheet.name,
+            headerRow: sheet.headerRow,
+            recordCount: sheet.records.length,
+          })),
           columns: headers,
         },
       };
@@ -205,44 +262,87 @@ function selectHeaders(headers: string[], query: string): string[] {
   const normalized = query.toLowerCase();
   const selected = new Set<number>();
   headers.forEach((header, index) => {
-    if (/\byear\b|年份|年度|\bdate\b|国家|country|area|region|location|iso.?3|variant|版本/i.test(header)) selected.add(index);
+    if (
+      /\byear\b|年份|年度|\bdate\b|国家|country|area|region|location|iso.?3|variant|版本/i.test(
+        header,
+      )
+    )
+      selected.add(index);
   });
   const groups: Array<{ asked: RegExp; column: RegExp; reject?: RegExp }> = [
-    { asked: /人口|population/i, column: /total population.*july|population,? total|总人口/i, reject: /male|female|density|ratio|growth|sex/i },
-    { asked: /出生|新生|birth/i, column: /^births?\b|出生人数|新生人口/i, reject: /infant|surviv|rate|aged|female|male/i },
+    {
+      asked: /人口|population/i,
+      column: /total population.*july|population,? total|总人口/i,
+      reject: /male|female|density|ratio|growth|sex/i,
+    },
+    {
+      asked: /出生|新生|birth/i,
+      column: /^births?\b|出生人数|新生人口/i,
+      reject: /infant|surviv|rate|aged|female|male/i,
+    },
     { asked: /生育|fertility|tfr/i, column: /fertility rate|生育率/i },
-    { asked: /迁移|移民|migration|migrant/i, column: /net number of migrants|net migration|净迁移/i },
-    { asked: /gdp|国内生产总值/i, column: /gross domestic product|\bgdp\b|国内生产总值/i },
+    {
+      asked: /迁移|移民|migration|migrant/i,
+      column: /net number of migrants|net migration|净迁移/i,
+    },
+    {
+      asked: /gdp|国内生产总值/i,
+      column: /gross domestic product|\bgdp\b|国内生产总值/i,
+    },
     { asked: /失业|unemployment/i, column: /unemployment|失业/i },
   ];
   for (const group of groups) {
     if (!group.asked.test(normalized)) continue;
-    const index = headers.findIndex((header) => group.column.test(header) && !group.reject?.test(header));
+    const index = headers.findIndex(
+      (header) => group.column.test(header) && !group.reject?.test(header),
+    );
     if (index >= 0) selected.add(index);
   }
   return [...selected].sort((a, b) => a - b).map((index) => headers[index]);
 }
 
-function matchesQueryScope(values: unknown[], headers: string[], query: string): boolean {
-  const years = [...query.matchAll(/((?:19|20|21)\d{2})\s*(?:年|[-–—到至])\s*((?:19|20|21)\d{2})/g)];
+function matchesQueryScope(
+  values: unknown[],
+  headers: string[],
+  query: string,
+): boolean {
+  const years = [
+    ...query.matchAll(
+      /((?:19|20|21)\d{2})\s*(?:年|[-–—到至])\s*((?:19|20|21)\d{2})/g,
+    ),
+  ];
   const range = years.at(-1);
   if (range) {
-    const yearIndex = headers.findIndex((header) => /\byear\b|年份|年度/i.test(header));
+    const yearIndex = headers.findIndex((header) =>
+      /\byear\b|年份|年度/i.test(header),
+    );
     if (yearIndex >= 0) {
       const year = Number(values[yearIndex]);
-      if (Number.isFinite(year) && (year < Number(range[1]) || year > Number(range[2]))) return false;
+      if (
+        Number.isFinite(year) &&
+        (year < Number(range[1]) || year > Number(range[2]))
+      )
+        return false;
     }
   }
   const countries = inferQueryCountries(query);
   if (!countries.length) return true;
   const isoIndex = headers.findIndex((header) => /iso.?3/i.test(header));
-  const placeIndex = headers.findIndex((header) => /country|area|region|location|国家|地区/i.test(header));
+  const placeIndex = headers.findIndex((header) =>
+    /country|area|region|location|国家|地区/i.test(header),
+  );
   if (isoIndex < 0 && placeIndex < 0) return true;
-  const iso = isoIndex >= 0 ? cellText(values[isoIndex]).trim().toUpperCase() : '';
-  const place = placeIndex >= 0 ? cellText(values[placeIndex]).trim().toLowerCase() : '';
+  const iso =
+    isoIndex >= 0 ? cellText(values[isoIndex]).trim().toUpperCase() : '';
+  const place =
+    placeIndex >= 0 ? cellText(values[placeIndex]).trim().toLowerCase() : '';
   return countries.some((country) => {
     const code = countryCode(country);
-    return Boolean(code && iso === code) || country.toLowerCase() === place || place.includes(country.toLowerCase());
+    return (
+      Boolean(code && iso === code) ||
+      country.toLowerCase() === place ||
+      place.includes(country.toLowerCase())
+    );
   });
 }
 
@@ -253,14 +353,19 @@ function findHeaderRow(worksheet: ExcelJS.Worksheet): number | undefined {
     const values = (worksheet.getRow(rowNumber).values as unknown[]).slice(1);
     const nonEmpty = values.filter((value) => cellText(value).trim()).length;
     if (nonEmpty < 2) continue;
-    const text = values.map((value) => cellText(value).trim().toLowerCase()).join(' ');
+    const text = values
+      .map((value) => cellText(value).trim().toLowerCase())
+      .join(' ');
     const semanticHits = [
       /year|年份|年度|date|日期/.test(text),
       /country|area|region|国家|地区/.test(text),
-      /indicator|population|birth|fertility|migration|指标|人口|出生|生育|迁移/.test(text),
+      /indicator|population|birth|fertility|migration|指标|人口|出生|生育|迁移/.test(
+        text,
+      ),
     ].filter(Boolean).length;
     const score = nonEmpty * 10 + semanticHits * 100;
-    if (!best || score > best.score) best = { row: rowNumber, score, count: nonEmpty };
+    if (!best || score > best.score)
+      best = { row: rowNumber, score, count: nonEmpty };
   }
   return best?.row;
 }

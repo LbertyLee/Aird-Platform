@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
 import {
   IsArray,
@@ -41,7 +41,11 @@ export class ResearchFiltersDto {
   @IsOptional()
   sources?: string[];
 
-  @ApiProperty({ required: false, type: [String], description: '指定知识库 ID，与来源筛选互斥' })
+  @ApiProperty({
+    required: false,
+    type: [String],
+    description: '指定知识库 ID，与来源筛选互斥',
+  })
   @IsArray()
   @IsString({ each: true })
   @IsOptional()
@@ -62,7 +66,10 @@ export class SearchResearchDto {
   @IsOptional()
   filters?: ResearchFiltersDto;
 
-  @ApiProperty({ enum: ['mixed', 'exa', 'knowledge', 'ai-search'], default: 'mixed' })
+  @ApiProperty({
+    enum: ['mixed', 'exa', 'knowledge', 'ai-search'],
+    default: 'mixed',
+  })
   @IsIn(['mixed', 'exa', 'knowledge', 'ai-search'])
   @IsOptional()
   mode?: 'mixed' | 'exa' | 'knowledge' | 'ai-search';
@@ -79,4 +86,12 @@ export class GenerateResearchReportDto {
   @IsArray()
   @IsString({ each: true })
   sourceIds!: string[];
+
+  @ApiPropertyOptional({
+    description: '当前检索任务 ID；传入时会将更新后的问题与报告写回历史任务',
+  })
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  runId?: string;
 }

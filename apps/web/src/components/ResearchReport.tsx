@@ -10,11 +10,13 @@ export default function ResearchReport({
   analysis,
   busy,
   onSource,
+  onCitation,
 }: {
   result: ResearchSearchResponse;
   analysis?: AnalysisSession;
   busy: boolean;
   onSource: (source: ResearchSource) => void;
+  onCitation?: (source: ResearchSource) => void;
 }) {
   const observations = analysis?.observations ?? [];
   const summary = analysis?.summary ?? [];
@@ -25,7 +27,9 @@ export default function ResearchReport({
   const conflicts = summary.filter((x) => x.conflict);
   const local = result.sources.filter((x) => x.origin !== 'exa');
   const dataset = analysis?.visualDatasets?.[0];
-  const candidateAnswer = analysis?.llmSummary || result.answer;
+  const candidateAnswer = result.answerSourceIds?.length
+    ? result.answer
+    : analysis?.llmSummary || result.answer;
   const answer = isStructuredDump(candidateAnswer) ? '' : candidateAnswer;
   const observedSummary = summary.filter((item) => item.value != null);
   return (
@@ -58,7 +62,15 @@ export default function ResearchReport({
           <b>1</b> 核心结论
         </h2>
         {answer ? (
-          <div className="research-report-copy">{renderMarkdown(answer)}</div>
+          <div className="research-report-copy">
+            {renderMarkdown(answer, (number) => {
+              const sourceId = result.answerSourceIds?.[number - 1];
+              const source = sourceId
+                ? result.sources.find((item) => item.id === sourceId)
+                : result.sources[number - 1];
+              if (source) onCitation?.(source);
+            })}
+          </div>
         ) : observedSummary.length ? (
           <ul>
             {observedSummary.slice(0, 6).map((item) => (
@@ -99,7 +111,9 @@ export default function ResearchReport({
                     <button
                       className="research-citation"
                       key={id}
-                      onClick={() => onSource(result.sources[index])}
+                      onClick={() =>
+                        (onCitation ?? onSource)(result.sources[index])
+                      }
                       title={result.sources[index].title}
                     >
                       [{index + 1}]
