@@ -91,6 +91,7 @@ const environmentSchema = z.object({
   LLM_MODEL_PRICING_JSON: z.string().optional().default(''),
   /** 无文本层 PDF（打印件/扫描件）视觉识别模型 */
   PDF_OCR_MODEL: z.string().default('qwen-vl-ocr'),
+  RESEARCH_ANNUAL_ENABLED: z.enum(['true', 'false']).default('true'),
   JWT_ACCESS_TTL_SEC: z.coerce.number().int().positive().default(7200),
   JWT_REFRESH_TTL_SEC: z.coerce.number().int().positive().default(604800),
   MILVUS_ADDRESS: z.string().default('127.0.0.1:19530'),

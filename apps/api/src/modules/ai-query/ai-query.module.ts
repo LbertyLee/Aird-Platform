@@ -12,9 +12,10 @@ import { RerankerService } from './reranker.service';
 import { ResearchPlanningGraphService } from '../search/research-planning-graph.service';
 import { WorldBankDataService } from '../../research/world-bank-data.service';
 import { InternationalDataApiService } from '../../research/international-data-api.service';
+import { DocumentParseModule } from '../../research/document-parse.module';
 
 @Module({
-  imports: [SemanticModule, KnowledgeModule],
+  imports: [SemanticModule, KnowledgeModule, DocumentParseModule],
   providers: [
     AiQueryService,
     WorldBankDataService,

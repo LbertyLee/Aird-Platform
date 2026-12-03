@@ -6,7 +6,10 @@ import { termHits } from '../search/research-query-plan';
 import type { SemanticResolution } from '../semantic/semantic.types';
 import { inferQueryRegions } from '../../common/utils/query-regions';
 import { bilingualResearchTerms } from '../search/research-bilingual-terms';
-import { metricAliases } from '../search/research-metric-aliases';
+import {
+  metricAliases,
+  metricTranslationKey,
+} from '../search/research-metric-aliases';
 import { countrySearchAliases } from '../../common/utils/query-countries';
 
 export type DocumentRelevanceScore = {
@@ -144,7 +147,47 @@ export function shouldKeepDocument(
   hardMatcher: (text: string) => boolean,
 ): boolean {
   // Scores rank candidates; they must never override an explicit dimension.
-  return textMatchesPlanEntities(text, plan) && hardMatcher(text);
+  return (
+    textMatchesPlanEntities(text, plan) &&
+    hardMatcher(text) &&
+    textMatchesRequestedData(text, plan)
+  );
+}
+
+export function textMatchesRequestedData(
+  content: string,
+  plan: ResearchQueryPlan,
+): boolean {
+  if (!plan.metrics.length || !plan.periods.length) return true;
+  const text = content.normalize('NFKC');
+  return text.split(/\n{2,}|[。！？]/).some((passage) => {
+    if (!textMatchesPlanEntities(passage, plan)) return false;
+    const metrics = plan.metrics.filter((metric) => {
+      if (metricTranslationKey(metric) !== metricTranslationKey('GDP'))
+        return true;
+      return /\bGDP\b|国内生产总值|地区生产总值/i.test(
+        passage.replace(
+          /人均\s*(?:GDP|[国内地区]{2}生产总值)|(?:GDP|[国内地区]{2}生产总值)\s*(?:同比|增速|增长率|增长|per capita|growth)|per capita\s+GDP/gi,
+          '',
+        ),
+      );
+    });
+    if (
+      !metrics.length ||
+      !scoreDocumentRelevance(passage, { ...plan, metrics }).matchedMetrics
+        .length
+    )
+      return false;
+    return (
+      termHits(passage, plan.periods).length > 0 &&
+      /\d/.test(
+        passage.replace(
+          /(?<!\d)(?:19|20|21)\d{2}(?!\d)(?:\s*(?:年\s*(?:\d{1,2}月\s*(?:\d{1,2}日)?)?|[-/]\d{1,2}[-/]\d{1,2}))?/g,
+          '',
+        ),
+      )
+    );
+  });
 }
 
 export function attachRelevanceMetadata(

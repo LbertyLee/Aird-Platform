@@ -81,7 +81,7 @@ export function normalizeMetricWording(term: string): string {
     .normalize('NFKC')
     .trim()
     .toLowerCase()
-    .replace(/s+/g, ' ')
+    .replace(/\s+/g, ' ')
     .replace(/^(?:国家|全国|年度|每年)+/u, '')
     .replace(/(?:统计数据|数据|指标|数值)+$/u, '')
     .replace(/人口数$/u, '人口');

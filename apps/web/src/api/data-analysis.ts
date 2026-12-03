@@ -8,6 +8,8 @@ import {
 } from './background-jobs';
 import { researchSearchResponseSchema } from '@agent/contracts';
 import type {
+  AnnualRequirements,
+  ResearchTableMapping,
   ResearchFilters,
   ResearchSearchResponse,
   ResearchSearchMode,
@@ -62,10 +64,11 @@ export async function createSearchJob(
   requestId?: string,
   model?: string,
   forceRefresh = false,
+  requirements?: AnnualRequirements,
 ): Promise<ResearchSearchJobCreateResponse> {
   const response = await http.post<ResearchSearchJobCreateResponse>(
     '/search/jobs',
-    { query, filters, mode, model, forceRefresh },
+    { query, filters, mode, model, forceRefresh, requirements },
     {
       signal,
       timeout: 30_000,
@@ -247,6 +250,7 @@ export async function searchDataAnalysisAsync(
   searchIdentity?: string | number,
   model?: string,
   forceRefresh = false,
+  requirements?: AnnualRequirements,
 ): Promise<ResearchSearchResponse> {
   return resumeTask(
     {
@@ -257,6 +261,7 @@ export async function searchDataAnalysisAsync(
       searchIdentity,
       model,
       forceRefresh,
+      requirements,
     },
     (requestId) =>
       createSearchJob(
@@ -267,6 +272,7 @@ export async function searchDataAnalysisAsync(
         requestId,
         model,
         forceRefresh,
+        requirements,
       ),
     (jobId) => waitForSearchJob(jobId, { signal, maxWaitMs, onSnapshot }),
     signal,
@@ -473,6 +479,7 @@ export async function createAnalysisSession(
     query: string;
     sourceIds: string[];
     indicatorIds?: string[];
+    tableMapping?: ResearchTableMapping;
   },
   signal?: AbortSignal,
 ): Promise<AnalysisSession> {

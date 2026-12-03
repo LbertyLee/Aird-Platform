@@ -16,17 +16,20 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  AnnualRequirements,
   LoginResponse,
   ResearchFilterCatalog,
   ResearchFilters,
   ResearchSearchResponse,
   UploadResponse,
 } from '@agent/contracts';
+import { annualMetricEntityKind, annualMetricLabels, annualRequirementsSchema } from '@agent/contracts';
 import {
   apiErrorMessage,
   getResearchFilterCatalog,
   getSearchModelOptions,
   uploadResearchFile,
+  readResearchBrief,
   type SearchModelOption,
 } from '../api/research';
 import {
@@ -66,6 +69,7 @@ export default function ResearchPage({
     mode: 'mixed';
     model?: string;
     startedAt: number;
+    requirements?: AnnualRequirements;
   }) => void;
   onHistorySelect: (result: ResearchSearchResponse) => void;
 }) {
@@ -101,6 +105,13 @@ export default function ResearchPage({
   );
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const briefInput = useRef<HTMLInputElement>(null);
+  const [readingBrief, setReadingBrief] = useState(false);
+  const [briefDraft, setBriefDraft] =
+    useState<Awaited<ReturnType<typeof readResearchBrief>>>();
+  const [requirements, setRequirements] = useState<AnnualRequirements>();
+  const [annualYears, setAnnualYears] = useState('');
+  const [annualEntity, setAnnualEntity] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -204,6 +215,26 @@ export default function ResearchPage({
       setError('请输入至少两个字符的研究问题。');
       return;
     }
+    let annualScope: AnnualRequirements | undefined;
+    if (requirements) {
+      const parsed = annualRequirementsSchema.safeParse({
+        ...requirements,
+        years: annualYears
+          .split(/[,，、\s]+/)
+          .filter(Boolean)
+          .map(Number),
+      });
+      if (
+        !parsed.success ||
+        startYear ||
+        endYear ||
+        Object.values(filters).some((values) => values?.length)
+      ) {
+        setError('请检查年度需求。使用确认后的需求时，请清空下方筛选条件。');
+        return;
+      }
+      annualScope = parsed.data;
+    }
     if ((startYear && !endYear) || (!startYear && endYear)) {
       setError('请选择完整的开始年份和结束年份。');
       return;
@@ -252,6 +283,7 @@ export default function ResearchPage({
       mode: 'mixed',
       model: model || undefined,
       startedAt: Date.now(),
+      requirements: annualScope,
     });
     navigate('/results');
   }
@@ -284,6 +316,21 @@ export default function ResearchPage({
     } finally {
       setUploading(false);
       if (fileInput.current) fileInput.current.value = '';
+    }
+  }
+
+  async function handleBrief(file?: File) {
+    if (!file) return;
+    setReadingBrief(true);
+    setBriefDraft(undefined);
+    setError('');
+    try {
+      setBriefDraft(await readResearchBrief(file));
+    } catch (error) {
+      setError(apiErrorMessage(error));
+    } finally {
+      setReadingBrief(false);
+      if (briefInput.current) briefInput.current.value = '';
     }
   }
 
@@ -393,6 +440,185 @@ export default function ResearchPage({
           </div>
 
           <section className="search-panel">
+            <button
+              type="button"
+              className="query-upload-trigger"
+              disabled={readingBrief}
+              onClick={() =>
+                session ? briefInput.current?.click() : navigate('/login')
+              }
+            >
+              {readingBrief ? '读取需求中…' : '从需求文档提取问题'}
+            </button>
+            {briefDraft && (
+              <div className="research-brief-draft">
+                <p>
+                  {briefDraft.query ??
+                    '未提取到明确的研究问题，可查看文档摘录并手动填写。'}
+                </p>
+                {briefDraft.truncated && (
+                  <p>文档较长，提取使用了开头、中段和结尾。</p>
+                )}
+                {briefDraft.issues?.map((issue) => (
+                  <p key={issue}>{issue}</p>
+                ))}
+                <details>
+                  <summary>查看文档摘录</summary>
+                  <p>{briefDraft.excerpt}</p>
+                </details>
+                {briefDraft.citations?.map((citation) => (
+                  <p key={citation.paragraph}>
+                    第 {citation.paragraph} 段 · {citation.quote}
+                  </p>
+                ))}
+                {briefDraft.query && (
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={() => {
+                      setQuery(briefDraft.query ?? '');
+                      setRequirements(briefDraft.requirements);
+                      setAnnualYears(
+                        briefDraft.requirements?.years.join('、') ?? '',
+                      );
+                      setBriefDraft(undefined);
+                    }}
+                  >
+                    填入研究问题
+                  </button>
+                )}
+              </div>
+            )}
+            {requirements && (
+              <fieldset className="research-brief-draft">
+                <legend>年度数据需求</legend>
+                <button
+                  type="button"
+                  className="query-upload-trigger"
+                  onClick={() => setRequirements(undefined)}
+                >
+                  改用文本问题
+                </button>
+                <div>
+                  {requirements.entities.map((entity) => (
+                    <label key={entity.code + entity.name}>
+                      {entity.name}{' '}
+                      <button
+                        type="button"
+                        disabled={requirements.entities.length === 1}
+                        onClick={() =>
+                          setRequirements({
+                            ...requirements,
+                            entities: requirements.entities.filter(
+                              (item) => item.code !== entity.code,
+                            ),
+                          })
+                        }
+                      >
+                        移除
+                      </button>{' '}
+                    </label>
+                  ))}
+                </div>
+                <label>
+                  新增查询对象{' '}
+                  <input
+                    value={annualEntity}
+                    onChange={(event) => setAnnualEntity(event.target.value)}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="query-upload-trigger"
+                  disabled={
+                    !annualEntity.trim() || requirements.entities.length >= 20
+                  }
+                  onClick={() => {
+                    const name = annualEntity.trim();
+                    if (
+                      requirements.entities.some((item) => item.name === name)
+                    )
+                      return;
+                    setRequirements({
+                      ...requirements,
+                      entities: [
+                        ...requirements.entities,
+                        {
+                          kind: requirements.entities[0].kind,
+                          code: name,
+                          name,
+                        },
+                      ],
+                    });
+                    setAnnualEntity('');
+                  }}
+                >
+                  添加
+                </button>
+                <label>
+                  年份{' '}
+                  <input
+                    value={annualYears}
+                    onChange={(event) => setAnnualYears(event.target.value)}
+                    placeholder="例如 2023、2024、2025"
+                  />
+                </label>
+                <div>
+                  {(
+                    Object.entries(annualMetricLabels) as Array<
+                      [AnnualRequirements['metrics'][number], string]
+                    >
+                  )
+                    .filter(([metric]) =>
+                      annualMetricEntityKind(metric) === requirements.entities[0].kind,
+                    )
+                    .map(([metric, label]) => (
+                      <label key={metric}>
+                        <input
+                          type="checkbox"
+                          checked={requirements.metrics.includes(metric)}
+                          onChange={(event) =>
+                            setRequirements({
+                              ...requirements,
+                              metrics: event.target.checked
+                                ? [...requirements.metrics, metric]
+                                : requirements.metrics.filter(
+                                    (value) => value !== metric,
+                                  ),
+                            })
+                          }
+                        />{' '}
+                        {label}
+                      </label>
+                    ))}
+                </div>
+                <label>
+                  来源{' '}
+                  <input
+                    value={requirements.sources.join(' ')}
+                    onChange={(event) =>
+                      setRequirements({
+                        ...requirements,
+                        sources: event.target.value.split(/\s+/),
+                      })
+                    }
+                  />
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={requirements.sourcePolicy === 'only'}
+                    onChange={(event) =>
+                      setRequirements({
+                        ...requirements,
+                        sourcePolicy: event.target.checked ? 'only' : 'prefer',
+                      })
+                    }
+                  />{' '}
+                  仅使用指定来源
+                </label>
+              </fieldset>
+            )}
             <div className="query-row">
               <button
                 type="button"
@@ -409,7 +635,10 @@ export default function ResearchPage({
                 aria-label="研究问题"
                 placeholder="问问任何问题..."
                 value={query}
-                onChange={(e) => setQuery(e.target.value)}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setRequirements(undefined);
+                }}
                 onKeyDown={handleQueryKeyDown}
               />
               {query ? (
@@ -420,6 +649,7 @@ export default function ResearchPage({
                   aria-label="清空研究问题"
                   onClick={() => {
                     setQuery('');
+                    setRequirements(undefined);
                     setError('');
                   }}
                 >
@@ -662,6 +892,13 @@ export default function ResearchPage({
           />
         </section>
 
+        <input
+          ref={briefInput}
+          className="visually-hidden"
+          type="file"
+          accept=".doc,.docx,.pdf,.md,.txt"
+          onChange={(event) => void handleBrief(event.target.files?.[0])}
+        />
         <input
           ref={fileInput}
           className="visually-hidden"

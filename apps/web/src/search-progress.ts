@@ -1,4 +1,5 @@
 import type {
+  AnnualRequirements,
   ResearchFilters,
   ResearchSearchMode,
   ResearchSearchProgress,
@@ -10,6 +11,7 @@ export type PendingSearchJob = {
   mode: ResearchSearchMode;
   model?: string;
   startedAt: number;
+  requirements?: AnnualRequirements;
 };
 
 export const SEARCH_PROGRESS_STEPS = [

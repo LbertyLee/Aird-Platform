@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import {
   UnWppDataService,
   isWppSource,
@@ -16,6 +17,7 @@ import {
   localizeDisplayNames,
 } from './display-name-localization';
 import { inferQueryCountries } from '../../common/utils/query-countries';
+import { inferQueryRegions } from '../../common/utils/query-regions';
 import {
   AnalysisSessionStatus,
   CommonStatus,
@@ -40,7 +42,12 @@ import type { LlmExtractionTrace } from '../../infrastructure/ai/deepseek-chat.s
 import type {
   AnalysisPresentation,
   AnalysisVisualReport,
+  AnnualCoverage,
+  AnnualRequirements,
+  ResearchTableMapping,
 } from '@agent/contracts';
+import { annualCoverageSchema, annualMetricLabels, annualRequirementsSchema, researchTableMappingSchema } from '@agent/contracts';
+import { scopeStructuredSource } from '../../research/structured-coverage';
 import {
   buildVisualDatasets,
   buildVisualReport,
@@ -136,6 +143,9 @@ type IndicatorOption = {
 };
 
 type AnalysisResult = {
+  coverage?: AnnualCoverage;
+  tableMapping?: ResearchTableMapping;
+  tableMappingSourceVersion?: string;
   displayTranslations?: Record<string, string>;
   pipelineVersion?: number;
   runId?: string;
@@ -219,6 +229,12 @@ export class AnalysisSessionService {
       throw new NotFoundException('部分已选来源已失效，请重新检索。');
     }
     await this.assertKnowledgeAccess(userId, sources);
+    const mapping = dto.tableMapping ? researchTableMappingSchema.safeParse(dto.tableMapping) : undefined;
+    if (mapping && (!mapping.success || !sourceIds.includes(mapping.data.sourceId)))
+      throw new BadRequestException('表格映射无效，或来源未被选中。');
+    const selectedSources = mapping?.success
+      ? sources.map((source) => source.id === mapping.data.sourceId ? applyResearchTableMapping(source, mapping.data) : source)
+      : sources;
 
     const existing = await this.prisma.analysisSession.findFirst({
       where: {
@@ -235,9 +251,9 @@ export class AnalysisSessionService {
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
       select: { id: true, createdAt: true, resultJson: true },
     });
-    if (existing?.resultJson && typeof existing.resultJson === 'object') {
+    if (!mapping && existing?.resultJson && typeof existing.resultJson === 'object') {
       const result = existing.resultJson as unknown as AnalysisResult;
-      if (result.pipelineVersion === 10 && result.status === 'ready')
+      if (!result.tableMapping && result.pipelineVersion === 12 && result.status === 'ready')
         return {
           id: existing.id,
           createdAt: existing.createdAt.toISOString(),
@@ -247,17 +263,31 @@ export class AnalysisSessionService {
     }
 
     const hydrateStartedAt = Date.now();
-    const hydratedSources = await this.exaContent.ensureFullText(sources);
+    const stored = run.resultJson as Record<string, unknown> | null;
+    const annualScope = annualRequirementsSchema.safeParse(stored?.requirements);
+    const annualCoverage = annualCoverageSchema.safeParse(stored?.coverage);
+    const annual = annualScope.success && annualCoverage.success;
+    if (annual && mapping) throw new BadRequestException('手动字段映射用于普通表格分析。年度已核验数据保留原始口径。');
+    const context = searchContext(run.filters, run.resultJson);
+    const queryPlan = buildResearchQueryPlanLite(dto.query.trim(), context);
+    const scopedSources = annual ? selectedSources : selectedSources.flatMap((source) =>
+      source.id === (mapping?.success ? mapping.data.sourceId : undefined) || source.origin === 'upload'
+        ? [source]
+        : scopeStructuredSource(source, queryPlan),
+    );
+    const hydratedSources = annual ? scopedSources : await this.exaContent.ensureFullText(scopedSources);
     logStage(
       'ensureFullText',
       `stageMs=${Date.now() - hydrateStartedAt} sources=${sources.length}`,
     );
     const prepareStartedAt = Date.now();
-    const result = await this.prepare(
+    const result = annual ? this.prepareAnnual(
+      dto.query.trim(), hydratedSources, annualScope.data, annualCoverage.data, dto.indicatorIds,
+    ) : await this.prepare(
       dto.query.trim(),
       hydratedSources,
       dto.indicatorIds,
-      searchContext(run.filters, run.resultJson),
+      context,
     );
     logStage(
       'prepare',
@@ -265,6 +295,12 @@ export class AnalysisSessionService {
     );
     const persistStartedAt = Date.now();
     result.runId = dto.runId;
+    if (mapping?.success) {
+      result.tableMapping = mapping.data;
+      const source = sources.find((item) => item.id === mapping.data.sourceId)!;
+      result.tableMappingSourceVersion = typeof source.metadata?.checksum === 'string'
+        ? source.metadata.checksum : createHash('sha256').update(JSON.stringify(source.structuredData)).digest('hex');
+    }
     const session = await this.prisma.analysisSession.create({
       data: {
         userId,
@@ -292,6 +328,75 @@ export class AnalysisSessionService {
       createdAt: session.createdAt.toISOString(),
       ...result,
       visualDatasets: buildVisualDatasets(result),
+    };
+  }
+
+  private prepareAnnual(
+    query: string,
+    sources: SourceEntity[],
+    scope: AnnualRequirements,
+    coverage: AnnualCoverage,
+    requestedIndicatorIds?: string[],
+  ): AnalysisResult {
+    const rows: AnalysisRow[] = [];
+    const observations: AnalysisObservation[] = [];
+    const selected = new Set(requestedIndicatorIds);
+    const indicators = new Map<string, IndicatorOption>();
+    const summaries: SourceSummary[] = [];
+    for (const source of sources) {
+      const start = observations.length;
+      if (source.metadata?.annualSnapshot === true && Array.isArray(source.structuredData)) {
+        structuredValues(source.structuredData).forEach((row, rowIndex) => {
+          if (row.verification !== 'verified' || typeof row.value !== 'number' || !Number.isFinite(row.value)) return;
+          const metric = scope.metrics.find((code) => code === row.indicatorCode);
+          if (!metric || typeof row.unit !== 'string' ||
+              !coverage.cells.some((cell) => cell.metric === metric && cell.entity === row.entity &&
+                cell.year === row.year && cell.status === 'verified' && cell.value === row.value && cell.unit === row.unit)) return;
+          const id = `annual:${metric}:${row.unit}`;
+          if (selected.size && !selected.has(id)) return;
+          const name = annualMetricLabels[metric];
+          const indicator = indicators.get(id);
+          if (!indicator) indicators.set(id, { id, code: metric, name, unit: row.unit, definition: name, mappedSourceIds: [source.id] });
+          else if (!indicator.mappedSourceIds.includes(source.id)) indicator.mappedSourceIds.push(source.id);
+          rows.push({ ...row, __source: source.title, __sourceId: source.id });
+          observations.push({
+            sourceId: source.id, source: source.title, indicatorId: id, indicatorCode: metric, indicatorName: name,
+            value: row.value, originalValue: row.originalValue ?? row.value,
+            originalUnit: typeof row.originalUnit === 'string' ? row.originalUnit : row.unit,
+            unit: row.unit, period: String(row.year), entity: String(row.entity),
+            normalizationStatus: 'same', normalizedValue: row.value,
+            citation: { rowIndex, field: 'value' },
+          });
+        });
+      }
+      const included = observations.slice(start);
+      summaries.push({
+        id: source.id, title: source.title, origin: source.origin,
+        capability: included.length ? 'structured' : 'reference-only',
+        rowCount: included.length, observationCount: included.length,
+        indicatorNames: [...new Set(included.map((row) => row.indicatorName))],
+        message: included.length ? `使用检索已核验的 ${included.length} 条数值。` : '当前来源没有纳入年度核验的数值。',
+      });
+    }
+    const selectedCells = coverage.cells.map((cell) => {
+      if (cell.status !== 'verified' || observations.some((row) =>
+          row.entity === cell.entity && row.period === String(cell.year) && row.indicatorCode === cell.metric &&
+          row.value === cell.value && row.unit === cell.unit)) return cell;
+      return { entity: cell.entity, year: cell.year, metric: cell.metric, status: 'missing' as const, sourceUrls: [] };
+    });
+    const verified = selectedCells.filter((cell) => cell.status === 'verified').length;
+    const selectedCoverage: AnnualCoverage = {
+      cells: selectedCells, expected: coverage.expected, verified,
+      status: verified === coverage.expected ? 'complete' : verified ? 'partial' : 'unavailable',
+    };
+    return {
+      pipelineVersion: 12, query, status: selectedCoverage.status === 'complete' ? 'ready' : 'partial',
+      coverage: selectedCoverage, selectedSourceIds: sources.map((source) => source.id),
+      preferredIndicatorIds: [...indicators.keys()],
+      queryDimensions: { entities: scope.entities.map((item) => item.name), periods: scope.years.map(String), preferredIndicatorCodes: scope.metrics },
+      sources: summaries, availableIndicators: [...indicators.values()], rows, observations,
+      summary: summarizeObservations(observations),
+      warnings: verified < coverage.expected ? [`所选来源覆盖 ${verified} / ${coverage.expected} 项，缺口留空。`] : [],
     };
   }
 
@@ -1139,6 +1244,7 @@ export class AnalysisSessionService {
     const summaries: SourceSummary[] = [];
     const indicatorSources = new Map<string, Set<string>>();
     const observationCounts = new Map<string, number>();
+    const uploadedIndicators = new Map<string, Omit<IndicatorOption, 'mappedSourceIds'>>();
     let truncatedSources = 0;
     for (const source of sources) {
       const values = structuredValues(source.structuredData);
@@ -1150,6 +1256,7 @@ export class AnalysisSessionService {
           ? (mappingByVersion.get(versionId) ?? [])
           : [];
       if (values.length) {
+        const uploadedNames = new Set<string>();
         const rowLimit =
           source.metadata?.analysisProvider === 'un-wpp-2024' ||
           source.metadata?.analysisProvider === 'owid-grapher'
@@ -1257,6 +1364,42 @@ export class AnalysisSessionService {
               (observationCounts.get(source.id) ?? 0) + 1,
             );
           }
+          if (
+            (source.origin === 'upload' || source.metadata?.provider === 'site-navigation') &&
+            /^(xlsx?|csv|json)$/.test(String(source.metadata?.format ?? '')) &&
+            !inferredIndicator &&
+            !matchedMappings.length
+          ) {
+            const dimensions = periodAndEntity(value);
+            for (const cell of uploadedNumericCells(value, dimensions.period)) {
+              const name = source.metadata?.tableMapping === undefined ? cell.label
+                : (source.metadata.tableMapping as ResearchTableMapping).label;
+              const unit = cell.unit ?? '未标注';
+              const prefix = source.origin === 'upload' ? 'uploaded' : 'downloaded';
+              const code = `${prefix}:${JSON.stringify([source.id, value.__sheet ?? '', name, unit])}`;
+              uploadedIndicators.set(code, { id: code, code, name, unit, definition: '来自原始表格的数值字段' });
+              uploadedNames.add(name);
+              indicatorSources.set(code, new Set([source.id]));
+              observations.push({
+                sourceId: source.id,
+                source: source.title,
+                indicatorId: code,
+                indicatorCode: code,
+                indicatorName: name,
+                value: cell.value,
+                originalValue: value[cell.field],
+                originalUnit: cell.unit,
+                unit,
+                ...dimensions,
+                period: cell.period,
+                citation: {
+                  rowIndex: typeof value.__originalRow === 'number' ? value.__originalRow : rowIndex,
+                  field: typeof value.__originalField === 'string' ? value.__originalField : cell.field,
+                },
+              });
+              observationCounts.set(source.id, (observationCounts.get(source.id) ?? 0) + 1);
+            }
+          }
         });
         const mappedNames = uniqueIds(
           sourceMappings
@@ -1316,6 +1459,7 @@ export class AnalysisSessionService {
               mappedNames.push(indicator.name);
           });
         }
+        mappedNames.push(...[...uploadedNames].filter((name) => !mappedNames.includes(name)));
         summaries.push({
           id: source.id,
           title: source.title,
@@ -1459,9 +1603,7 @@ export class AnalysisSessionService {
     }
 
     const requested = uniqueIds(requestedIndicatorIds ?? []);
-    // Workspace filters are driven exclusively by the research question and
-    // explicit user selection. Source extraction may fill values, but must not
-    // introduce new filter dimensions or indicators.
+    // Keep requested catalog indicators first and expose numeric upload fields below.
     const indicatorIds = uniqueIds([...preferredIndicatorIds, ...requested]);
     const indicators = indicatorIds.length
       ? await this.prisma.indicator.findMany({
@@ -1487,7 +1629,11 @@ export class AnalysisSessionService {
         (indicatorOrder.get(left.id) ?? 999) -
         (indicatorOrder.get(right.id) ?? 999),
     );
-    const availableIndicators = indicators.map((indicator) => ({
+    const observedCatalogIndicators = allInferredIndicators.filter(
+      (indicator) => indicatorSources.has(indicator.id) &&
+        !indicators.some((item) => item.id === indicator.id),
+    );
+    const availableIndicators = [...indicators, ...observedCatalogIndicators, ...uploadedIndicators.values()].map((indicator) => ({
       ...indicator,
       mappedSourceIds: [...(indicatorSources.get(indicator.id) ?? new Set())],
     }));
@@ -1556,9 +1702,12 @@ export class AnalysisSessionService {
       )
       .map((source) => `「${source.title}」${source.message}`);
     // WPP annual coverage must be complete for each requested country, not just any country.
-    const coverageEntities = wppRows.length
-      ? [...new Set(dimensionHints.entities)]
-      : [''];
+    const localities = inferQueryRegions(query);
+    const coverageEntities = localities.length
+      ? localities
+      : wppRows.length
+        ? [...new Set(dimensionHints.entities)]
+        : [''];
     const missingTargets = extractionCatalog.flatMap((indicator) =>
       coverageEntities.flatMap((entity) =>
         dimensionHints.periods
@@ -1568,7 +1717,8 @@ export class AnalysisSessionService {
                 (item) =>
                   item.indicatorCode === indicator.code &&
                   item.period?.match(/[12]\d{3}/)?.[0] === period &&
-                  (!entity || item.entity === entity) &&
+                  (!entity || item.entity === entity ||
+                    (localities.length > 0 && item.entity === `${entity}市`)) &&
                   item.value != null,
               ),
           )
@@ -1681,7 +1831,7 @@ export class AnalysisSessionService {
       `totalMs=${Date.now() - prepareStartedAt} observations=${normalizedObservations.length}`,
     );
     return {
-      pipelineVersion: 10,
+      pipelineVersion: 12,
       query,
       status:
         usableCount &&
@@ -1816,6 +1966,33 @@ function structuredValues(value: unknown): Record<string, unknown>[] {
   );
 }
 
+function applyResearchTableMapping(source: SourceEntity, mapping: ResearchTableMapping): SourceEntity {
+  if (source.origin !== 'upload' &&
+      !(source.origin === 'exa' && source.metadata?.provider === 'site-navigation'))
+    throw new BadRequestException('表格映射仅适用于上传或下载的数据表。');
+  const rows = structuredValues(source.structuredData);
+  const mapped = rows.flatMap((row, rowIndex) => {
+    if (mapping.sheet && mapping.sheet !== (row.__sheet ?? source.metadata?.sheet)) return [];
+    if (mapping.entityField && !Object.prototype.hasOwnProperty.call(row, mapping.entityField)) return [];
+    const cells = mapping.yearColumns
+      ? mapping.yearColumns.map((field) => ({ field, yearText: field }))
+      : [{ field: mapping.valueField!, yearText: row[mapping.yearField!] }];
+    return cells.flatMap(({ field, yearText }) => {
+      const year = /^((?:19|20|21)\d{2})年?$/.exec(String(yearText ?? '').normalize('NFKC').trim())?.[1];
+      const value = row[field];
+      if (!year || numericValue(value) == null) return [];
+      return [{
+        __sheet: row.__sheet, __originalRow: rowIndex,
+        __originalField: field, year,
+        entity: mapping.entityField ? row[mapping.entityField] : undefined,
+        [mapping.label + '（' + mapping.unit + '）']: value, unit: mapping.unit,
+      }];
+    });
+  });
+  if (!mapped.length) throw new BadRequestException('所选列中没有可读取的年份和数值。');
+  return { ...source, structuredData: mapped, recordCount: mapped.length, metadata: { ...source.metadata, format: source.metadata?.format ?? 'json', tableMapping: mapping } };
+}
+
 function numericValue(value: unknown): number | null {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   if (typeof value !== 'string' || value.trim() === '') return null;
@@ -1828,6 +2005,30 @@ function sourceUnit(value: Record<string, unknown>): string | undefined {
     /^(unit|units|单位|计量单位)$/i.test(item),
   );
   return key && value[key] != null ? String(value[key]).trim() : undefined;
+}
+
+function uploadedNumericCells(row: Record<string, unknown>, period?: string) {
+  const labelEntry = Object.entries(row).find(([field, label]) =>
+    /^(指标|指标名称|项目|indicator|metric)$/i.test(field) && typeof label === 'string' && label.trim(),
+  );
+  return Object.entries(row).flatMap(([field, raw]) => {
+    if (/^__|^(year|date|time|period|年份|年度|时间|日期|地区代码|行政区划代码|序号|id|code|区划码|countryCode|unit|单位|地区|国家|地区编码|指标代码|city|country|region)$/i.test(field))
+      return [];
+    const year = field.match(/^((?:19|20|21)\d{2})年?$/)?.[1];
+    const cellPeriod = year ?? period?.match(/^(\d{4})(?:年|[-/]\d{1,2}.*)?$/)?.[1];
+    if (!cellPeriod || (year && !labelEntry)) return [];
+    const usesRowLabel = year || /^(value|数值|值)$/i.test(field);
+    const label = usesRowLabel && labelEntry ? String(labelEntry[1]).trim() : field;
+    const normalized = typeof raw === 'string' ? raw.normalize('NFKC').trim() : raw;
+    if (typeof normalized === 'string' && !/^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?%?$/i.test(normalized))
+      return [];
+    const number = numericValue(normalized);
+    if (number == null) return [];
+    const unit = label.match(/[（(]((?:人民币)?(?:万亿|亿|百万|万|千)?(?:元|美元|人|吨)|[%％‰]|USD|CNY)[）)]$/i)?.[1]?.normalize('NFKC')
+      ?? (typeof raw === 'string' && /[%％]\s*$/.test(raw) ? '%' : undefined)
+      ?? sourceUnit(row);
+    return [{ label, field, value: number, unit, period: cellPeriod }];
+  });
 }
 
 function normalizeObservation(

@@ -1,4 +1,5 @@
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { parse as parseCsv } from 'csv-parse/sync';
 import ExcelJS from 'exceljs';
@@ -15,6 +16,7 @@ import {
 } from '../common/utils/query-countries';
 import { htmlToPlainText } from './exa-content-hydration.service';
 import { decodeExternalHtml } from '../common/utils/external-text-quality';
+import { inferQueryRegions } from '../common/utils/query-regions';
 
 @Injectable()
 export class DocumentParserService {
@@ -66,10 +68,15 @@ export class DocumentParserService {
       mimeType ===
         'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
     ) {
-      const parsed = await mammoth.extractRawText({ buffer });
-      return this.knowledge(parsed.value, {
-        parserMessages: parsed.messages.length,
-      });
+      const parsed = await mammoth.convertToHtml(
+        { buffer },
+        {
+          ignoreEmptyParagraphs: true,
+          convertImage: mammoth.images.imgElement(async () => ({ src: '' })),
+        },
+      );
+      const text = htmlToPlainText(parsed.value);
+      return this.knowledge(text, { parserMessages: parsed.messages.length });
     }
     if (
       ['.html', '.htm'].includes(extension) ||
@@ -124,13 +131,18 @@ export class DocumentParserService {
         textContent: this.compact(
           records
             .slice(0, 200)
-            .map((record) => Object.values(record).join(' '))
+            .map((record) =>
+              Object.entries(record)
+                .map(([key, value]) => `${key}=${value}`)
+                .join(' | '),
+            )
             .join('\n'),
         ),
         structuredData: records,
         recordCount: records.length,
         metadata: {
           format: 'csv',
+          checksum: createHash('sha256').update(buffer).digest('hex'),
           columns: records[0] ? Object.keys(records[0]) : [],
         },
       };
@@ -160,10 +172,19 @@ export class DocumentParserService {
         const headerRow = findHeaderRow(worksheet);
         if (!headerRow) continue;
         const headerValues = worksheet.getRow(headerRow).values as unknown[];
-        const allHeaders = headerValues.slice(1).map((value, index) => {
-          const normalized = cellText(value).trim();
-          return normalized || `column_${index + 1}`;
-        });
+        const used = new Set<string>();
+        const allHeaders = Array.from(
+          { length: headerValues.length - 1 },
+          (_, index) => {
+            const label =
+              cellText(headerValues[index + 1]).trim() || `column_${index + 1}`;
+            let header = label;
+            for (let suffix = 2; used.has(header); suffix++)
+              header = `${label} (${suffix})`;
+            used.add(header);
+            return header;
+          },
+        );
         if (
           allHeaders.filter((header) => !/^column_\d+$/.test(header)).length < 2
         )
@@ -190,7 +211,11 @@ export class DocumentParserService {
             Object.fromEntries(
               headers.map((header, index) => [
                 header,
-                cellText(values[selectedIndexes[index]]).trim(),
+                excelCellText(
+                  worksheet
+                    .getRow(rowNumber)
+                    .getCell(selectedIndexes[index] + 1),
+                ),
               ]),
             ),
           );
@@ -225,6 +250,7 @@ export class DocumentParserService {
         recordCount: records.length,
         metadata: {
           format: legacy ? 'xls' : 'xlsx',
+          checksum: createHash('sha256').update(buffer).digest('hex'),
           sheet: worksheet.name,
           sheets: sheets.map((sheet) => ({
             name: sheet.name,
@@ -260,6 +286,11 @@ export class DocumentParserService {
 
 function selectHeaders(headers: string[], query: string): string[] {
   const normalized = query.toLowerCase();
+  if (
+    /进出口|外债|trade|external debt/i.test(query) ||
+    headers.some((header) => /^(?:19|20|21)\d{2}年?$/.test(header))
+  )
+    return headers;
   const selected = new Set<number>();
   headers.forEach((header, index) => {
     if (
@@ -291,14 +322,21 @@ function selectHeaders(headers: string[], query: string): string[] {
     },
     { asked: /失业|unemployment/i, column: /unemployment|失业/i },
   ];
+  let matchedMeasure = false;
   for (const group of groups) {
     if (!group.asked.test(normalized)) continue;
     const index = headers.findIndex(
       (header) => group.column.test(header) && !group.reject?.test(header),
     );
-    if (index >= 0) selected.add(index);
+    if (index >= 0) {
+      matchedMeasure = true;
+      selected.add(index);
+    }
   }
-  return [...selected].sort((a, b) => a - b).map((index) => headers[index]);
+  // Preserve the full table when no requested measure was actually matched.
+  return matchedMeasure
+    ? [...selected].sort((a, b) => a - b).map((index) => headers[index])
+    : headers;
 }
 
 function matchesQueryScope(
@@ -325,6 +363,7 @@ function matchesQueryScope(
         return false;
     }
   }
+  if (inferQueryRegions(query).length) return true;
   const countries = inferQueryCountries(query);
   if (!countries.length) return true;
   const isoIndex = headers.findIndex((header) => /iso.?3/i.test(header));
@@ -363,7 +402,13 @@ function findHeaderRow(worksheet: ExcelJS.Worksheet): number | undefined {
         text,
       ),
     ].filter(Boolean).length;
-    const score = nonEmpty * 10 + semanticHits * 100;
+    const yearHeaders = values.filter((value) =>
+      /^(?:19|20|21)\d{2}年?$/.test(cellText(value).trim()),
+    ).length;
+    const score =
+      Math.min(nonEmpty, 10) * 10 +
+      semanticHits * 100 +
+      (yearHeaders >= 2 ? 300 : 0);
     if (!best || score > best.score)
       best = { row: rowNumber, score, count: nonEmpty };
   }
@@ -381,5 +426,24 @@ function cellText(value: unknown): string {
     return String(value);
   }
   if (value instanceof Date) return value.toISOString();
+  if (typeof value === 'object') {
+    if ('formula' in value || 'sharedFormula' in value)
+      return 'result' in value ? cellText(value.result) : '';
+    if ('richText' in value && Array.isArray(value.richText))
+      return value.richText.map((part: { text: string }) => part.text).join('');
+    if ('text' in value && typeof value.text === 'string') return value.text;
+    if ('error' in value) return '';
+  }
   return JSON.stringify(value);
+}
+
+function excelCellText(cell: ExcelJS.Cell): string {
+  const value = cell.value;
+  const resolved =
+    value && typeof value === 'object' && 'result' in value
+      ? value.result
+      : value;
+  if (typeof resolved === 'number' && /%/.test(cell.numFmt ?? ''))
+    return `${Number((resolved * 100).toPrecision(15))}%`;
+  return cellText(value).trim();
 }

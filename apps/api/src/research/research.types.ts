@@ -20,6 +20,8 @@ export interface CreateSourceInput {
 }
 
 export interface ExaResult {
+  /** Parsed file reached by following links from a search result. */
+  structuredDownload?: CreateSourceInput;
   /** Verified official API rows; persisted without model re-extraction. */
   officialData?: Array<Record<string, unknown>>;
   /** Provider identifier for structured official API results. */

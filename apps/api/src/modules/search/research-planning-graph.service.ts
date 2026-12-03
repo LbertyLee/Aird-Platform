@@ -133,7 +133,7 @@ export class ResearchPlanningGraphService {
           sources,
           filters.sources,
         );
-        const regionalSeries = planChinaRegionalSeries(query);
+        const regionalSeries = planChinaRegionalSeries(query, state.resolution, filters);
         if (!planned)
           this.logger.warn(
             'AI source planner returned no plan; using bounded fallback discovery',
@@ -145,9 +145,11 @@ export class ResearchPlanningGraphService {
           }),
         );
         const seen = new Set<string>();
+        const plannedSources = planned?.sources ?? fallback.sources;
         const chosen = [
+          ...plannedSources.slice(0, 2),
           ...(regionalSeries?.sources ?? []),
-          ...(planned?.sources ?? fallback.sources),
+          ...plannedSources.slice(2),
         ]
           .flatMap((source) => {
             const websiteUrl = publicResearchWebsite(source.websiteUrl);

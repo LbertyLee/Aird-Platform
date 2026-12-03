@@ -44,6 +44,7 @@ export class SearchOrchestratorController {
       body.filters,
       body.mode,
       body.model,
+      body.requirements,
     );
   }
 
@@ -64,6 +65,7 @@ export class SearchOrchestratorController {
       requestId,
       body.model,
       body.forceRefresh,
+      body.requirements,
     );
   }
 

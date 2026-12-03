@@ -1,8 +1,786 @@
 import { DocumentParserService } from './document-parser.service';
 import type { PdfTextExtractor } from './pdf-text.extractor';
 import { validateDatasetFile } from '../modules/dataset/dataset-file-preview';
+import ExcelJS from 'exceljs';
+import * as XLSX from 'xlsx';
+import { AnalysisSessionService } from '../modules/analysis/analysis-session.service';
+import { WorldBankDataService } from './world-bank-data.service';
+import type { SourceEntity } from './research.types';
+import { OfficialResearchCoverage } from '../modules/search/official-research-coverage';
+import {
+  buildResearchQueryPlan,
+  buildResearchQueryPlanLite,
+} from '../modules/search/research-query-plan';
+import { selectScopedRows } from './structured-coverage';
+import { textMatchesRequestedData } from '../modules/ai-query/retrieval-relevance';
+import { normalizeFilters } from '../modules/search/search-normalization';
+import { planChinaRegionalSeries } from '../modules/search/china-regional-series-plan';
+import {
+  needsStructuredDiscovery,
+  SiteDataDiscoveryService,
+} from './site-data-discovery.service';
+import { runResearchRetrievalGraph } from '../modules/search/research-retrieval-graph';
+import { ConfigService } from '@nestjs/config';
+import { AnnualResearchService } from './annual-research.service';
+import { ChinaYearbookDataService } from './china-yearbook-data.service';
+import {
+  annualRow,
+  assessAnnualCoverage,
+  readAnnualTableRows,
+} from './annual-observations';
+import { inferAnnualRequirements } from './annual-requirements';
+import type { SemanticResolution } from '../modules/semantic/semantic.types';
+
+const resolvedLookup: SemanticResolution = {
+  metrics: [],
+  entities: [],
+  concepts: [],
+  dimensions: [],
+  time: { type: 'UNKNOWN' },
+  intent: 'metric_query',
+  confidence: 1,
+};
+
+it('keeps an explicit year when semantic planning supplies a different period', () => {
+  const plan = buildResearchQueryPlan({
+    originalQuery: '贵州2022年发电量',
+    optimizedQuery: '贵州2021至2025年发电量',
+    filters: normalizeFilters(),
+    resolution: {
+      ...resolvedLookup,
+      time: { type: 'RANGE', start: '2021', end: '2025' },
+    },
+  });
+  expect(plan.periods).toEqual(['2022']);
+});
+
+it('drops other places, periods and similar indicators from a downloaded table', () => {
+  const plan = buildResearchQueryPlanLite('贵州2022年发电量', {
+    indicators: ['发电量'],
+  });
+  const match = { 地区: '贵州省', 年份: 2022, '发电量（亿千瓦时）': 380 };
+  expect(
+    selectScopedRows(
+      [
+        { ...match, '用电量（亿千瓦时）': 410 },
+        { ...match, 地区: '云南省' },
+        { ...match, 城市: '贵阳' },
+        { ...match, 年份: 2021 },
+        { 地区: '贵州省', 年份: 2022, 指标: '用电量', 数值: 400 },
+        {
+          地区: '贵州省',
+          指标: '发电量',
+          '2021': 371,
+          '2022': 380,
+          '2023': '-',
+        },
+      ],
+      plan,
+    ),
+  ).toEqual([
+    { ...match, __originalField: '发电量（亿千瓦时）' },
+    {
+      地区: '贵州省',
+      indicator: '发电量',
+      year: '2022',
+      value: 380,
+      __originalField: '2022',
+    },
+  ]);
+});
+
+it('requires numerical evidence for the requested region, year and GDP measure', () => {
+  const plan = buildResearchQueryPlanLite('杭州2024年GDP', {
+    indicators: ['GDP'],
+  });
+  expect(
+    textMatchesRequestedData('杭州市2024年地区生产总值为21860亿元。', plan),
+  ).toBe(true);
+  for (const content of [
+    '杭州市2024年GDP数据目录。',
+    '杭州市2023年地区生产总值为20059亿元。',
+    '杭州市2024年人均GDP为17万元。',
+    '杭州市2024年GDP增长率为5%。',
+    '杭州市2024年统计目录。宁波市2024年GDP为18000亿元。',
+  ])
+    expect(textMatchesRequestedData(content, plan)).toBe(false);
+});
+
+it('takes exact country and year observations from the official workbook when the API is blocked', async () => {
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([
+      ['Data Source', 'World Development Indicators'],
+      [
+        'Country Name',
+        'Country Code',
+        'Indicator Name',
+        'Indicator Code',
+        '2019',
+        '2020',
+        '2021',
+      ],
+      ['Brazil', 'BRA', 'Population, total', 'SP.POP.TOTL', 210, 211, 212],
+      ['Vietnam', 'VNM', 'Population, total', 'SP.POP.TOTL', 95, 96, 97],
+      ['Brazil', 'BRA', 'Population growth', 'SP.POP.GROW', 1, 2, 3],
+    ]),
+    'Data',
+  );
+  const excel = XLSX.write(workbook, {
+    type: 'buffer',
+    bookType: 'biff8',
+  }) as Buffer;
+  const mockFetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(new Response(new Uint8Array(excel)));
+  try {
+    const bank = new WorldBankDataService();
+    const plan = {
+      countries: ['BRA'],
+      regions: [],
+      entities: [],
+      indicators: ['SP.POP.TOTL'],
+      timeRanges: ['2020', '2021'],
+      sources: ['World Bank'],
+      confidence: 1,
+      intent: 'lookup' as const,
+      explanation: '',
+    };
+    const [result] = await bank.fetch(plan, '');
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(result.sourceUrl).toContain('downloadformat=excel');
+    expect(
+      result.structuredData.map(({ countryCode, year, value, sourceUrl }) => [
+        countryCode,
+        year,
+        value,
+        sourceUrl,
+      ]),
+    ).toEqual([
+      ['BRA', 2020, 211, result.sourceUrl],
+      ['BRA', 2021, 212, result.sourceUrl],
+    ]);
+  } finally {
+    mockFetch.mockRestore();
+  }
+});
+
+it('keeps the original field and unit when official data has one year per column', () => {
+  const scope = inferAnnualRequirements('杭州 2023—2025年年末常住人口')!;
+  const rows = readAnnualTableRows(
+    scope,
+    [
+      {
+        地区: '杭州',
+        指标: '年末常住人口',
+        单位: '万人',
+        '2023年': '1,250',
+        '2024年': '-',
+        '2025年': 1265,
+      },
+    ],
+    'https://www.stats.gov.cn/table.xlsx',
+  );
+  expect(rows).toEqual([
+    expect.objectContaining({
+      year: 2023,
+      value: 12500000,
+      citation: { rowIndex: 0, field: '2023年' },
+    }),
+    expect.objectContaining({
+      year: 2025,
+      value: 12650000,
+      citation: { rowIndex: 0, field: '2025年' },
+    }),
+  ]);
+});
+
+it('follows a yearbook download and reads trade totals from the destination and origin columns', async () => {
+  const scope = inferAnnualRequirements(
+    '上海、北京、杭州2013年货物进出口总额',
+  )!;
+  const workbook = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(
+    workbook,
+    XLSX.utils.aoa_to_sheet([
+      ['11-9 分地区货物进出口总额(2013年)'],
+      ['单位：万美元'],
+      ['地 区', '按经营单位所在地分', '', '', '按境内目的地和货源地分'],
+      ['', '进出口', '出 口', '进 口', '进出口', '出 口', '进 口'],
+      ['北 京', 900, 300, 600, 200, 100, 100],
+      ['上 海', 800, 400, 400, 400, 200, 200],
+      ['杭 州', 100, 50, 50, 100, 50, 50],
+    ]),
+    'Sheet1',
+  );
+  const body = XLSX.write(workbook, {
+    type: 'buffer',
+    bookType: 'biff8',
+  }) as Buffer;
+  const mockFetch = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(
+      new Response(
+        "<a href='zk/html/Z1109C.HTM'>11-9 分地区货物进出口总额(2013年)</a>",
+      ),
+    )
+    .mockResolvedValueOnce(new Response("<a href='Z1109C.xls '>下载</a>"))
+    .mockResolvedValueOnce(new Response(new Uint8Array(body)));
+  try {
+    const service = new ChinaYearbookDataService({} as never);
+    const result = await service.inspect(
+      scope,
+      2013,
+      Date.now() + 10_000,
+      false,
+      true,
+    );
+    expect(
+      result.observations.map(({ entity, value, unit }) => [
+        entity,
+        value,
+        unit,
+      ]),
+    ).toEqual([
+      ['北京', 2000000, '美元'],
+      ['上海', 4000000, '美元'],
+    ]);
+    expect(result.observations[0].sourceUrl).toContain('Z1109C.xls');
+    expect(result.actions).toHaveLength(4);
+  } finally {
+    mockFetch.mockRestore();
+  }
+});
+
+it.each([
+  '世界银行的越南和巴西 2019至2021 年 GDP、人均国内生产总值、总人口',
+  'Use World Bank for total population, GDP and GDP per capita in Brazil and Vietnam from 2019 to 2021',
+])(
+  'retains countries, years and distinct metric definitions for %s',
+  (query) => {
+    const scope = inferAnnualRequirements(query);
+    expect(scope?.entities.map((item) => item.code)).toEqual(
+      expect.arrayContaining(['VNM', 'BRA']),
+    );
+    expect(scope?.years).toEqual([2019, 2020, 2021]);
+    expect(scope?.metrics).toEqual([
+      'gdp_per_capita',
+      'gdp_current_usd',
+      'population_total',
+    ]);
+  },
+);
+
+it('combines semantic metric and place with a source and year filter', () => {
+  expect(
+    inferAnnualRequirements(
+      '我想要这个数据',
+      {
+        sources: ['世界银行'],
+        timeRanges: ['2019年到2021年'],
+      },
+      {
+        ...resolvedLookup,
+        discovery: {
+          metrics: ['人口总数'],
+          entities: ['南非'],
+          websites: [],
+          dataNeeds: [],
+        },
+      },
+    ),
+  ).toMatchObject({
+    metrics: ['population_total'],
+    entities: [{ code: 'ZAF', kind: 'country' }],
+    years: [2019, 2020, 2021],
+    sources: ['https://data.worldbank.org'],
+    sourcePolicy: 'only',
+  });
+});
+
+it('leaves the whole question to general research when another metric has no annual adapter', () => {
+  expect(
+    inferAnnualRequirements('广东2023到2025年地区生产总值和用电量', undefined, {
+      ...resolvedLookup,
+      discovery: {
+        metrics: ['地区生产总值', '用电量'],
+        entities: ['广东省'],
+        websites: [],
+        dataNeeds: [],
+      },
+    }),
+  ).toBeUndefined();
+  expect(
+    inferAnnualRequirements('仅使用 IMF 查询越南 2022 年 GDP'),
+  ).toBeUndefined();
+  expect(
+    inferAnnualRequirements('世界银行 巴西 2022 年的不变价 GDP'),
+  ).toBeUndefined();
+  expect(inferAnnualRequirements('杭州2024年人均GDP')).toBeUndefined();
+  expect(
+    inferAnnualRequirements('世界银行 巴西 2020 年 GDP', {
+      timeRanges: ['2021'],
+    }),
+  ).toBeUndefined();
+});
+
+it('reads a different regional metric from explicitly labelled table columns', () => {
+  const scope = inferAnnualRequirements(
+    '从国家统计局查杭州市和广东省 2021 年到 2023 年年底常住人口',
+  )!;
+  expect(scope.entities.map((item) => item.code)).toEqual(
+    expect.arrayContaining(['杭州', '广东']),
+  );
+  expect(scope.metrics).toEqual(['regional_resident_population']);
+  expect(
+    readAnnualTableRows(
+      scope,
+      [
+        { 地区: '杭州市', 年份: '2021年', '年底常住人口（万人）': '1,234.5' },
+        { 地区: '广东省', 年份: 2022, '年末户籍人口（万人）': 8900 },
+        { 地区: '广东省', 年份: 2023, 年末常住人口: 8900 },
+      ],
+      'https://www.stats.gov.cn/table.xlsx',
+    ),
+  ).toEqual([
+    expect.objectContaining({
+      entityCode: '杭州',
+      year: 2021,
+      value: 12345000,
+      unit: '人',
+    }),
+  ]);
+});
+
+it('queries multiple World Bank series independently and retains negative growth', async () => {
+  const scope = inferAnnualRequirements(
+    '世界银行 巴西 2019至2021年 GDP增速和总人口',
+  )!;
+  const fetchBank = jest.fn(async (plan) => {
+    const code = plan.indicators[0];
+    const growth = code === 'NY.GDP.MKTP.KD.ZG';
+    return [
+      {
+        sourceUrl: 'https://api.worldbank.org/v2/country/BRA/indicator/' + code,
+        structuredData: [
+          {
+            countryCode: 'BRA',
+            indicatorCode: code,
+            year: 2020,
+            unit: growth ? '%' : '人',
+            value: growth ? -3.3 : 210000000,
+          },
+        ],
+      },
+    ];
+  });
+  const service = new AnnualResearchService(
+    { findCachedStructuredSources: async () => [] } as never,
+    { fetch: fetchBank } as never,
+    {} as never,
+    new ConfigService(),
+    {} as never,
+    {} as never,
+  );
+  const result = await service.retrieve('owner', scope);
+  expect(fetchBank.mock.calls.map(([plan]) => plan.indicators)).toEqual([
+    ['NY.GDP.MKTP.KD.ZG'],
+    ['SP.POP.TOTL'],
+  ]);
+  expect(result.coverage).toMatchObject({
+    status: 'partial',
+    verified: 2,
+    expected: 6,
+  });
+  expect(result.observations).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        indicatorCode: 'gdp_real_growth',
+        value: -3.3,
+        unit: '%',
+      }),
+    ]),
+  );
+  expect(result.trace.rounds.at(-1)?.actions).toHaveLength(2);
+});
+
+it('searches the planned local statistics site and verifies the downloaded regional rows', async () => {
+  const scope = inferAnnualRequirements('查杭州2021到2023年年末常住人口')!;
+  const site = 'https://tjj.hangzhou.gov.cn';
+  const sourceUrl = site + '/public/table.xlsx';
+  const searchSources = jest.fn().mockResolvedValue({
+    results: [{ results: [{ url: sourceUrl }] }],
+    attempted: 1,
+    succeeded: 1,
+    failed: 0,
+    skipped: 0,
+  });
+  const discover = jest.fn().mockResolvedValue([
+    {
+      sourceUrl,
+      structuredData: [
+        { 地区: '杭州市', 年份: 2021, '年末常住人口（万人）': 1220 },
+        { 地区: '杭州市', 年份: 2023, '年末常住人口（万人）': 1250 },
+      ],
+    },
+  ]);
+  const service = new AnnualResearchService(
+    { findCachedStructuredSources: async () => [] } as never,
+    {} as never,
+    {} as never,
+    new ConfigService(),
+    { discover } as never,
+    { searchSources, configured: true } as never,
+  );
+  const result = await service.retrieve('owner', scope, {
+    status: 'ready',
+    allowDiscovery: false,
+    intentSummary: '',
+    dataNeeds: [],
+    sources: [{ websiteUrl: site, reason: '', query: '杭州统计年鉴' }],
+  });
+  expect(searchSources).toHaveBeenCalledWith(
+    expect.stringContaining('杭州 2021—2023 年末常住人口'),
+    expect.arrayContaining([expect.objectContaining({ websiteUrl: site })]),
+  );
+  expect(discover).toHaveBeenCalledWith(
+    [{ sourceUrl }],
+    expect.any(String),
+    expect.any(Object),
+  );
+  expect(result.coverage).toMatchObject({
+    status: 'partial',
+    verified: 2,
+    expected: 3,
+  });
+  expect(result.coverage.cells.find((cell) => cell.year === 2022)?.status).toBe(
+    'missing',
+  );
+  expect(result.trace.rounds.at(-1)?.actions).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ kind: 'download', target: sourceUrl }),
+    ]),
+  );
+});
+
+it('keeps an exact missing year when the World Bank is missing one observation', async () => {
+  const scope = inferAnnualRequirements('查找世界银行中国外债总量2015—2025年')!;
+  const sourceUrl =
+    'https://api.worldbank.org/v2/country/CHN/indicator/DT.DOD.DECT.CD';
+  const cached = annualRow(
+    'external_debt_stocks_usd',
+    scope.entities[0],
+    2024,
+    9,
+    '美元',
+    sourceUrl,
+  )!;
+  const fetch = jest.fn().mockResolvedValue([
+    {
+      sourceUrl,
+      structuredData: scope.years
+        .filter((year) => year !== 2022)
+        .map((year) => ({
+          countryCode: 'CHN',
+          year,
+          value: 10,
+          unit: '美元',
+          indicatorCode: 'DT.DOD.DECT.CD',
+        })),
+    },
+  ]);
+  const service = new AnnualResearchService(
+    {
+      findCachedStructuredSources: async () => [
+        {
+          structuredData: [cached],
+          metadata: { annualSnapshot: true, dataOwner: 'owner' },
+        },
+      ],
+    } as never,
+    { fetch } as never,
+    {} as never,
+    new ConfigService(),
+    {} as never,
+    {} as never,
+  );
+  const result = await service.retrieve('owner', scope);
+  expect(fetch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      timeRanges: scope.years.filter((year) => year !== 2024).map(String),
+    }),
+    '',
+  );
+  expect(result.coverage).toMatchObject({
+    status: 'partial',
+    expected: 11,
+    verified: 10,
+  });
+  expect(
+    result.coverage.cells.filter((cell) => cell.status !== 'verified'),
+  ).toEqual([
+    expect.objectContaining({ entity: '中国', year: 2022, status: 'missing' }),
+  ]);
+  expect(result.trace.rounds.at(-1)?.gaps).toEqual([
+    expect.stringContaining('2022'),
+  ]);
+});
+
+it('derives only same-year, same-currency ratios while retaining original units and conflicts', () => {
+  const scope = inferAnnualRequirements(
+    '仅使用国家统计局查询北京和上海2024—2025年GDP、进出口贸易值及其比值',
+  )!;
+  const entity = scope.entities[0];
+  const url = 'https://www.stats.gov.cn/sj/ndsj/2025/html/C03-09.jpg';
+  const gdp = annualRow(
+    'regional_gdp_current_cny',
+    entity,
+    2024,
+    10,
+    '亿元',
+    url,
+  )!;
+  const trade = annualRow(
+    'regional_goods_trade_total',
+    entity,
+    2024,
+    5,
+    '亿元',
+    url,
+  )!;
+  const otherYear = annualRow(
+    'regional_goods_trade_total',
+    entity,
+    2025,
+    5,
+    '亿美元',
+    url,
+  )!;
+  const { coverage, observations } = assessAnnualCoverage(scope, [
+    gdp,
+    trade,
+    otherYear,
+  ]);
+  expect(coverage).toMatchObject({
+    status: 'partial',
+    expected: 12,
+    verified: 4,
+  });
+  expect(
+    observations.find(
+      (row) => row.indicatorCode === 'regional_goods_trade_to_gdp',
+    ),
+  ).toMatchObject({ value: 50, originalUnit: '%', inputs: [trade, gdp] });
+  expect(
+    assessAnnualCoverage(scope, [
+      gdp,
+      trade,
+      { ...gdp, value: gdp.value + 1 },
+    ]).coverage.cells.some((cell) => cell.status === 'conflict'),
+  ).toBe(true);
+  expect(
+    assessAnnualCoverage(scope, [
+      { ...gdp, sourceUrl: 'https://tjj.sh.gov.cn/table' },
+    ]).coverage.verified,
+  ).toBe(0);
+});
+
+it('finds the original yearbook image and leaves OCR results pending review', async () => {
+  const scope = inferAnnualRequirements(
+    '上海、北京2024年地区生产总值、货物进出口总额',
+  )!;
+  const fetcher = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValueOnce(
+      new Response("<a href='html/C03-09.jpg'>3-9 地区生产总值(2024年)</a>"),
+    )
+    .mockResolvedValueOnce(
+      new Response(new Uint8Array([255, 216, 255]), {
+        headers: { 'content-type': 'image/jpeg' },
+      }),
+    );
+  try {
+    const service = new ChinaYearbookDataService({
+      recognizeTableImage: async () => '上海 53759.53',
+    } as never);
+    const found = await service.inspect(scope, 2024, Date.now() + 30000, true);
+    expect(found.candidates[0]).toMatchObject({
+      year: 2024,
+      edition: 2025,
+      excerpt: '上海 53759.53',
+    });
+    const { coverage } = assessAnnualCoverage(
+      scope,
+      [],
+      [
+        {
+          metric: 'regional_gdp_current_cny',
+          year: 2024,
+          sourceUrl: found.candidates[0].sourceUrl,
+        },
+      ],
+    );
+    expect(coverage.verified).toBe(0);
+    expect(
+      coverage.cells.filter((cell) => cell.status === 'pending_review'),
+    ).toHaveLength(2);
+  } finally {
+    fetcher.mockRestore();
+  }
+});
+
+it('opens the yearbook frame before downloading the structured table', async () => {
+  const root = 'https://statistics.example.org/yearbook/index.htm';
+  const frame = 'https://statistics.example.org/yearbook/left.htm';
+  const file = 'https://statistics.example.org/yearbook/gdp.csv';
+  const dns = jest
+    .spyOn(jest.requireActual('node:dns/promises'), 'lookup')
+    .mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
+  const fetcher = jest
+    .spyOn(globalThis, 'fetch')
+    .mockImplementation(async (url) => {
+      const pages: Record<string, [string, string]> = {
+        [root]: ['<frameset><frame src="left.htm"></frameset>', 'text/html'],
+        [frame]: ['<a href="gdp.csv">地区生产总值</a>', 'text/html'],
+        [file]: ['地区,年份,地区生产总值\n上海,2024,53759.53', 'text/csv'],
+      };
+      const [body, contentType] = pages[String(url)];
+      return new Response(body, { headers: { 'Content-Type': contentType } });
+    });
+  try {
+    const service = new SiteDataDiscoveryService(
+      new DocumentParserService({} as PdfTextExtractor),
+      new ConfigService(),
+    );
+    const [table] = await service.discover(
+      [{ sourceUrl: root }],
+      '上海2024—2025年GDP',
+    );
+    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([root, frame, file]);
+    expect(table.sourceUrl).toBe(file);
+    expect(table.structuredData).toEqual([
+      { 地区: '上海', 年份: '2024', 地区生产总值: '53759.53' },
+    ]);
+  } finally {
+    fetcher.mockRestore();
+    dns.mockRestore();
+  }
+});
+
+it('continues through a different route when the first evaluation fails', async () => {
+  const initialPlan = {
+    status: 'ready' as const,
+    intentSummary: '查找沪京 GDP 原始表',
+    dataNeeds: ['2000—2025 年地区生产总值'],
+    sources: [
+      {
+        websiteUrl: 'https://data.stats.gov.cn',
+        query: '分省数据',
+        reason: '查询数据库',
+      },
+    ],
+    allowDiscovery: true,
+    discoveryQueries: { zh: '中国统计年鉴 地区生产总值 原始表', en: '' },
+  };
+  const result = await runResearchRetrievalGraph({
+    initialPlan,
+    replan: async () => initialPlan,
+    retrieve: async (plan) => ({
+      results: [],
+      attempted: 1,
+      failed: plan.sources[0].websiteUrl ? 1 : 0,
+      succeeded: plan.sources[0].websiteUrl ? 0 : 1,
+      skipped: 0,
+    }),
+    evaluate: jest
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValue({
+        sufficient: false,
+        reason: '原表仅有图片',
+        gaps: ['年度数值'],
+        coveredNeeds: [],
+        evidenceUrls: [],
+      }),
+  });
+  expect(result.history).toHaveLength(2);
+  expect(result.history[0].retrieval.failed).toBe(1);
+  expect(result.history[1].sources[0].query).toContain('原始表');
+  expect(result.evaluation.gaps).toEqual(['年度数值']);
+});
 
 describe('DocumentParserService upload formats', () => {
+  it.each(['upload', 'exa'] as const)(
+    'uses an annual table from %s without catalog mappings',
+    async (origin) => {
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet('历史数据');
+      sheet.addRow(['年度贸易统计']);
+      sheet.addRow(['指标', '地区', '2024年', '2025年']);
+      const row = sheet.addRow([
+        '贸易比重',
+        '上海',
+        { formula: '1/4', result: 0.25 },
+        0.3,
+      ]);
+      row.getCell(3).numFmt = '0.0%';
+      row.getCell(4).numFmt = '0.0%';
+      const parser = new DocumentParserService({} as PdfTextExtractor);
+      const parsed = await parser.parseBuffer(
+        '贸易.xlsx',
+        '',
+        Buffer.from(await workbook.xlsx.writeBuffer()),
+      );
+      const input: SourceEntity = {
+        ...parsed,
+        id: 'test-upload',
+        title: '贸易.xlsx',
+        origin,
+        metadata: {
+          ...parsed.metadata,
+          ...(origin === 'exa' ? { provider: 'site-navigation' } : {}),
+        },
+        sourceUrl: null,
+        mimeType: null,
+        createdAt: '2026-12-02T00:00:00Z',
+        excerpt: '',
+      };
+      const service = new AnalysisSessionService(
+        { indicator: { findMany: async () => [] } } as never,
+        {} as never,
+        {} as never,
+        {
+          summarizeAnalysis: async () => undefined,
+          translateDisplayNames: async () => ({}),
+        } as never,
+        {} as never,
+        new WorldBankDataService(),
+      );
+      const result = await service['prepare']('上海2024-2025年贸易比重', [
+        input,
+      ]);
+      expect(result.observations).toEqual([
+        expect.objectContaining({
+          indicatorName: '贸易比重',
+          period: '2024',
+          entity: '上海',
+          value: 25,
+          unit: '%',
+          citation: { field: '2024年', rowIndex: 0 },
+        }),
+        expect.objectContaining({
+          indicatorName: '贸易比重',
+          period: '2025',
+          entity: '上海',
+          value: 30,
+          unit: '%',
+        }),
+      ]);
+      expect(result.availableIndicators).toHaveLength(1);
+    },
+  );
   it('extracts readable text from HTML instead of indexing markup', async () => {
     const parser = new DocumentParserService({} as PdfTextExtractor);
     const result = await parser.parseBuffer(
@@ -48,4 +826,91 @@ describe('DocumentParserService upload formats', () => {
       ).not.toThrow();
     }
   });
+});
+
+it('keeps the full time range and both measures in the original regional example', () => {
+  const query =
+    '查找中国统计局网站 上海、北京的GDP、进出口贸易值及其比值（2000-2025）';
+  const plan = planChinaRegionalSeries(query);
+  expect(plan?.sources.map((source) => source.websiteUrl)).toEqual([
+    'https://www.stats.gov.cn',
+    'https://data.stats.gov.cn',
+  ]);
+  expect(inferAnnualRequirements(query)?.metrics).toEqual(
+    expect.arrayContaining([
+      'regional_gdp_current_cny',
+      'regional_goods_trade_total',
+      'regional_goods_trade_to_gdp',
+    ]),
+  );
+  expect(
+    plan?.sources.every((source) => source.query.includes('2000—2025')),
+  ).toBe(true);
+  expect(needsStructuredDiscovery(query)).toBe(true);
+});
+it('plans source navigation by the new region and semantic indicator outside the annual adapters', () => {
+  const query = '请查福建、贵州2018—2023年每年发了多少电';
+  const plan = planChinaRegionalSeries(query, {
+    ...resolvedLookup,
+    discovery: {
+      metrics: ['发电量'],
+      entities: ['福建', '贵州'],
+      websites: [],
+      dataNeeds: [],
+    },
+  });
+  expect(plan?.needs).toEqual(
+    expect.arrayContaining([
+      '福建 2018—2023 年度 发电量',
+      '贵州 2018—2023 年度 发电量',
+    ]),
+  );
+  expect(plan?.sources[0].query).toContain('发电量');
+});
+it('fills the full requested external debt range from the World Bank series', async () => {
+  const query = '世界银行中国2015—2025年外债总量';
+  const plan = buildResearchQueryPlanLite(query);
+  plan.metrics = ['外债总量'];
+  const bank = new WorldBankDataService();
+  const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
+    new Response(
+      JSON.stringify([
+        { page: 1, pages: 1 },
+        Array.from({ length: 11 }, (_, index) => ({
+          date: String(2015 + index),
+          countryiso3code: 'CHN',
+          value: 100 + index,
+          indicator: { id: 'DT.DOD.DECT.CD' },
+        })),
+      ]),
+    ),
+  );
+  try {
+    const coverage = new OfficialResearchCoverage(
+      bank,
+      query,
+      {
+        countries: [],
+        regions: [],
+        entities: [],
+        indicators: [],
+        timeRanges: [],
+        sources: [],
+      },
+      plan,
+      true,
+    );
+    const [result] = await coverage.retrieve();
+    expect(String(fetcher.mock.calls[0][0])).toContain(
+      '/CHN/indicator/DT.DOD.DECT.CD',
+    );
+    expect(result.officialData).toHaveLength(11);
+    expect(result.officialData?.[0]).toMatchObject({
+      indicatorCode: 'external_debt_stocks_usd',
+      unit: '美元',
+    });
+    expect(coverage.evaluate(null)?.sufficient).toBe(true);
+  } finally {
+    fetcher.mockRestore();
+  }
 });

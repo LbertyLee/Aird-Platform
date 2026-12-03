@@ -21,6 +21,11 @@ import type {
   ResearchSearchResponse,
   ResearchSource,
   ResearchSearchProgress,
+  ResearchTableMapping,
+} from '@agent/contracts';
+import {
+  annualMetricLabels,
+  researchTableMappingSchema,
 } from '@agent/contracts';
 import ResearchReport from '../components/ResearchReport';
 import ReanalysisProgress from '../components/ReanalysisProgress';
@@ -66,6 +71,160 @@ type SearchFailureKind = 'client_timeout' | 'cancelled' | 'server' | null;
 
 const ANALYSIS_RECOVERY_WINDOW_MS = 90_000;
 const ANALYSIS_RECOVERY_POLL_MS = 3_000;
+const annualCellStatus = {
+  missing: '缺失',
+  pending_review: '待复核',
+  conflict: '来源数值冲突',
+  insufficient_inputs: '缺少同口径计算输入',
+};
+const annualStopReason: Record<string, string> = {
+  sufficient: '年度数据已齐全',
+  budget_exhausted: '已达到查询预算',
+  review_required: '已找到原表，仍需复核',
+  sources_unavailable: '本次无法从数据来源取得可用结果',
+  no_new_queries: '没有更多符合条件的取数路径',
+};
+
+function TableMappingForm({
+  source,
+  disabled,
+  onApply,
+}: {
+  source: ResearchSource;
+  disabled: boolean;
+  onApply: (mapping: ResearchTableMapping) => void;
+}) {
+  const [mapping, setMapping] = useState({
+    sourceId: source.id,
+    entityField: '',
+    yearField: '',
+    valueField: '',
+    label: '',
+    unit: '',
+  });
+  const [activeSheet, setActiveSheet] = useState('');
+  const [wideYears, setWideYears] = useState(false);
+  const rows = (
+    Array.isArray(source.structuredData) ? source.structuredData : []
+  )
+    .filter(
+      (row): row is Record<string, unknown> =>
+        Boolean(row) && typeof row === 'object' && !Array.isArray(row),
+    );
+  const sheets = [...new Set(rows.flatMap((row) =>
+    typeof row.__sheet === 'string' ? [row.__sheet] : [],
+  ))];
+  const sheet = activeSheet || sheets[0];
+  const sample = (sheet ? rows.filter((row) => row.__sheet === sheet) : rows).slice(0, 5);
+  const columns = [
+    ...new Set(sample.flatMap((row) => Object.keys(row))),
+  ].filter((key) => !key.startsWith('__'));
+  const parsed = researchTableMappingSchema.safeParse({
+    ...mapping,
+    sheet,
+    entityField: mapping.entityField || undefined,
+    ...(wideYears ? {
+      yearField: undefined,
+      valueField: undefined,
+      yearColumns: columns.filter((key) => /^(?:19|20|21)\d{2}年?$/.test(key)),
+    } : {}),
+  });
+  if (columns.length < 2) return null;
+  return (
+    <details className="result-query-card">
+      <summary>确认表格字段 · {source.title}</summary>
+      {sheets.length > 1 && (
+        <label>
+          工作表{' '}
+          <select value={sheet} onChange={(event) => {
+            setActiveSheet(event.target.value);
+            setWideYears(false);
+            setMapping({ ...mapping, entityField: '', yearField: '', valueField: '' });
+          }}>
+            {sheets.map((name) => <option key={name}>{name}</option>)}
+          </select>
+        </label>
+      )}
+      <div className="research-table-scroll">
+        <table>
+          <thead>
+            <tr>
+              {columns.map((key) => (
+                <th key={key}>{key}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {sample.map((row, index) => (
+              <tr key={index}>
+                {columns.map((key) => (
+                  <td key={key}>{String(row[key] ?? '')}</td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <div className="research-table-mapping">
+        {columns.some((key) => /^(?:19|20|21)\d{2}年?$/.test(key)) && (
+          <label>
+            <input type="checkbox" checked={wideYears} onChange={(event) => setWideYears(event.target.checked)} />
+            年份横向排列
+          </label>
+        )}
+        {(
+          [
+            ['entityField', '地区列（可选）'],
+            ['yearField', '年份列'],
+            ['valueField', '数值列'],
+          ] as const
+        ).filter(([key]) => !wideYears || key === 'entityField').map(([key, label]) => (
+          <label key={key}>
+            {label}
+            <select
+              value={mapping[key]}
+              onChange={(event) =>
+                setMapping({ ...mapping, [key]: event.target.value })
+              }
+            >
+              <option value="">请选择</option>
+              {columns.map((column) => (
+                <option key={column}>{column}</option>
+              ))}
+            </select>
+          </label>
+        ))}
+        <label>
+          指标名称
+          <input
+            value={mapping.label}
+            onChange={(event) =>
+              setMapping({ ...mapping, label: event.target.value })
+            }
+          />
+        </label>
+        <label>
+          单位
+          <input
+            value={mapping.unit}
+            onChange={(event) =>
+              setMapping({ ...mapping, unit: event.target.value })
+            }
+          />
+        </label>
+        <button
+          type="button"
+          disabled={disabled || !parsed.success}
+          onClick={() => {
+            if (parsed.success) onApply(parsed.data);
+          }}
+        >
+          应用映射并分析
+        </button>
+      </div>
+    </details>
+  );
+}
 
 export default function SearchResultsPage({
   session,
@@ -241,6 +400,8 @@ export default function SearchResultsPage({
           },
           `${pendingSearch.startedAt}:${searchAttempt}`,
           pendingSearch.model,
+          false,
+          pendingSearch.requirements,
         );
         if (cancelled) return;
         setProgressStatus('done');
@@ -505,6 +666,9 @@ export default function SearchResultsPage({
         `reanalyze:${previous.runId}:${Date.now()}`,
         previous.model,
         true,
+        ...(query === previous.query && previous.requirements
+          ? [previous.requirements]
+          : []),
       );
       if (
         controller.signal.aborted ||
@@ -576,6 +740,7 @@ export default function SearchResultsPage({
 
   async function enterAnalysis(
     sourceIds = selectedSources.map((source) => source.id),
+    tableMapping?: ResearchTableMapping,
   ) {
     if (!sourceIds.length || creatingAnalysis || !result || running) return;
     analysisAbortRef.current?.abort();
@@ -591,6 +756,7 @@ export default function SearchResultsPage({
           runId: result.runId,
           query: result.query,
           sourceIds,
+          tableMapping,
         },
         controller.signal,
       );
@@ -610,7 +776,7 @@ export default function SearchResultsPage({
         analysisRunRef.current !== runId
       )
         return;
-      if (isGatewayTimeout(error)) {
+      if (!tableMapping && isGatewayTimeout(error)) {
         setActionError('服务响应超时，正在确认分析结果是否已保存...');
         const recovered = await recoverAnalysisSession(
           result.runId,
@@ -746,6 +912,110 @@ export default function SearchResultsPage({
                     : searchError || '暂无结果'}
             </p>
           </div>
+
+          {result &&
+            !result.coverage &&
+            !running &&
+            !reanalyzing &&
+            selectedSources
+              .filter(
+                (source) =>
+                  source.storageType === 'structured' &&
+                  source.origin === 'upload' &&
+                  Array.isArray(source.structuredData),
+              )
+              .map((source) => (
+                <TableMappingForm
+                  key={source.id}
+                  source={source}
+                  disabled={creatingAnalysis}
+                  onApply={(mapping) => void enterAnalysis(undefined, mapping)}
+                />
+              ))}
+
+          {result?.coverage && !running && (
+            <section className="result-query-card" aria-label="年度数据覆盖">
+              <h2>年度数据覆盖</h2>
+              <p>
+                已核验 {result.coverage.verified} / {result.coverage.expected}{' '}
+                项
+              </p>
+              <details open={result.coverage.status !== 'complete'}>
+                <summary>逐项查看数值和缺口</summary>
+                <div style={{ maxHeight: '24rem', overflow: 'auto' }}>
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>地区</th>
+                        <th>年份</th>
+                        <th>指标</th>
+                        <th>数值或状态</th>
+                        <th>来源</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {result.coverage.cells.map((cell) => (
+                        <tr
+                          key={JSON.stringify([
+                            cell.entity,
+                            cell.year,
+                            cell.metric,
+                          ])}
+                        >
+                          <td>{cell.entity}</td>
+                          <td>{cell.year}</td>
+                          <td>{annualMetricLabels[cell.metric]}</td>
+                          <td>
+                            {cell.status === 'verified'
+                              ? `${cell.value?.toLocaleString('zh-CN', { maximumFractionDigits: 4 })} ${cell.unit ?? ''}`
+                              : annualCellStatus[cell.status]}
+                          </td>
+                          <td>
+                            {cell.sourceUrls.map((url, index) => (
+                              <a
+                                key={url}
+                                href={url}
+                                target="_blank"
+                                rel="noreferrer"
+                              >
+                                原始来源 {index + 1}{' '}
+                              </a>
+                            ))}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </details>
+              {result.retrievalTrace && (
+                <details>
+                  <summary>查询过程</summary>
+                  <p>
+                    {annualStopReason[result.retrievalTrace.stopReason] ??
+                      result.retrievalTrace.stopReason}
+                  </p>
+                  <ol>
+                    {result.retrievalTrace.rounds.map((round) => (
+                      <li key={round.round}>
+                        <p>
+                          第 {round.round} 轮 · {round.hits} 项结果 ·{' '}
+                          {round.failed} 项未成功
+                        </p>
+                        <ul>
+                          {round.actions?.map((action, index) => (
+                            <li key={index}>
+                              {action.target} · {action.status}
+                            </li>
+                          ))}
+                        </ul>
+                      </li>
+                    ))}
+                  </ol>
+                </details>
+              )}
+            </section>
+          )}
 
           {reanalyzing ? (
             <ReanalysisProgress

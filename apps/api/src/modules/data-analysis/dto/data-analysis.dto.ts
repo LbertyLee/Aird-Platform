@@ -4,15 +4,19 @@ import {
   IsOptional,
   IsBoolean,
   IsIn,
+  IsObject,
   IsString,
   MaxLength,
   MinLength,
   ValidateNested,
 } from 'class-validator';
 import { ResearchFiltersDto } from '../../../research/dto/search-research.dto';
-import type { ResearchSearchMode } from '@agent/contracts';
+import type { AnnualRequirements, ResearchSearchMode } from '@agent/contracts';
 
 export class SearchDataAnalysisDto {
+  @IsOptional()
+  @IsObject()
+  requirements?: AnnualRequirements;
   @IsOptional()
   @IsBoolean()
   forceRefresh?: boolean;

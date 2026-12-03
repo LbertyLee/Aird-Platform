@@ -10,6 +10,12 @@ export type ResearchIteration = {
   round: number;
   sources: ResearchSourcePlan['sources'];
   evaluation: ResearchEvaluation;
+  retrieval: {
+    attempted: number;
+    succeeded: number;
+    failed: number;
+    hits: number;
+  };
   error?: string;
 };
 
@@ -41,7 +47,10 @@ export async function runResearchRetrievalGraph(input: {
       await reportResearchProgress({
         stage: state.round === 0 ? 'planning' : 'replanning',
         round: state.round + 1,
-        message: state.round === 0 ? '正在规划查询与目标网站' : '证据尚不充分，正在规划补充查询',
+        message:
+          state.round === 0
+            ? '正在规划查询与目标网站'
+            : '证据尚不充分，正在规划补充查询',
       });
       let proposed: ResearchSourcePlan | null;
       try {
@@ -54,36 +63,44 @@ export async function runResearchRetrievalGraph(input: {
       }
       if (!proposed || proposed.status !== 'ready')
         return { stopReason: 'planning_unavailable' };
-      const tasks = proposed.sources.length
-        ? proposed.sources
-        : proposed.allowDiscovery
-          ? [
-              ...new Set(
-                [
-                  proposed.discoveryQueries?.zh,
-                  proposed.discoveryQueries?.en,
-                ].filter((q): q is string => Boolean(q)),
-              ),
-            ].map((query) => ({
-              websiteUrl: '',
-              query,
-              reason: '定向来源不足，补充公开网页发现',
-            }))
-          : [];
-      const sources = tasks
+      const sources = [
+        ...proposed.sources,
+        ...(proposed.allowDiscovery
+          ? [proposed.discoveryQueries?.zh, proposed.discoveryQueries?.en]
+              .filter((query): query is string => Boolean(query))
+              .map((query) => ({
+                websiteUrl: '',
+                query,
+                reason: '在定向查询用完后查找补充来源',
+              }))
+          : []),
+      ]
         .filter(
           (source) =>
             !state.previousQueries.includes(
               `${source.websiteUrl}\n${source.query.trim().toLowerCase()}`,
             ),
         )
-        .slice(0, 5);
-      if (!sources.length) return { stopReason: 'no_new_queries' };
+        .filter(
+          (source, index, all) =>
+            all.findIndex(
+              (item) =>
+                item.websiteUrl === source.websiteUrl &&
+                item.query.trim().toLowerCase() ===
+                  source.query.trim().toLowerCase(),
+            ) === index,
+        );
+      const batch = (
+        sources.some((source) => source.websiteUrl)
+          ? sources.filter((source) => source.websiteUrl)
+          : sources
+      ).slice(0, 5);
+      if (!batch.length) return { stopReason: 'no_new_queries' };
       return {
-        plan: { ...proposed, sources },
+        plan: { ...proposed, sources: batch },
         previousQueries: [
           ...state.previousQueries,
-          ...sources.map(
+          ...batch.map(
             (source) =>
               `${source.websiteUrl}\n${source.query.trim().toLowerCase()}`,
           ),
@@ -91,7 +108,11 @@ export async function runResearchRetrievalGraph(input: {
       };
     })
     .addNode('searcher', async (state) => {
-      await reportResearchProgress({ stage: 'searching', round: state.round + 1, message: '正在从选定来源检索证据' });
+      await reportResearchProgress({
+        stage: 'searching',
+        round: state.round + 1,
+        message: '正在从选定来源检索证据',
+      });
       let extra: ExaSourceSearchSummary;
       let error: string | undefined;
       try {
@@ -121,6 +142,15 @@ export async function runResearchRetrievalGraph(input: {
           {
             round: state.round + 1,
             sources: state.plan.sources,
+            retrieval: {
+              attempted: extra.attempted,
+              succeeded: extra.succeeded,
+              failed: extra.failed,
+              hits: extra.results.reduce(
+                (total, group) => total + group.results.length,
+                0,
+              ),
+            },
             evaluation: {
               sufficient: false,
               reason: '',
@@ -134,7 +164,11 @@ export async function runResearchRetrievalGraph(input: {
       };
     })
     .addNode('evaluator', async (state) => {
-      await reportResearchProgress({ stage: 'evaluating', round: state.round, message: '正在评估证据是否足以回答问题' });
+      await reportResearchProgress({
+        stage: 'evaluating',
+        round: state.round,
+        message: '正在评估证据是否足以回答问题',
+      });
       let evaluation: ResearchEvaluation | null = null;
       try {
         evaluation = await input.evaluate(state.summary);
@@ -153,13 +187,13 @@ export async function runResearchRetrievalGraph(input: {
       const history = state.history.map((item, index) =>
         index === state.history.length - 1 ? { ...item, evaluation } : item,
       );
-      const stopReason = evaluationUnavailable
-        ? 'evaluation_unavailable'
-        : evaluation.sufficient
-          ? 'sufficient'
-          : state.round >= maxRounds
-            ? 'max_rounds'
-            : '';
+      const stopReason = evaluation.sufficient
+        ? 'sufficient'
+        : state.round >= maxRounds
+          ? evaluationUnavailable
+            ? 'evaluation_unavailable'
+            : 'max_rounds'
+          : '';
       return { evaluation, history, stopReason };
     })
     .addEdge(START, 'planner')
@@ -187,6 +221,9 @@ export async function runResearchRetrievalGraph(input: {
     },
     { recursionLimit: maxRounds * 3 + 3 },
   );
-  await reportResearchProgress({ stage: 'writing', message: '正在汇总证据并整理中文回答' });
+  await reportResearchProgress({
+    stage: 'writing',
+    message: '正在汇总证据并整理中文回答',
+  });
   return result;
 }

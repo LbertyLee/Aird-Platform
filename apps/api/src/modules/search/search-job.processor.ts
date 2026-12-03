@@ -21,11 +21,14 @@ export class SearchJobProcessor extends WorkerHost {
       mode,
       job.data.model,
       job.data.forceRefresh,
+      job.data.requirements,
+      job.attemptsMade + 1 < (job.opts.attempts ?? 1),
     );
   }
 
   @OnWorkerEvent('failed')
   async failed(job: Job<SearchJobData> | undefined) {
-    if (job) await this.search.markSearchJobFailed(job.data.jobId);
+    if (job && (await job.isFailed()))
+      await this.search.markSearchJobFailed(job.data.jobId);
   }
 }

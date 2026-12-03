@@ -21,6 +21,7 @@ import type {
   SemanticResolution,
 } from './semantic.types';
 import {
+  explicitYearRangePeriods,
   parseRecentYearCount,
   recentCompletedYearRange,
   recentYearRangeForQueries,
@@ -214,7 +215,10 @@ export class SemanticResolutionService {
     query: string,
     resolution: SemanticResolution,
   ): SemanticResolution {
-    const anchored = recentYearRangeForQueries(query);
+    const periods = explicitYearRangePeriods(query);
+    const anchored = periods
+      ? { start: periods[0], end: periods[periods.length - 1] }
+      : recentYearRangeForQueries(query);
     if (!anchored) return resolution;
     return {
       ...resolution,

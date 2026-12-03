@@ -160,7 +160,7 @@ export class OfficialObservationCache {
             indicator,
             year,
             fetchedAt,
-            sourceUrl: remote.toString(),
+            sourceUrl: observation?.sourceUrl ?? remote.toString(),
             observation,
           };
           const target = this.path(country, indicator, year),
@@ -186,7 +186,7 @@ export class OfficialObservationCache {
         rows.push({
           ...observation,
           retrievedAt: new Date(fetchedAt).toISOString(),
-          sourceUrl: remote.toString(),
+          sourceUrl: observation.sourceUrl ?? remote.toString(),
           cacheHit: false,
         });
     }

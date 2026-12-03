@@ -9,13 +9,17 @@ import {
   IsOptional,
   IsString,
   IsNumber,
+  IsObject,
   MaxLength,
   MinLength,
   ValidateNested,
 } from 'class-validator';
-import type { AnalysisVisualView } from '@agent/contracts';
+import type { AnalysisVisualView, ResearchTableMapping } from '@agent/contracts';
 
 export class CreateAnalysisSessionDto {
+  @IsOptional()
+  @IsObject()
+  tableMapping?: ResearchTableMapping;
   @ApiProperty({ description: '本次检索运行 ID' })
   @IsString()
   runId!: string;

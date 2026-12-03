@@ -1,7 +1,11 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DocumentParserService } from './document-parser.service';
+import { decodeExternalHtml } from '../common/utils/external-text-quality';
 import type { CreateSourceInput, SourceEntity } from './research.types';
+import { lookup } from 'node:dns/promises';
+import { publicResearchWebsite } from '../common/utils/external-search-domain';
+import { isPrivateAddress } from './exa-content-hydration.service';
 
 type CrawlLink = { url: string; label: string; depth: number };
 
@@ -31,29 +35,37 @@ export class SiteDataDiscoveryService {
     this.maxBytes = Math.max(256_000, config.get<number>('SITE_DISCOVERY_MAX_BYTES') ?? 8_000_000);
   }
 
-  async discover(sources: SourceEntity[], query: string): Promise<CreateSourceInput[]> {
-    if (!needsStructuredDiscovery(query)) return [];
+  async discover(
+    sources: Array<Pick<SourceEntity, 'sourceUrl'>>,
+    query: string,
+    options: { deadline?: number; allowUrl?: (url: string) => boolean; structuredIntent?: boolean } = {},
+  ): Promise<CreateSourceInput[]> {
+    if (!options.structuredIntent && !needsStructuredDiscovery(query)) return [];
     const roots = [...new Map(
       sources
         .map((source) => source.sourceUrl)
-        .filter((url): url is string => Boolean(url))
-        .map((url) => [this.originKey(url), url]),
+        .filter((url): url is string => !!url && (options.allowUrl?.(url) ?? true))
+        .map((url) => [this.normalizeUrl(url), url]),
     ).values()];
     const results = (await Promise.all(roots.slice(0, 4).map(async (root) => {
       const cacheKey = `${root}|${query.trim().toLowerCase()}`;
       const cached = this.cache.get(cacheKey);
-      if (cached && cached.expiresAt > Date.now()) return cached.inputs;
-      const inputs = await this.discoverRoot(root, query);
-      this.cache.set(cacheKey, { expiresAt: Date.now() + 60 * 60_000, inputs });
+      if (!options.allowUrl && cached && cached.expiresAt > Date.now()) return cached.inputs;
+      const inputs = await this.discoverRoot(root, query, options);
+      if (!options.allowUrl && inputs.length)
+        this.cache.set(cacheKey, { expiresAt: Date.now() + 60 * 60_000, inputs });
       return inputs;
     }))).flat();
     return [...new Map(results.map((input) => [input.sourceUrl ?? input.title, input])).values()];
   }
 
-  private async discoverRoot(root: string, query: string): Promise<CreateSourceInput[]> {
+  private async discoverRoot(
+    root: string, query: string,
+    options: { deadline?: number; allowUrl?: (url: string) => boolean },
+  ): Promise<CreateSourceInput[]> {
     const rootUrl = this.safeUrl(root);
     if (!rootUrl) return [];
-    const deadline = Date.now() + this.rootBudgetMs;
+    const deadline = Math.min(Date.now() + this.rootBudgetMs, options.deadline ?? Infinity);
     const hostname = rootUrl.hostname.toLowerCase();
     const queue: CrawlLink[] = [{ url: rootUrl.toString(), label: 'search result', depth: 0 }];
     const visited = new Set<string>();
@@ -64,18 +76,19 @@ export class SiteDataDiscoveryService {
       const normalized = this.normalizeUrl(current.url);
       if (visited.has(normalized)) continue;
       visited.add(normalized);
-      if (!this.sameHost(normalized, hostname)) continue;
-      const response = await this.fetchBytes(normalized, 'text/html,application/xhtml+xml', deadline);
+      if (!this.sameHost(normalized, hostname) || options.allowUrl?.(normalized) === false) continue;
+      if (isStructuredUrl(normalized)) {
+        candidates.set(normalized, current);
+        continue;
+      }
+      const response = await this.fetchBytes(normalized, 'text/html,application/xhtml+xml', deadline, options.allowUrl);
       pages += 1;
       if (!response) continue;
       const contentType = response.headers.get('content-type') ?? '';
-      if (!isHtml(contentType) || isStructuredUrl(normalized)) {
-        if (isStructuredUrl(normalized)) candidates.set(normalized, current);
-        continue;
-      }
-      const html = response.buffer.toString('utf8');
+      if (!isHtml(contentType)) continue;
+      const html = decodeExternalHtml(new Uint8Array(response.buffer).buffer, contentType);
       for (const link of extractLinks(html, normalized)) {
-        if (!this.sameHost(link.url, hostname)) continue;
+        if (!this.sameHost(link.url, hostname) || options.allowUrl?.(link.url) === false) continue;
         const item = { ...link, depth: current.depth + 1 };
         if (isStructuredUrl(link.url)) {
           candidates.set(link.url, item);
@@ -86,13 +99,13 @@ export class SiteDataDiscoveryService {
     }
     const ordered = [...candidates.values()].sort((a, b) => linkScore(b) - linkScore(a)).slice(0, 6);
     const inputs = (await Promise.all(
-      ordered.map((candidate) => this.download(candidate.url, query, root, deadline)),
+      ordered.map((candidate) => this.download(candidate.url, query, root, deadline, options.allowUrl)),
     )).filter((input): input is CreateSourceInput => Boolean(input));
     return inputs;
   }
 
-  private async download(url: string, query: string, discoveredFrom: string, deadline: number): Promise<CreateSourceInput | undefined> {
-    const response = await this.fetchBytes(url, 'application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel', deadline);
+  private async download(url: string, query: string, discoveredFrom: string, deadline: number, allowUrl?: (url: string) => boolean): Promise<CreateSourceInput | undefined> {
+    const response = await this.fetchBytes(url, 'application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel', deadline, allowUrl);
     if (!response) return undefined;
     try {
       const parsed = await this.parser.parseBuffer(
@@ -126,15 +139,17 @@ export class SiteDataDiscoveryService {
     }
   }
 
-  private async fetchBytes(url: string, accept: string, deadline: number): Promise<{ buffer: Buffer; headers: Headers } | undefined> {
+  private async fetchBytes(url: string, accept: string, deadline: number, allowUrl?: (url: string) => boolean): Promise<{ buffer: Buffer; headers: Headers } | undefined> {
     try {
       let currentUrl = url;
       let response: Response | undefined;
       for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
         const remainingMs = deadline - Date.now();
-        if (remainingMs <= 0) return undefined;
+        if (remainingMs <= 0 || allowUrl?.(currentUrl) === false) return undefined;
         const safe = this.safeUrl(currentUrl);
         if (!safe) return undefined;
+        const addresses = await lookup(safe.hostname, { all: true, verbatim: true });
+        if (!addresses.length || addresses.some(({ address }) => isPrivateAddress(address))) return undefined;
         const next = await fetch(currentUrl, {
         headers: { Accept: accept },
         signal: AbortSignal.timeout(Math.min(this.timeoutMs, remainingMs)),
@@ -165,7 +180,7 @@ export class SiteDataDiscoveryService {
   private safeUrl(value: string): URL | undefined {
     try {
       const url = new URL(value);
-      if (url.protocol !== 'https:' && url.protocol !== 'http:') return undefined;
+      if (!publicResearchWebsite(value)) return undefined;
       const host = url.hostname.toLowerCase();
       if (
         host === 'localhost' ||
@@ -186,11 +201,6 @@ export class SiteDataDiscoveryService {
     return Boolean(url && url.hostname.toLowerCase() === hostname);
   }
 
-  private originKey(value: string) {
-    const url = this.safeUrl(value);
-    return url ? `${url.protocol}//${url.hostname}` : value;
-  }
-
   private normalizeUrl(value: string) {
     try {
       const url = new URL(value);
@@ -209,8 +219,8 @@ export class SiteDataDiscoveryService {
 export function needsStructuredDiscovery(query: string): boolean {
   const text = query.trim();
   const years = text.match(/(?:19|20|21)\d{2}/g) ?? [];
-  const metrics = text.match(/人口|生育率|出生|迁移|移民|数据|逐年|每年|population|fertility|birth|migration|dataset|annual|yearly/gi) ?? [];
-  return years.length >= 2 && metrics.length >= 2 || /下载|数据集|database|csv|excel|xlsx|api/i.test(text);
+  const metrics = text.match(/人口|生育率|出生|迁移|移民|数据|逐年|每年|地区生产总值|国内生产总值|进出口|外债|\bgdp\b|population|fertility|birth|migration|dataset|annual|yearly/gi) ?? [];
+  return years.length >= 2 && metrics.length >= 1 || /下载|数据集|database|csv|excel|xlsx|api/i.test(text);
 }
 
 function extractLinks(html: string, baseUrl: string): Array<{ url: string; label: string }> {
@@ -226,6 +236,14 @@ function extractLinks(html: string, baseUrl: string): Array<{ url: string; label
       // Ignore malformed or javascript links.
     }
   }
+  for (const match of html.matchAll(/<frame\b[^>]*?src\s*=\s*["']([^"']+)["']/gi)) {
+    try {
+      const url = new URL(match[1], baseUrl);
+      links.push({ url: url.toString(), label: '统计目录' });
+    } catch {
+      // Ignore malformed frame URLs.
+    }
+  }
   return links;
 }
 
@@ -234,7 +252,7 @@ function isNavigationLink(label: string, url: string) {
 }
 
 function isStructuredUrl(url: string) {
-  return /\.(csv|json|xlsx?|zip)(?:$|[?#])/i.test(url);
+  return /\.(csv|json|xlsx?)(?:$|[?#])/i.test(url);
 }
 
 function linkScore(link: CrawlLink) {

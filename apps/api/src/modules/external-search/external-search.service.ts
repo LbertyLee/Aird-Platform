@@ -8,8 +8,8 @@ import { AiQueryService } from '../ai-query/ai-query.service';
 import { ExaSearchService } from '../../research/exa-search.service';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { ResearchRepository } from '../../research/research.repository';
-import { ResearchService } from '../../research/research.service';
 import type { SourceEntity } from '../../research/research.types';
+import { scopeStructuredSource } from '../../research/structured-coverage';
 import { toResearchSourceResponse } from '../../research/query-evidence-sources.mapper';
 import type { SemanticResolution } from '../semantic/semantic.types';
 import type { ResearchQueryPlan } from '../search/research-query-plan';
@@ -24,7 +24,6 @@ export class ExternalSearchService {
     private readonly exa: ExaSearchService,
     private readonly prisma: PrismaService,
     private readonly repository: ResearchRepository,
-    private readonly research?: ResearchService,
   ) {}
 
   getStatus() {
@@ -76,7 +75,7 @@ export class ExternalSearchService {
         skipBranchAnswer: options.skipBranchAnswer,
       });
       const evidenceSources = await this.evidenceToSources(result.aiQueryId, provider);
-      const sources = this.research ? await this.research.hydrateStructuredSources(evidenceSources, normalizedQuery) : evidenceSources;
+      const sources = evidenceSources.flatMap((source) => scopeStructuredSource(source, prepared.plan));
       const resolution = result.resolution;
       const plan: ResearchSearchResponse['plan'] = {
         entityGroups: resolution.entityGroups,

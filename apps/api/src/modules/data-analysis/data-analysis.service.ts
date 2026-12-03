@@ -17,7 +17,7 @@ import {
   toResearchSourceResponse,
 } from '../../research/query-evidence-sources.mapper';
 import { sortResearchSources } from '../../research/research-source-priority';
-import { structuredCoverageComplete } from '../../research/structured-coverage';
+import { scopeStructuredSource, structuredCoverageComplete } from '../../research/structured-coverage';
 import {
   normalizeFilters,
   normalizeQuery,
@@ -97,7 +97,7 @@ export class DataAnalysisService {
         options.prepared ??
         (await this.aiQuery.prepareQuery(normalizedQuery, normalizedFilters));
       const cachedSources = sortResearchSources(
-        await this.repository.findCachedStructuredSources({
+        (await this.repository.findCachedStructuredSources({
           userId,
           indicators: prepared.plan.metrics ?? [],
           regions: prepared.plan.regions?.length
@@ -105,7 +105,7 @@ export class DataAnalysisService {
             : (prepared.plan.entities ?? []),
           timeRanges: prepared.plan.periods ?? [],
           sources: normalizedFilters.sources,
-        }),
+        })).flatMap((source) => scopeStructuredSource(source, prepared.plan)),
       );
       const localCoverageComplete = structuredCoverageComplete(
         cachedSources,
@@ -146,7 +146,7 @@ export class DataAnalysisService {
       );
       const sources = sortResearchSources([
         ...new Map(
-          [...cachedSources, ...mappedSources].map((source) => [
+          [...cachedSources, ...mappedSources.flatMap((source) => scopeStructuredSource(source, prepared.plan))].map((source) => [
             source.id,
             source,
           ]),

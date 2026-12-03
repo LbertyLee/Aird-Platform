@@ -58,6 +58,13 @@ export class PdfTextExtractor {
 
   constructor(private readonly config: ConfigService) {}
 
+  async recognizeTableImage(image: Buffer): Promise<string | undefined> {
+    const key = this.config.get<string>('AI_API_KEY');
+    const base = this.config.get<string>('OPENAI_BASE_URL');
+    if (!key || !base) return;
+    return this.recognizePage(base, key, this.config.get<string>('PDF_OCR_MODEL') || 'qwen-vl-ocr', image, 1);
+  }
+
   async extract(buffer: Buffer): Promise<PdfExtractResult> {
     const pdfjs = await loadPdfjs();
     const doc = await pdfjs.getDocument({
@@ -147,6 +154,7 @@ export class PdfTextExtractor {
     const endpoint = `${baseURL.replace(/\/$/, '')}/chat/completions`;
     const res = await fetch(endpoint, {
       method: 'POST',
+      signal: AbortSignal.timeout(20_000),
       headers: {
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',

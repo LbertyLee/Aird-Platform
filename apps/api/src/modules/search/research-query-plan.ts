@@ -112,17 +112,20 @@ export function buildResearchQueryPlan(input: {
     ...input.resolution.dimensions.map((item) => item.name),
     ...discoveryDimensions,
   ]);
-  const recentPeriods =
+  const requestedPeriods =
+    explicitYearRangePeriods(input.originalQuery) ??
     periodsFromRecentYearPhrase(input.originalQuery) ??
-    explicitYearRangePeriods(input.originalQuery);
-  const periods = recentPeriods
-    ? uniqueStrings(recentPeriods)
-    : uniqueStrings([
-        ...hints.periods,
-        ...periodsFromResolution(input.resolution),
-        ...yearsFromText(input.originalQuery),
-        ...input.filters.timeRanges.flatMap((range) => yearsFromText(range)),
-      ]);
+    yearsFromText(input.originalQuery);
+  const filteredPeriods = input.filters.timeRanges.flatMap(
+    (range) => explicitYearRangePeriods(range) ?? yearsFromText(range),
+  );
+  const periods = uniqueStrings(
+    filteredPeriods.length
+      ? filteredPeriods
+      : requestedPeriods.length
+        ? requestedPeriods
+        : [...hints.periods, ...periodsFromResolution(input.resolution)],
+  );
   const preferredIndicatorCodes = uniqueStrings(
     input.resolution.metrics.map((item) => item.code),
   );
@@ -187,18 +190,20 @@ export function buildResearchQueryPlanLite(
   ]);
   const metrics = uniqueStrings([...normalizedFilters.indicators]);
   const dimensions: string[] = [];
-  const recentPeriods =
+  const requestedPeriods =
+    explicitYearRangePeriods(originalQuery) ??
     periodsFromRecentYearPhrase(originalQuery) ??
-    explicitYearRangePeriods(originalQuery);
-  const periods = recentPeriods
-    ? uniqueStrings(recentPeriods)
-    : uniqueStrings([
-        ...hints.periods,
-        ...yearsFromText(originalQuery),
-        ...normalizedFilters.timeRanges.flatMap((range) =>
-          yearsFromText(range),
-        ),
-      ]);
+    yearsFromText(originalQuery);
+  const filteredPeriods = normalizedFilters.timeRanges.flatMap(
+    (range) => explicitYearRangePeriods(range) ?? yearsFromText(range),
+  );
+  const periods = uniqueStrings(
+    filteredPeriods.length
+      ? filteredPeriods
+      : requestedPeriods.length
+        ? requestedPeriods
+        : hints.periods,
+  );
   const mustTerms = uniqueStrings([
     ...entities,
     ...metrics,

@@ -284,7 +284,7 @@ export class ExaContentHydrationService {
   }
 }
 
-function isPrivateAddress(address: string): boolean {
+export function isPrivateAddress(address: string): boolean {
   const value = address.toLowerCase();
   if (value === '::1' || value === '::' || /^(fe[89ab]|fc|fd)/.test(value))
     return true;

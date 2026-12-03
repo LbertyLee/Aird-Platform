@@ -1,9 +1,11 @@
+import { WORLD_BANK_INDICATORS } from './world-bank-indicators';
 import { Injectable, Logger } from '@nestjs/common';
 import type { ResearchQueryPlan } from '@agent/contracts';
 import { periodsFromRecentYearPhrase } from '../common/utils/recent-years';
 import { QUERY_COUNTRIES } from '../common/utils/query-countries';
 import { OfficialObservationCache } from './official-observation-cache';
 import type { SourceEntity } from './research.types';
+import * as XLSX from 'xlsx';
 
 export interface OfficialStructuredDataset {
   title: string;
@@ -26,76 +28,49 @@ interface WorldBankObservation {
   countryiso3code?: string;
   date?: string;
   value?: number | null;
+  sourceUrl?: string;
+  retrievedAt?: string;
+  cacheHit?: boolean;
 }
 
 const REQUEST_TIMEOUT_MS = 8_000;
 const REQUEST_ATTEMPTS = 3;
+const MAX_WORKBOOK_BYTES = 8_000_000;
+
+export function worldBankWorkbookUrl(code: string) {
+  return new URL(
+    'https://api.worldbank.org/v2/en/indicator/' +
+      code +
+      '?downloadformat=excel',
+  );
+}
+
+export function worldBankObservationUrl(
+  countries: string[],
+  code: string,
+  start: number,
+  end: number,
+) {
+  const url = new URL(
+    'https://api.worldbank.org/v2/country/' +
+      countries.join(';') +
+      '/indicator/' +
+      code,
+  );
+  url.searchParams.set('format', 'json');
+  url.searchParams.set('date', start + ':' + end);
+  url.searchParams.set(
+    'per_page',
+    String(Math.max(100, countries.length * (end - start + 1))),
+  );
+  return url;
+}
 
 const COUNTRY_CODES: Record<string, string> = Object.fromEntries(
   QUERY_COUNTRIES.flatMap(([code, ...aliases]) =>
     [code, ...aliases].map((alias) => [alias.toLowerCase(), code]),
   ),
 );
-
-const INDICATORS = [
-  {
-    code: 'SP.DYN.CBRT.IN',
-    catalogCode: 'crude_birth_rate',
-    unit: '‰',
-    label: 'Birth rate, crude (per 1,000 people)',
-    pattern: /出生率|birth rate/i,
-  },
-  {
-    code: 'SP.POP.GROW',
-    catalogCode: 'population_growth',
-    unit: '%',
-    label: 'Population growth (annual %)',
-    pattern: /人口增长率|population growth/i,
-  },
-  {
-    code: 'NY.GDP.PCAP.CD',
-    catalogCode: 'gdp_per_capita',
-    unit: '美元/人',
-    label: 'GDP per capita (current US$)',
-    pattern: /人均\s*(gdp|国内生产总值)|gdp\s*per\s*capita/i,
-  },
-  {
-    code: 'NY.GDP.MKTP.KD.ZG',
-    catalogCode: 'gdp_real_growth',
-    unit: '%',
-    label: 'GDP growth (annual %)',
-    pattern:
-      /(?:gdp|国内生产总值).{0,8}(?:增长|增速|growth)|(?:growth).{0,8}gdp/i,
-  },
-  {
-    code: 'NY.GDP.MKTP.CD',
-    catalogCode: 'gdp_current_usd',
-    unit: '美元',
-    label: 'GDP (current US$)',
-    pattern: /\bgdp\b|国内生产总值|gross domestic product/i,
-  },
-  {
-    code: 'SP.POP.TOTL',
-    catalogCode: 'population_total',
-    unit: '人',
-    label: 'Population, total',
-    pattern: /人口|population/i,
-  },
-  {
-    code: 'SL.UEM.TOTL.ZS',
-    catalogCode: 'unemployment_rate',
-    unit: '%',
-    label: 'Unemployment, total (% of total labor force)',
-    pattern: /失业率|unemployment/i,
-  },
-  {
-    code: 'FP.CPI.TOTL.ZG',
-    catalogCode: 'cpi_inflation',
-    unit: '%',
-    label: 'Inflation, consumer prices (annual %)',
-    pattern: /通货膨胀|cpi|inflation/i,
-  },
-];
 
 @Injectable()
 export class WorldBankDataService {
@@ -214,6 +189,7 @@ export class WorldBankDataService {
   async fetch(
     plan: ResearchQueryPlan,
     query: string,
+    allowSource: (url: string) => boolean = () => true,
   ): Promise<OfficialStructuredDataset[]> {
     if (!this.isRequested(plan, query)) return [];
 
@@ -237,15 +213,27 @@ export class WorldBankDataService {
           // bursts when several indicators and countries are selected together.
           if (index > 0)
             await new Promise((resolve) => setTimeout(resolve, index * 250));
-          const url = new URL(
-            `https://api.worldbank.org/v2/country/${countries.join(';')}/indicator/${indicator.code}`,
+          const url = worldBankObservationUrl(
+            countries,
+            indicator.code,
+            start,
+            end,
           );
-          url.searchParams.set('format', 'json');
-          url.searchParams.set('date', `${start}:${end}`);
-          url.searchParams.set('per_page', '20000');
-          const observations = await this.observationCache.get(url, (request) =>
-            this.requestObservations(request),
-          );
+          const workbookUrl = worldBankWorkbookUrl(indicator.code);
+          const load = async (request: URL) => {
+            try {
+              if (!allowSource(request.href))
+                throw new Error('World Bank API outside selected source scope');
+              return await this.requestObservations(request);
+            } catch (error) {
+              if (!allowSource(workbookUrl.href)) throw error;
+              return this.requestWorkbook(workbookUrl, request, indicator.code);
+            }
+          };
+          const observations =
+            allowSource(url.href) && allowSource(workbookUrl.href)
+              ? await this.observationCache.get(url, load)
+              : await load(url);
           const rows: Array<Record<string, unknown>> = observations
             .filter(
               (item) =>
@@ -255,7 +243,8 @@ export class WorldBankDataService {
                 Number(item.date) >= start &&
                 Number(item.date) <= end &&
                 countries.includes(item.countryiso3code ?? '') &&
-                item.indicator?.id === indicator.code,
+                item.indicator?.id === indicator.code &&
+                allowSource(item.sourceUrl ?? url.href),
             )
             .map((item) => ({
               country: item.country?.value ?? item.countryiso3code ?? '',
@@ -273,7 +262,10 @@ export class WorldBankDataService {
             }));
           return {
             title: `World Bank / 世界银行 · ${indicator.label}`,
-            sourceUrl: url.toString(),
+            sourceUrl:
+              typeof rows[0]?.sourceUrl === 'string'
+                ? rows[0].sourceUrl
+                : url.href,
             textContent: [
               filterContext,
               ...rows.map(
@@ -311,6 +303,100 @@ export class WorldBankDataService {
     if (datasets.length > 0) return datasets;
 
     return [];
+  }
+
+  private async requestWorkbook(
+    url: URL,
+    request: URL,
+    code: string,
+  ): Promise<WorldBankObservation[]> {
+    const response = await fetch(url, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (
+      !response.ok ||
+      !response.body ||
+      Number(response.headers.get('content-length')) > MAX_WORKBOOK_BYTES
+    ) {
+      await response.body?.cancel();
+      throw new Error('World Bank workbook unavailable');
+    }
+    const reader = response.body.getReader();
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        size += next.value.length;
+        if (size > MAX_WORKBOOK_BYTES) {
+          await reader.cancel();
+          throw new Error('World Bank workbook exceeds size limit');
+        }
+        chunks.push(next.value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const bytes = Buffer.concat(chunks);
+    const legacyExcel = bytes
+      .subarray(0, 8)
+      .equals(Buffer.from('d0cf11e0a1b11ae1', 'hex'));
+    const modernExcel = bytes
+      .subarray(0, 4)
+      .equals(Buffer.from('504b0304', 'hex'));
+    if (!legacyExcel && !modernExcel)
+      throw new Error('World Bank returned a non-Excel response');
+    const sheet = XLSX.read(bytes, { type: 'buffer', sheets: 'Data' }).Sheets
+      .Data;
+    if (!sheet) throw new Error('World Bank workbook has no Data sheet');
+    const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+      header: 1,
+      raw: true,
+    });
+    const headerIndex = rows.findIndex(
+      (row) =>
+        row[0] === 'Country Name' &&
+        row[1] === 'Country Code' &&
+        row[2] === 'Indicator Name' &&
+        row[3] === 'Indicator Code',
+    );
+    if (headerIndex < 0)
+      throw new Error('World Bank workbook header is invalid');
+    const [start, end] = request.searchParams
+      .get('date')!
+      .split(':')
+      .map(Number);
+    const countries = new Set(request.pathname.split('/')[3].split(';'));
+    const columns = rows[headerIndex].flatMap((value, index) => {
+      const year = Number(value);
+      return index >= 4 &&
+        Number.isInteger(year) &&
+        year >= start &&
+        year <= end
+        ? [{ index, year }]
+        : [];
+    });
+    return rows.slice(headerIndex + 1).flatMap((row) => {
+      const [country, iso, name, indicator] = row;
+      if (typeof iso !== 'string' || !countries.has(iso) || indicator !== code)
+        return [];
+      return columns.flatMap(({ index, year }) => {
+        const value = row[index];
+        if (typeof value !== 'number' || !Number.isFinite(value)) return [];
+        return [
+          {
+            indicator: { id: code, value: String(name ?? code) },
+            country: { id: iso, value: String(country ?? iso) },
+            countryiso3code: iso,
+            date: String(year),
+            value,
+            sourceUrl: url.href,
+          },
+        ];
+      });
+    });
   }
 
   /** Bound the complete response, including its body, and retry transient failures. */
@@ -405,11 +491,23 @@ export class WorldBankDataService {
     );
     const codes = new Set(
       texts.flatMap((text) => {
-        const matches = INDICATORS.filter((indicator) =>
-          indicator.pattern.test(text),
+        const exact = WORLD_BANK_INDICATORS.find((indicator) =>
+          [indicator.code.toLowerCase(), indicator.catalogCode].includes(
+            text.trim().toLowerCase(),
+          ),
         );
+        if (exact && !query.trim()) return [exact.code];
+        const matches = exact
+          ? [exact]
+          : WORLD_BANK_INDICATORS.filter((indicator) =>
+              indicator.pattern.test(text),
+            );
         return matches
           .filter((indicator) => {
+            if (indicator.code === 'DT.DOD.DECT.CD')
+              return !/占|比重|\bGNI\b|%|增速|增长率|growth/i.test(
+                query || text,
+              );
             if (indicator.code === 'NY.GDP.MKTP.CD')
               return (
                 (!asksForGrowth || asksForLevel) &&
@@ -426,7 +524,9 @@ export class WorldBankDataService {
           .map((indicator) => indicator.code);
       }),
     );
-    return INDICATORS.filter((indicator) => codes.has(indicator.code));
+    return WORLD_BANK_INDICATORS.filter((indicator) =>
+      codes.has(indicator.code),
+    );
   }
 
   private resolveCountries(countries: string[], query: string): string[] {

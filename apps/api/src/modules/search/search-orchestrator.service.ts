@@ -18,12 +18,19 @@ import {
   timingSafeEqual,
 } from 'node:crypto';
 import type {
+  AnnualRequirements,
   ResearchFilters,
   ResearchSearchMode,
   ResearchSearchResponse,
   ResearchStage,
   ResearchSearchProgress,
 } from '@agent/contracts';
+import { annualRequirementsSchema, annualMetricEntityKind, annualMetricLabels, researchSearchResponseSchema } from '@agent/contracts';
+import { inferAnnualRequirements } from '../../research/annual-requirements';
+import type { ResearchSourcePlan } from '../semantic/semantic.types';
+import { AnnualResearchService } from '../../research/annual-research.service';
+import { countryCode, countryChineseName } from '../../common/utils/query-countries';
+import { canonicalQueryRegion } from '../../common/utils/query-regions';
 import { AiQueryService } from '../ai-query/ai-query.service';
 import { DataAnalysisService } from '../data-analysis/data-analysis.service';
 import { ExternalSearchService } from '../external-search/external-search.service';
@@ -88,6 +95,8 @@ export class SearchOrchestratorService {
     @Optional()
     @InjectQueue(SEARCH_QUEUE)
     private readonly searchQueue?: Queue<SearchJobData>,
+    @Optional()
+    private readonly annualResearch?: AnnualResearchService,
   ) {
     this.retrievalCacheTtlSeconds =
       config.get<number>('SEARCH_CACHE_TTL_SECONDS') ?? 30;
@@ -99,6 +108,7 @@ export class SearchOrchestratorService {
     filters?: Partial<ResearchFilters>,
     mode: ResearchSearchMode = 'mixed',
     model?: string,
+    requirements?: AnnualRequirements,
   ): Promise<ResearchSearchResponse> {
     if (model && !(await this.modelSelection.resolve(model)))
       throw new BadRequestException('所选模型当前不可用，请刷新后重试。');
@@ -106,7 +116,7 @@ export class SearchOrchestratorService {
     const reference = randomUUID();
     const metered = await this.usageMeter.measure(() =>
       this.modelSelection.run(model, () =>
-        this.searchUnmetered(userId, query, filters, mode, false, model),
+        this.searchUnmetered(userId, query, filters, mode, false, model, requirements),
       ),
     );
     await this.membership.consumeLlmUsagePoints(
@@ -125,12 +135,14 @@ export class SearchOrchestratorService {
     requestId?: string,
     model?: string,
     forceRefresh = false,
+    requirements?: AnnualRequirements,
   ) {
+    if (requirements) this.validateAnnualRequest(mode, filters, requirements);
     if (model && !(await this.modelSelection.resolve(model)))
       throw new BadRequestException('所选模型当前不可用，请刷新后重试。');
     const jobId = backgroundJobId(
       userId,
-      { query, filters, mode, model, forceRefresh },
+      { query, filters, mode, model, forceRefresh, requirements },
       requestId,
     );
     if (requestId && (await this.readSearchJob(jobId)))
@@ -161,10 +173,11 @@ export class SearchOrchestratorService {
       try {
         await this.searchQueue.add(
           'search',
-          { jobId, userId, query, filters, mode, model, forceRefresh },
+          { jobId, userId, query, filters, mode, model, forceRefresh, requirements },
           {
             jobId,
-            attempts: 1,
+            attempts: 2,
+            backoff: { type: 'fixed', delay: 2000 },
             removeOnComplete: { age: 7200, count: 1000 },
             removeOnFail: { age: 7200, count: 1000 },
           },
@@ -185,6 +198,7 @@ export class SearchOrchestratorService {
         mode,
         model,
         forceRefresh,
+        requirements,
       ).catch((error: unknown) =>
         this.logger.error(
           `search job ${jobId}: background execution failed`,
@@ -225,6 +239,8 @@ export class SearchOrchestratorService {
     mode: ResearchSearchMode,
     model?: string,
     forceRefresh = false,
+    requirements?: AnnualRequirements,
+    canRetry = false,
   ) {
     try {
       await this.patchSearchJob(jobId, {
@@ -254,6 +270,8 @@ export class SearchOrchestratorService {
                 mode,
                 forceRefresh,
                 model,
+                requirements,
+                jobId,
               ),
             ),
           ),
@@ -272,6 +290,10 @@ export class SearchOrchestratorService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`search job ${jobId} failed: ${message}`);
+      if (canRetry && (err instanceof ServiceUnavailableException ||
+        (err instanceof Error && 'code' in err && ['P1001', 'P1002', 'P1017', 'P2024'].includes(String(err.code))))) {
+        throw err;
+      }
       try {
         await this.patchSearchJob(jobId, {
           status: 'failed',
@@ -314,11 +336,15 @@ export class SearchOrchestratorService {
   ) {
     const current = await this.readSearchJob(jobId);
     if (!current) return;
-    await this.writeSearchJob({
-      ...current,
-      ...patch,
-      updatedAt: new Date().toISOString(),
-    });
+    try {
+      await this.writeSearchJob({
+        ...current,
+        ...patch,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch {
+      throw new ServiceUnavailableException('检索任务状态暂时无法保存。');
+    }
   }
 
   private toJobSnapshot(record: SearchJobRecord) {
@@ -341,13 +367,28 @@ export class SearchOrchestratorService {
     mode: ResearchSearchMode = 'mixed',
     forceRefresh = false,
     model?: string,
+    requirements?: AnnualRequirements,
+    jobId?: string,
   ): Promise<ResearchSearchResponse> {
     const startedAt = Date.now();
     const mark = (stage: string, stageStartedAt: number) =>
       this.logger.log(
         `search stage=${stage} durationMs=${Date.now() - stageStartedAt} totalMs=${Date.now() - startedAt} mode=${mode}`,
       );
-    const cacheKey = this.cacheKey(userId, query, filters, mode, model);
+    const annualEnabled = this.config.get('RESEARCH_ANNUAL_ENABLED') !== 'false';
+    const explicitScope = requirements ? this.validateAnnualRequest(mode, filters, requirements) : undefined;
+    if (jobId && mode === 'mixed' && this.annualResearch) {
+      const completed = researchSearchResponseSchema.safeParse(
+        await this.repository.readCompletedRunResult(`annual-${jobId}`, userId),
+      );
+      if (completed.success) return completed.data;
+    }
+    if (explicitScope && (!annualEnabled || !this.annualResearch))
+      throw new BadRequestException('当前环境未启用年度数据检索。');
+    const normalizedQuery = normalizeQuery(query);
+    const normalizedFilters = normalizeFilters(filters);
+    const cacheKey = this.cacheKey(userId, query, filters, mode, model) +
+      (explicitScope ? ':annual-confirmed:' + createHash('sha256').update(JSON.stringify(explicitScope)).digest('hex') : '');
     const cached = forceRefresh ? null : await this.readCachedResult(cacheKey);
     if (cached)
       return {
@@ -357,8 +398,29 @@ export class SearchOrchestratorService {
         cacheHit: true,
         cachedAt: new Date().toISOString(),
       };
+    const canInferAnnual = annualEnabled && !!this.annualResearch;
+    let prepared: Awaited<ReturnType<AiQueryService['prepareQuery']>> | undefined;
+    let fallbackScope: AnnualRequirements | undefined;
+    if (!explicitScope && mode === 'mixed') {
+      const prepareStartedAt = Date.now();
+      try {
+        prepared = await this.aiQuery.prepareQuery(normalizedQuery, normalizedFilters);
+      } catch (error) {
+        fallbackScope = canInferAnnual ? inferAnnualRequirements(normalizedQuery, normalizedFilters) : undefined;
+        if (!fallbackScope) throw error;
+        this.logger.warn('Research planning failed; using the explicit annual scope.');
+      }
+      mark('prepareQuery', prepareStartedAt);
+    }
+    const scope = explicitScope ?? fallbackScope ?? (
+      canInferAnnual && prepared
+        ? inferAnnualRequirements(normalizedQuery, normalizedFilters, prepared.resolution)
+        : undefined
+    );
     let result: ResearchSearchResponse;
-    if (mode === 'knowledge') {
+    if (scope && this.annualResearch) {
+      result = await this.searchAnnual(userId, normalizedQuery, normalizedFilters, scope, cacheKey, model, jobId, prepared?.resolution.sourcePlan);
+    } else if (mode === 'knowledge') {
       await reportResearchProgress({
         stage: 'searching',
         message: '正在检索知识库',
@@ -373,12 +435,6 @@ export class SearchOrchestratorService {
     } else {
       // User searches must always execute a fresh retrieval.  Historical
       // runs remain available for browsing, but they are not search caches.
-      const prepareStartedAt = Date.now();
-      const prepared = await this.aiQuery.prepareQuery(
-        normalizeQuery(query),
-        normalizeFilters(filters),
-      );
-      mark('prepareQuery', prepareStartedAt);
       const branchesStartedAt = Date.now();
       await reportResearchProgress({
         stage: 'searching',
@@ -503,6 +559,92 @@ export class SearchOrchestratorService {
     void this.notifications.reportReady(userId, query);
     mark('responseReady', startedAt);
     return result;
+  }
+
+  private validateAnnualRequest(mode: ResearchSearchMode, filters: Partial<ResearchFilters> | undefined, input: AnnualRequirements) {
+    const parsed = annualRequirementsSchema.safeParse(input);
+    if (!parsed.success || mode !== 'mixed' || Object.values(filters ?? {}).some((value) => value?.length))
+      throw new BadRequestException('年度需求无效，或同时设置了筛选条件。请确认需求范围后重试。');
+    const scope = parsed.data;
+    if (scope.entities.some((entity) => scope.metrics.some((metric) => entity.kind !== annualMetricEntityKind(metric))) ||
+        (scope.metrics.includes('regional_goods_trade_to_gdp') &&
+          !(scope.metrics.includes('regional_gdp_current_cny') && scope.metrics.includes('regional_goods_trade_total'))))
+      throw new BadRequestException('请检查实体类型与指标，计算比值需同时选择 GDP 和货物进出口总额。');
+    const entities = scope.entities.map((entity) => {
+      if (entity.kind === 'country') {
+        const code = countryCode(entity.code) ?? countryCode(entity.name);
+        if (code) return { ...entity, code, name: countryChineseName(code) };
+      } else {
+        const name = canonicalQueryRegion(entity.name);
+        if (name) return { ...entity, code: name, name };
+      }
+      throw new BadRequestException(`未识别年度需求中的实体「${entity.name}」。`);
+    });
+    if (new Set(entities.map((entity) => entity.code)).size !== entities.length)
+      throw new BadRequestException('年度需求中包含重复实体。');
+    if (scope.sources.some((source) => {
+      const url = new URL(source);
+      return !['http:', 'https:'].includes(url.protocol) || !!url.username || !!url.password || !!url.port;
+    })) throw new BadRequestException('年度需求来源须为公开 HTTP 或 HTTPS 地址。');
+    return { ...scope, entities, years: [...new Set(scope.years)].sort((a, b) => a - b), metrics: [...new Set(scope.metrics)] };
+  }
+
+  private async searchAnnual(userId: string, query: string, filters: ResearchFilters, scope: AnnualRequirements, fingerprint: string, model?: string, jobId?: string, sourcePlan?: ResearchSourcePlan): Promise<ResearchSearchResponse> {
+    const service = this.annualResearch!;
+    const id = jobId ? `annual-${jobId}` : undefined;
+    const scopeFingerprint = createHash('sha256').update(JSON.stringify([fingerprint, scope])).digest('hex');
+    const checkpoint = id ? `search:annual-retrieval:v1:${id}:${scopeFingerprint}` : undefined;
+    const runId = await this.repository.createRun({
+      id, query, fingerprint: scopeFingerprint, filters, userId,
+    });
+    try {
+      let stored: Awaited<ReturnType<AnnualResearchService['retrieve']>> | undefined;
+      if (checkpoint) {
+        try {
+          const saved = await this.redis.get(checkpoint);
+          if (saved) stored = JSON.parse(saved) as typeof stored;
+        } catch {
+          this.logger.warn(`Annual retrieval checkpoint unavailable for ${runId}`);
+        }
+      }
+      const retrieved = stored ?? await service.retrieve(userId, scope, sourcePlan);
+      if (checkpoint && !stored) {
+        await this.redis.set(checkpoint, JSON.stringify(retrieved), this.searchJobTtlSeconds)
+          .catch(() => this.logger.warn(`Annual retrieval checkpoint could not be saved for ${runId}`));
+      }
+      const { coverage, observations, sources, trace } = retrieved;
+      const snapshot = await service.saveObservations(userId, scope, observations);
+      const answer = `已核验 ${coverage.verified} / ${coverage.expected} 项年度数据。各年份的数值、来源与缺口见年度覆盖。`;
+      const published = service.toSources(snapshot ? [snapshot, ...sources] : sources);
+      const usedExa = trace.rounds.some((round) => round.queries.length > 0);
+      const result: ResearchSearchResponse = {
+        runId, query, mode: 'mixed', filters, model, requirements: scope, coverage, retrievalTrace: trace,
+        cacheHit: false, cachedAt: null, usedExa, exaConfigured: usedExa,
+        matchedLocally: (trace.rounds[0]?.hits ?? 0) > 0, answer, sources: published,
+        plan: {
+          countries: scope.entities.filter((item) => item.kind === 'country').map((item) => item.name),
+          regions: scope.entities.filter((item) => item.kind === 'region').map((item) => item.name),
+          entities: scope.entities.map((item) => item.name), timeRanges: scope.years.map(String),
+          indicators: scope.metrics.map((metric) => annualMetricLabels[metric]), sources: scope.sources,
+          confidence: 1, intent: 'lookup', explanation: '按明确的年度、实体、指标和来源范围取数。',
+        },
+        stages: [
+          { key: 'plan', label: '年度数据需求', status: 'completed', detail: '已按实体、年度和指标展开查询范围。' },
+          { key: 'database', label: '年度数据核验', status: 'completed', detail: answer },
+        ],
+      };
+      await this.repository.completeRun({
+        id: runId, matchedLocally: result.matchedLocally, usedExa,
+        sourceIds: published.map((source) => source.id), sourceScores: {},
+        cacheExpiresAt: new Date(Date.now() + this.retrievalCacheTtlSeconds * 1000),
+        reportMarkdown: answer, resultJson: result,
+      });
+      if (checkpoint) await this.redis.del(checkpoint).catch(() => undefined);
+      return result;
+    } catch (error) {
+      await this.repository.failRun(runId, error instanceof Error ? error.message : String(error)).catch(() => undefined);
+      throw error;
+    }
   }
 
   private async summarizeMixedAnswer(
@@ -707,7 +849,7 @@ export class SearchOrchestratorService {
     key: string,
   ): Promise<ResearchSearchResponse | null> {
     try {
-      const raw = await this.redis.get(`search:result:v4:${key}`);
+      const raw = await this.redis.get(`search:result:v8:${key}`);
       return raw ? (JSON.parse(raw) as ResearchSearchResponse) : null;
     } catch {
       return null;
@@ -720,7 +862,7 @@ export class SearchOrchestratorService {
   ): Promise<void> {
     try {
       await this.redis.set(
-        `search:result:v4:${key}`,
+        `search:result:v8:${key}`,
         JSON.stringify(result),
         this.retrievalCacheTtlSeconds,
       );

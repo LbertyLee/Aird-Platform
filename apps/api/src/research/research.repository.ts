@@ -81,7 +81,7 @@ export class ResearchRepository {
     return this.useMemory ? 'memory' : 'postgres';
   }
 
-  async createSource(input: CreateSourceInput): Promise<SourceEntity> {
+  async createSource(input: CreateSourceInput, snapshotId?: string): Promise<SourceEntity> {
     const normalizedUrl = input.sourceUrl
       ? browsableExternalUrl(input.sourceUrl)
       : undefined;
@@ -107,7 +107,11 @@ export class ResearchRepository {
         };
 
         if (!normalizedUrl) {
-          const source = await this.prisma.researchSource.create({ data });
+          const source = snapshotId
+            ? await this.prisma.researchSource.upsert({
+                where: { id: snapshotId }, update: {}, create: { ...data, id: snapshotId },
+              })
+            : await this.prisma.researchSource.create({ data });
           return this.mapSource(source);
         }
 
@@ -166,6 +170,10 @@ export class ResearchRepository {
         return this.mapSource(source);
       },
       () => {
+        if (snapshotId) {
+          const snapshot = this.memorySources.get(snapshotId);
+          if (snapshot) return snapshot;
+        }
         const variants = normalizedUrl
           ? externalUrlLookupVariants(input.sourceUrl ?? normalizedUrl)
           : [];
@@ -187,7 +195,7 @@ export class ResearchRepository {
           existing?.metadata?.contentMode === 'full' &&
           normalizedInput.metadata?.contentMode === 'deferred';
         const source: SourceEntity = {
-          id: existing?.id ?? randomUUID(),
+          id: existing?.id ?? snapshotId ?? randomUUID(),
           title: normalizedInput.title,
           origin: normalizedInput.origin,
           storageType: normalizedInput.storageType,
@@ -964,26 +972,31 @@ export class ResearchRepository {
   }
 
   async createRun(input: {
+    id?: string;
     query: string;
     fingerprint: string;
     filters: Record<string, string[]>;
     userId?: string;
   }): Promise<string> {
     return this.withStorage(
-      async () =>
-        (
-          await this.prisma.researchRun.create({
-            data: {
-              query: input.query,
-              userId: input.userId,
-              queryFingerprint: input.fingerprint,
-              filters: input.filters,
-              status: ResearchRunStatus.RUNNING,
-            },
-          })
-        ).id,
+      async () => {
+        const data = {
+          query: input.query,
+          userId: input.userId,
+          queryFingerprint: input.fingerprint,
+          filters: input.filters,
+          status: ResearchRunStatus.RUNNING,
+        };
+        const run = input.id
+          ? await this.prisma.researchRun.upsert({
+              where: { id: input.id }, update: {}, create: { ...data, id: input.id },
+            })
+          : await this.prisma.researchRun.create({ data });
+        return run.id;
+      },
       () => {
-        const id = randomUUID();
+        const id = input.id ?? randomUUID();
+        if (this.memoryRuns.has(id)) return id;
         this.memoryRuns.set(id, {
           id,
           userId: input.userId,
@@ -994,6 +1007,19 @@ export class ResearchRepository {
           createdAt: new Date(),
         });
         return id;
+      },
+    );
+  }
+
+  async readCompletedRunResult(runId: string, userId: string): Promise<unknown> {
+    return this.withStorage(
+      async () => (await this.prisma.researchRun.findFirst({
+        where: { id: runId, userId, status: ResearchRunStatus.COMPLETED },
+        select: { resultJson: true },
+      }))?.resultJson,
+      () => {
+        const run = this.memoryRuns.get(runId);
+        if (run?.userId === userId && run.status === ResearchRunStatus.COMPLETED) return run.resultJson;
       },
     );
   }

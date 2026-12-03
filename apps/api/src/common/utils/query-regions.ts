@@ -17,6 +17,15 @@ export function inferQueryRegions(query: string): string[] {
   return [...new Set(matches)];
 }
 
+export function canonicalQueryRegion(value: string): string | undefined {
+  const name = shortRegionName(value.normalize('NFKC').trim());
+  return inferQueryRegions(name).includes(name) ? name : undefined;
+}
+
+export function isProvinceLevelRegion(region: string): boolean {
+  return CHINA_REGIONS.some((province) => shortRegionName(province.name) === region);
+}
+
 function shortRegionName(name: string): string {
   return name.replace(/(?:特别行政区|壮族自治区|回族自治区|维吾尔自治区|自治区|省|市)$/, '');
 }

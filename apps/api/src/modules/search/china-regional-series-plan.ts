@@ -1,47 +1,92 @@
 import { inferQueryRegions } from '../../common/utils/query-regions';
+import {
+  explicitYearRangePeriods,
+  periodsFromRecentYearPhrase,
+} from '../../common/utils/recent-years';
+import type {
+  ResearchSourcePlan,
+  SemanticResolution,
+} from '../semantic/semantic.types';
+import { metricTranslationKey } from './research-metric-aliases';
 
-export interface ChinaRegionalSeriesPlan {
-  needs: string[];
-  sources: Array<{ websiteUrl: string; query: string; reason: string }>;
-}
+export const chinaStatisticsSites = [
+  'https://www.stats.gov.cn',
+  'https://data.stats.gov.cn',
+];
 
-/** Keep multi-city, multi-year China statistics searches explicit at retrieval time. */
 export function planChinaRegionalSeries(
   query: string,
-): ChinaRegionalSeriesPlan | null {
-  const regions = inferQueryRegions(query);
+  resolution?: SemanticResolution,
+  filters?: {
+    regions: string[];
+    indicators: string[];
+    timeRanges: string[];
+    sources: string[];
+  },
+): { needs: string[]; sources: ResearchSourcePlan['sources'] } | null {
   if (
-    regions.length < 2 ||
-    !/(?:gdp|国内生产总值)/i.test(query) ||
-    !/(?:进出口|进口|出口|贸易)/i.test(query)
+    filters?.sources.length ||
+    (/仅限|仅用|只用|只查|只能用|只从|仅从|仅使用|只使用|only\s+from|use\s+only/i.test(
+      query,
+    ) &&
+      !/(?:国家|中国)统计局|stats\.gov\.cn/i.test(query))
+  )
+    return null;
+  const regions = [
+    ...new Set([
+      ...inferQueryRegions(query.replace(/中国统计局|国家统计局/g, '')),
+      ...(filters?.regions ?? []).flatMap(inferQueryRegions),
+      ...(resolution?.dimensions ?? [])
+        .filter((item) => /^(region|province|city|area)$/.test(item.type))
+        .flatMap((item) => inferQueryRegions(item.name)),
+    ]),
+  ];
+  const years = explicitYearRangePeriods(query) ??
+    periodsFromRecentYearPhrase(query) ?? [
+      ...(query.match(/(?<!\d)(?:19|20|21)\d{2}(?!\d)/g) ?? []),
+      ...(filters?.timeRanges ?? []),
+    ];
+  if (
+    !regions.length ||
+    !years.length ||
+    /月度|季度|预测|原因|影响|排名|monthly|quarterly|forecast|ranking|\bwhy\b/i.test(
+      query,
+    )
   )
     return null;
 
-  const years = [...query.matchAll(/\b(19|20)\d{2}\b/g)].map((match) =>
-    Number(match[0]),
-  );
-  if (years.length < 2) return null;
-  const start = Math.min(...years);
-  const end = Math.max(...years);
-  const middle = Math.floor((start + end) / 2);
-  const periods = [
-    [start, middle],
-    [middle + 1, end],
-  ].filter(([from, to]) => from <= to);
-  const sources = regions.flatMap((region) =>
-    periods.map(([from, to]) => ({
-      websiteUrl: 'https://data.stats.gov.cn',
-      query: `site:data.stats.gov.cn ${region} ${from}-${to} 年度 GDP 国内生产总值 进出口总额 进口 出口`,
-      reason: `国家统计局国家数据省级年度指标，单独核查${region}${from}-${to}年`,
-    })),
+  const metrics = [
+    ...(filters?.indicators ?? []),
+    ...(resolution?.metrics ?? []).map((item) => item.name),
+    ...(resolution?.discovery?.metrics ?? []),
+  ];
+  const distinctMetrics = [
+    ...new Map(
+      metrics.map((metric) => [metricTranslationKey(metric), metric]),
+    ).values(),
+  ];
+  const period = years.length > 1 ? years[0] + '—' + years.at(-1) : years[0];
+  const scope = regions.join(' ') + ' ' + period;
+  const terms = distinctMetrics.length ? distinctMetrics.join(' ') : query;
+  const needs = regions.flatMap((region) =>
+    (distinctMetrics.length ? distinctMetrics : [query]).map(
+      (metric) => region + ' ' + period + ' 年度 ' + metric,
+    ),
   );
 
   return {
-    needs: regions.flatMap((region) => [
-      `${region} ${start}-${end} 年度 GDP（现价，国家统计局口径）`,
-      `${region} ${start}-${end} 年度进出口总额（注明原始单位及进口、出口口径）`,
-      `${region} ${start}-${end} 年度进出口总额/GDP（由同年同口径数值计算，%）`,
-    ]),
-    sources,
+    needs,
+    sources: [
+      {
+        websiteUrl: chinaStatisticsSites[0],
+        query: scope + ' 中国统计年鉴 历年 ' + terms + ' 原始数据表',
+        reason: '查找统计年鉴中的年度原表',
+      },
+      {
+        websiteUrl: chinaStatisticsSites[1],
+        query: scope + ' 国家数据 分省年度数据 ' + terms,
+        reason: '查找分省年度序列入口',
+      },
+    ],
   };
 }

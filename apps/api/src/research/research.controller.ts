@@ -107,6 +107,18 @@ export class ResearchController {
     return this.research.uploadSupplementalFiles(runId, user.userId, files);
   }
 
+  @Post('brief')
+  @ApiOperation({ summary: '从需求文档提取待确认的研究查询草稿' })
+  @ApiConsumes('multipart/form-data')
+  @UseInterceptors(FileInterceptor('file', {
+    storage: memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  }))
+  readResearchBrief(@UploadedFile() file?: Express.Multer.File) {
+    if (!file) throw new BadRequestException('请选择需求文档。');
+    return this.research.readResearchBrief(file);
+  }
+
   @Post('upload')
   @ApiOperation({
     summary: '上传研究文档并写入用户补充数据知识库（私有免审，自动学习）',

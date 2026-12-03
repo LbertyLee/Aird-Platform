@@ -14,6 +14,8 @@ import { ResearchModule } from '../../research/research.module';
 import { KnowledgeModule } from '../knowledge/knowledge.module';
 import { BusinessNotificationWriter } from '../../common/services/business-notification.writer';
 import { RedisModule } from '../../infrastructure/redis/redis.module';
+import { DocumentParseModule } from '../../research/document-parse.module';
+import { AnnualResearchService } from '../../research/annual-research.service';
 
 const queuesEnabled = isQueuesEnabled();
 @Module({
@@ -26,9 +28,10 @@ const queuesEnabled = isQueuesEnabled();
     KnowledgeModule,
     MembershipModule,
     RedisModule,
+    DocumentParseModule,
   ],
   controllers: [SearchOrchestratorController, SearchModelAdminController],
-  providers: [SearchOrchestratorService, BusinessNotificationWriter,
+  providers: [SearchOrchestratorService, BusinessNotificationWriter, AnnualResearchService,
     ...(queuesEnabled ? [SearchJobProcessor] : [])],
 })
 export class SearchOrchestratorModule {}

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { annualRequirementsSchema, annualCoverageSchema, retrievalTraceSchema } from './research-annual.js';
+export * from './research-annual.js';
 
 /**
  * 统一 API 响应信封。
@@ -128,6 +130,7 @@ export const researchSearchRequestSchema = z.object({
   filters: researchFiltersSchema.optional(),
   mode: researchSearchModeSchema.default('mixed'),
   model: researchModelSchema.optional(),
+  requirements: annualRequirementsSchema.optional(),
 });
 
 export const researchSearchResponseSchema = z.object({
@@ -147,6 +150,9 @@ export const researchSearchResponseSchema = z.object({
   answer: z.string().optional(),
   answerSourceIds: z.array(z.string()).optional(),
   aiQueryId: z.string().optional(),
+  requirements: annualRequirementsSchema.optional(),
+  coverage: annualCoverageSchema.optional(),
+  retrievalTrace: retrievalTraceSchema.optional(),
 });
 
 export type ResearchSource = z.infer<typeof researchSourceSchema>;

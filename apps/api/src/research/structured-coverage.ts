@@ -2,13 +2,199 @@ import type { ResearchQueryPlan } from '../modules/search/research-query-plan';
 import { metricTranslationKey } from '../modules/search/research-metric-aliases';
 import { QUERY_COUNTRIES } from '../common/utils/query-countries';
 import type { SourceEntity } from './research.types';
+import { canonicalQueryRegion } from '../common/utils/query-regions';
+import {
+  normalizeUnit,
+  unitDimension,
+} from '../modules/analysis/unit-normalize';
 
 function regionKey(value: string): string {
   const normalized = value.trim().toLowerCase();
   const country = QUERY_COUNTRIES.find((aliases) =>
     aliases.some((alias) => alias.toLowerCase() === normalized),
   );
-  return country?.[0] ?? normalized.replace(/(省|市)$/, '');
+  return country?.[0] ?? canonicalQueryRegion(normalized) ?? normalized;
+}
+
+const entityFields = [
+  'region',
+  'entity',
+  'country',
+  'province',
+  'city',
+  'entityCode',
+  'countryCode',
+  '地区',
+  '国家',
+  '省份',
+  '城市',
+  'Country Name',
+];
+const metricFields = [
+  'indicator',
+  'indicatorCode',
+  'catalogIndicatorCode',
+  'indicatorName',
+  'indicatorEnglish',
+  'indicatorChinese',
+  '指标',
+];
+const periodFields = ['year', 'period', 'startTime', '年份', '年度', 'Year'];
+const valueFields = ['value', 'metric_value', 'dataValue', '数值'];
+
+/** Scope downloaded tables and cached observations before they enter evidence. */
+export function selectScopedRows(
+  data: unknown,
+  plan: ResearchQueryPlan,
+): Record<string, unknown>[] {
+  if (!Array.isArray(data)) return [];
+  const regionTerms = plan.regions?.length ? plan.regions : plan.entities;
+  const regions = new Set(regionTerms.map(regionKey));
+  const metrics = new Set(
+    [...plan.metrics, ...plan.preferredIndicatorCodes].map(
+      metricTranslationKey,
+    ),
+  );
+  const periods = new Set(plan.periods);
+  const year = (value: unknown) =>
+    /^((?:19|20|21)\d{2})年?$/.exec(String(value ?? '').trim())?.[1];
+  const matchesMetric = (label: string) => {
+    if (metrics.has(metricTranslationKey(label))) return true;
+    const parts = /^(.*?)\s*\(([^()]+)\)$/.exec(label.normalize('NFKC'));
+    if (!parts) return false;
+    const unit = normalizeUnit(parts[2]);
+    // Strip only a physical/count unit. A currency, rate, or price basis is part of an indicator definition.
+    return (
+      (unitDimension(unit) === 'count' ||
+        /^(?:亿|万|百万)?(?:吨|千瓦时|度|户|辆)$/.test(unit)) &&
+      metrics.has(metricTranslationKey(parts[1]))
+    );
+  };
+  const text = (row: Record<string, unknown>, key: string) =>
+    String(row[key] ?? '').trim();
+  const numeric = (value: unknown) =>
+    typeof value === 'number'
+      ? Number.isFinite(value)
+      : typeof value === 'string' &&
+        /^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(
+          value.normalize('NFKC').trim(),
+        );
+
+  return data.flatMap((row: unknown) => {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) return [];
+    const values = row as Record<string, unknown>;
+    if (
+      values.verification === 'pending_review' ||
+      values.verification === 'conflict'
+    )
+      return [];
+    if (!regions.size && !metrics.size && !periods.size) return [values];
+    const locations = entityFields
+      .map((key) => text(values, key))
+      .filter(Boolean);
+    const matched = locations.some((value) => regions.has(regionKey(value)));
+    if (regions.size && !matched) return [];
+    // A province field cannot make a row for a different city eligible.
+    const localNames = locations.map(canonicalQueryRegion).filter(Boolean);
+    if (
+      plan.regions?.length &&
+      localNames.some((name) => !regions.has(regionKey(name!)))
+    )
+      return [];
+
+    const labels = metricFields.map((key) => text(values, key)).filter(Boolean);
+    const metricMatches = labels.some(matchesMetric);
+    const explicitPeriod = periodFields
+      .map((key) => year(values[key]))
+      .find(Boolean);
+    const end = year(values.endTime);
+    if (
+      explicitPeriod &&
+      ((end && end !== explicitPeriod) ||
+        (periods.size && !periods.has(explicitPeriod)))
+    )
+      return [];
+    const scalar = valueFields.find((key) => numeric(values[key]));
+    if (
+      scalar &&
+      (!metrics.size || metricMatches) &&
+      (!periods.size || explicitPeriod)
+    ) {
+      const keys = [
+        ...entityFields,
+        ...metricFields,
+        ...periodFields,
+        scalar,
+        'endTime',
+        'unit',
+        '单位',
+        'sourceUrl',
+        'citation',
+        'verification',
+        'datasetVersionId',
+        '__sheet',
+        '__originalRow',
+        '__originalField',
+      ];
+      return [
+        Object.fromEntries(
+          keys
+            .filter((key) => Object.hasOwn(values, key))
+            .map((key) => [key, values[key]]),
+        ),
+      ];
+    }
+
+    const base = Object.fromEntries(
+      [...entityFields, ...periodFields, 'unit', '单位', '__sheet']
+        .filter((key) => Object.hasOwn(values, key))
+        .map((key) => [key, values[key]]),
+    );
+    return Object.entries(values).flatMap(([field, value]) => {
+      if (!numeric(value)) return [];
+      const columnYear = year(field);
+      if (
+        columnYear &&
+        !explicitPeriod &&
+        metricMatches &&
+        (!periods.size || periods.has(columnYear))
+      ) {
+        return [
+          {
+            ...base,
+            indicator: labels[0],
+            year: columnYear,
+            value,
+            __originalField: field,
+          },
+        ];
+      }
+      if ((!periods.size || explicitPeriod) && matchesMetric(field)) {
+        return [{ ...base, [field]: value, __originalField: field }];
+      }
+      return [];
+    });
+  });
+}
+
+export function scopeStructuredSource(
+  source: SourceEntity,
+  plan: ResearchQueryPlan,
+): SourceEntity[] {
+  if (source.storageType !== 'structured') return [source];
+  const rows = selectScopedRows(source.structuredData, plan);
+  if (!rows.length) return [];
+  const content = JSON.stringify(rows);
+  return [
+    {
+      ...source,
+      structuredData: rows,
+      recordCount: rows.length,
+      textContent: content,
+      excerpt: content.slice(0, 500),
+      metadata: { ...source.metadata, structuredData: rows },
+    },
+  ];
 }
 
 /** Only proven annual observations can suppress external retrieval. */

@@ -16,7 +16,6 @@ import { ResearchCatalogService } from './research-catalog.service';
 import { WorldBankDataService } from './world-bank-data.service';
 import { UserOptionsController } from './user-options.controller';
 import { UserKnowledgeController } from './user-knowledge.controller';
-import { SiteDataDiscoveryService } from './site-data-discovery.service';
 import { OurWorldInDataService } from './our-world-in-data.service';
 import { StructuredDataAdminController } from './structured-data-admin.controller';
 
@@ -45,7 +44,6 @@ import { StructuredDataAdminController } from './structured-data-admin.controlle
     WorldBankDataService,
     UnWppDataService,
     OurWorldInDataService,
-    SiteDataDiscoveryService,
   ],
   exports: [
     ResearchService,
@@ -57,7 +55,6 @@ import { StructuredDataAdminController } from './structured-data-admin.controlle
     WorldBankDataService,
     UnWppDataService,
     OurWorldInDataService,
-    SiteDataDiscoveryService,
   ],
 })
 export class ResearchModule {}

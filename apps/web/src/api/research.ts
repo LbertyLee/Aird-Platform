@@ -6,6 +6,7 @@ import type {
   ResearchReport,
   UploadResponse,
   ResearchSource,
+  AnnualRequirements,
 } from '@agent/contracts';
 
 export type SearchModelOption = { value: string; label: string };
@@ -44,6 +45,17 @@ export async function uploadResearchFile(file: File): Promise<UploadResponse> {
   form.append('file', file);
   const response = await http.post<UploadResponse>('/research/upload', form);
   return response.data;
+}
+
+export async function readResearchBrief(file: File) {
+  const form = new FormData();
+  form.append('file', file);
+  return (await http.post<{
+    query: string | null; excerpt: string; truncated: boolean;
+    requirements?: AnnualRequirements;
+    citations?: Array<{ paragraph: number; quote: string }>;
+    issues?: string[];
+  }>('/research/brief', form)).data;
 }
 
 export async function addResearchSourceLink(

@@ -582,7 +582,11 @@ export default function DataAnalysisWorkspace({
     const preferredIds = new Set(analysisSession?.preferredIndicatorIds ?? []);
     const available = analysisSession?.availableIndicators ?? [];
     const preferred = available.filter(
-      (item) => preferredCodes.has(item.code) || preferredIds.has(item.id),
+      (item) =>
+        item.code.startsWith('uploaded:') ||
+        item.code.startsWith('downloaded:') ||
+        preferredCodes.has(item.code) ||
+        preferredIds.has(item.id),
     );
     return (preferred.length ? preferred : available).map((item) => ({
       id: item.id,

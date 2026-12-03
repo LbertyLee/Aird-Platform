@@ -1,4 +1,4 @@
-import type { ResearchFilters, ResearchSearchMode } from '@agent/contracts';
+import type { AnnualRequirements, ResearchFilters, ResearchSearchMode } from '@agent/contracts';
 
 export const SEARCH_QUEUE = 'research-search';
 export interface SearchJobData {
@@ -9,4 +9,5 @@ export interface SearchJobData {
   mode: ResearchSearchMode;
   model?: string;
   forceRefresh?: boolean;
+  requirements?: AnnualRequirements;
 }
