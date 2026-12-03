@@ -1314,7 +1314,13 @@
 .research-main .search-panel { max-width: 1240px; margin: 0 auto; padding: 12px; border-color: #cbd9eb; border-radius: 18px; box-shadow: 0 14px 34px rgba(30,73,126,.08); }
 .research-main .query-row { --search-button-width: 108px; grid-template-columns: minmax(0,1fr) var(--search-button-width); }
 .research-main .query-icon { top: 13px; left: 13px; padding: 0; color: #2563eb; }
-.research-main .query-row textarea { min-height: 45px; height: 45px; padding: 12px 40px 10px 98px; border: 0; border-radius: 10px; background: #fff; font-size: 14px; line-height: 1.4; resize: none; }
+.research-main .query-row textarea { min-height: 45px; height: 45px; padding: 12px 40px 10px 14px; border: 1px solid #e6eef8; border-radius: 11px; background: #f8fbff; font-size: 14px; line-height: 1.4; resize: none; }
+.research-main .query-action-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
+.research-main .query-action-bar .query-upload-trigger { height: 32px; padding: 0 12px; gap: 7px; border-radius: 9px; font-size: 12px; transition: background .18s, border-color .18s, box-shadow .18s; }
+.research-main .query-action-bar .query-upload-trigger:first-child { color: #fff; background: #2563eb; border-color: #2563eb; }
+.research-main .query-action-bar .query-upload-trigger:first-child:hover:not(:disabled) { background: #1d4ed8; border-color: #1d4ed8; box-shadow: 0 3px 9px rgba(37,99,235,.2); }
+.research-main .query-action-bar .query-upload-trigger:last-child { color: #385579; background: #fff; border-color: #d5e1f0; }
+.research-main .query-action-bar .query-upload-trigger:last-child:hover:not(:disabled) { color: #2563eb; background: #f5f9ff; border-color: #a9c7ef; }
 .research-main .query-row textarea:focus { outline: 0; box-shadow: none; }
 .query-clear { position: absolute; top: 13px; right: calc(var(--search-button-width) + 12px); display: grid; width: 24px; height: 24px; padding: 0; place-items: center; color: #91a2b8; background: transparent; border: 0; border-radius: 6px; cursor: pointer; }
 .query-clear:hover { color: #2563eb; background: #eff6ff; }

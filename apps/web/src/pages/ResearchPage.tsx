@@ -440,16 +440,33 @@ export default function ResearchPage({
           </div>
 
           <section className="search-panel">
-            <button
-              type="button"
-              className="query-upload-trigger"
-              disabled={readingBrief}
-              onClick={() =>
-                session ? briefInput.current?.click() : navigate('/login')
-              }
-            >
-              {readingBrief ? '读取需求中…' : '从需求文档提取问题'}
-            </button>
+            <div className="query-action-bar">
+              <button
+                type="button"
+                className="query-upload-trigger"
+                disabled={readingBrief}
+                onClick={() =>
+                  session ? briefInput.current?.click() : navigate('/login')
+                }
+              >
+                <BookOpen size={14} />
+                {readingBrief ? '读取需求中…' : '从需求文档提取问题'}
+              </button>
+              <button
+                type="button"
+                className="query-upload-trigger"
+                title="上传补充数据（写入用户补充数据知识库）"
+                disabled={uploading}
+                onClick={() => fileInput.current?.click()}
+              >
+                {uploading ? (
+                  <LoaderCircle className="spin" size={14} />
+                ) : (
+                  <UploadCloud size={14} />
+                )}
+                {uploading ? '上传中…' : '上传数据'}
+              </button>
+            </div>
             {briefDraft && (
               <div className="research-brief-draft">
                 <p>
@@ -620,17 +637,6 @@ export default function ResearchPage({
               </fieldset>
             )}
             <div className="query-row">
-              <button
-                type="button"
-                className="query-icon query-upload-trigger"
-                title="上传补充数据（写入用户补充数据知识库）"
-                aria-label="上传数据"
-                disabled={uploading}
-                onClick={() => fileInput.current?.click()}
-              >
-                {uploading ? <LoaderCircle className="spin" size={14} /> : null}
-                <span>{uploading ? '上传中…' : '上传数据'}</span>
-              </button>
               <textarea
                 aria-label="研究问题"
                 placeholder="问问任何问题..."
