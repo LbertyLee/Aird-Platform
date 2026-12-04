@@ -1292,6 +1292,10 @@
 .account-dropdown button.is-danger:hover { background: #fef2f2; }
 .login-button { display: inline-flex; min-height: 36px; padding: 0 14px; align-items: center; gap: 5px; color: #fff; background: #2563eb; border-radius: 8px; font-size: 13px; font-weight: 700; box-shadow: 0 5px 11px rgba(37,99,235,.2); }
 .research-home { display: grid; width: min(1440px, 100%); min-height: calc(100vh - 70px); margin: 0 auto; grid-template-columns: 250px minmax(0, 1fr); background: #f8fbff; }
+.research-home.history-view { width: 100%; max-width: none; grid-template-columns: 300px minmax(0, 1fr); }
+.history-view .research-main { padding: 28px 32px 48px; }
+.history-view-heading { margin: 0; color: #102444; font-size: 22px; line-height: 1.4; }
+.history-view .recent-searches { max-width: none; margin: 20px 0 0; }
 .history-sidebar { min-height: calc(100vh - 70px); border-right: 1px solid #dfe7f3; background: #fff; }
 .history-title { display: flex; height: 76px; padding: 0 12px; align-items: center; justify-content: space-between; border-bottom: 1px solid #e9eff7; }
 .history-title strong { margin-right: auto; margin-left: 50px; display: flex; align-items: center; gap: 6px; color: #172b4d; font-size: 14px; }
@@ -2756,9 +2760,25 @@
   .kbw-search { max-width: none; }
 }
 
-.research-main .restored-search-filters { grid-template-columns: minmax(0, 1.2fr) repeat(5, minmax(0, 1fr)); }
-.research-main .filter-reset { grid-column: 1 / -1; justify-self: end; padding: 2px 4px; border: 0; background: transparent; color: #426a9c; cursor: pointer; white-space: nowrap; }
+.research-main .restored-search-filters { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.research-main .filter-reset { min-height: 56px; padding: 0 10px; border: 1px solid #d8e5f4; border-radius: 11px; background: #fff; color: #426a9c; cursor: pointer; white-space: nowrap; transition: background .18s, border-color .18s, color .18s; }
+.research-main .filter-reset:hover { background: #f5f9ff; border-color: #8db5ef; color: #2563eb; }
+.research-main .search-filter-bar .research-year-range { display: grid; min-width: 0; min-height: 42px; padding: 6px 9px 4px; gap: 2px; align-content: center; background: #f8fbff; border: 1px solid #d8e5f4; border-radius: 11px; }
+.research-main .search-filter-bar .research-year-range:hover, .research-main .search-filter-bar .research-year-range:focus-within { background: #fff; border-color: #8db5ef; box-shadow: 0 0 0 3px rgba(37,99,235,.09); }
+.research-year-range-controls { display: flex; min-width: 0; align-items: center; gap: 4px; }
+.research-year-range-controls .ant-select { flex: 1 1 0; width: 0; }
+.research-year-range-controls > span { flex: none; color: #8ca0ba; font-size: 11px; }
+.research-main .search-filter-bar .research-year-range .ant-select-selector { height: 21px !important; padding: 0 !important; color: #28466e !important; background: transparent !important; border: 0 !important; box-shadow: none !important; }
+.research-main .search-filter-bar .research-year-range .ant-select-selection-item, .research-main .search-filter-bar .research-year-range .ant-select-selection-placeholder { overflow: hidden; padding-inline-end: 15px !important; color: #28466e !important; font-size: 11px; line-height: 21px !important; white-space: nowrap; text-overflow: ellipsis; }
+.research-main .search-filter-bar .research-year-range .ant-select-selection-placeholder { color: #6f83a0 !important; }
+.research-main .search-filter-bar .research-year-range .ant-select-arrow { inset-inline-end: 0; color: #6e86a7; }
 .filter-load-error { margin: 8px 0; color: #c0392b; font-size: 12px; }
 .research-prompts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 12px 2px 0; color: #7185a2; font-size: 12px; }
 .research-prompts button { border: 1px solid #d8e5f4; border-radius: 12px; padding: 4px 9px; background: #f8fbff; color: #426a9c; cursor: pointer; }
-@media (max-width: 900px) { .research-main .restored-search-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }.research-main .filter-reset { grid-column: 1 / -1; } }
+@media (max-width: 1100px) { .research-main .restored-search-filters { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .research-main .restored-search-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) {
+  .research-home.history-view { display: flex; flex-direction: column; }
+  .research-home.history-view .history-sidebar { display: block; min-height: 0; max-height: 260px; overflow: auto; border-right: 0; border-bottom: 1px solid #dfe7f3; }
+  .history-view .research-main { padding: 22px 18px 36px; }
+}

@@ -21,6 +21,13 @@
   color: #fff;
   box-shadow: 0 3px 12px rgb(37 99 235 / 24%);
   cursor: pointer;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.current-research-task.dragging {
+  cursor: grabbing;
 }
 
 .current-research-task:hover {

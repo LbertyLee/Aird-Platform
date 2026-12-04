@@ -5,7 +5,8 @@ import {
   useLocation,
   useNavigate,
 } from 'react-router-dom';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import type { PointerEvent } from 'react';
 import type { LoginResponse, ResearchSearchResponse } from '@agent/contracts';
 import DataAnalysisWorkspace from './DataAnalysisWorkspace';
 import AuthPage from './pages/AuthPage';
@@ -103,6 +104,61 @@ export default function App() {
   const [searchFailed, setSearchFailed] = useState(false);
   const [hasCurrentSearch, setHasCurrentSearch] = useState(false);
   const [readyAnalysisId, setReadyAnalysisId] = useState<string | null>(null);
+  const [taskButtonPosition, setTaskButtonPosition] = useState<{
+    left: number;
+    top: number;
+  } | null>(null);
+  const [taskButtonDragging, setTaskButtonDragging] = useState(false);
+  const taskButtonDrag = useRef<{
+    pointerX: number;
+    pointerY: number;
+    left: number;
+    top: number;
+    moved: boolean;
+  } | null>(null);
+  const suppressTaskButtonClick = useRef(false);
+
+  const startTaskButtonDrag = (event: PointerEvent<HTMLButtonElement>) => {
+    if (event.button !== 0) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    taskButtonDrag.current = {
+      pointerX: event.clientX,
+      pointerY: event.clientY,
+      left: bounds.left,
+      top: bounds.top,
+      moved: false,
+    };
+    setTaskButtonDragging(false);
+    setTaskButtonPosition({ left: bounds.left, top: bounds.top });
+    event.currentTarget.setPointerCapture(event.pointerId);
+  };
+
+  const moveTaskButton = (event: PointerEvent<HTMLButtonElement>) => {
+    const drag = taskButtonDrag.current;
+    if (!drag) return;
+    const deltaX = event.clientX - drag.pointerX;
+    const deltaY = event.clientY - drag.pointerY;
+    if (!drag.moved && Math.hypot(deltaX, deltaY) < 5) return;
+    drag.moved = true;
+    setTaskButtonDragging(true);
+    const bounds = event.currentTarget.getBoundingClientRect();
+    setTaskButtonPosition({
+      left: Math.max(
+        0,
+        Math.min(window.innerWidth - bounds.width, drag.left + deltaX),
+      ),
+      top: Math.max(
+        0,
+        Math.min(window.innerHeight - bounds.height, drag.top + deltaY),
+      ),
+    });
+  };
+
+  const finishTaskButtonDrag = () => {
+    if (taskButtonDrag.current?.moved) suppressTaskButtonClick.current = true;
+    taskButtonDrag.current = null;
+    setTaskButtonDragging(false);
+  };
 
   useEffect(() => {
     const key = `research:pending-search:${session?.profile.id ?? 'anonymous'}`;
@@ -293,14 +349,33 @@ export default function App() {
           (hasCurrentSearch && result)) && (
           <button
             type="button"
-            className="current-research-task"
-            onClick={() =>
+            className={`current-research-task${taskButtonDragging ? ' dragging' : ''}`}
+            style={
+              taskButtonPosition
+                ? {
+                    left: taskButtonPosition.left,
+                    top: taskButtonPosition.top,
+                    right: 'auto',
+                    bottom: 'auto',
+                  }
+                : undefined
+            }
+            onPointerDown={startTaskButtonDrag}
+            onPointerMove={moveTaskButton}
+            onPointerUp={finishTaskButtonDrag}
+            onPointerCancel={finishTaskButtonDrag}
+            onClick={(event) => {
+              if (suppressTaskButtonClick.current) {
+                suppressTaskButtonClick.current = false;
+                event.preventDefault();
+                return;
+              }
               navigate(
                 readyAnalysisId && !analysisPending && !pendingSearch
                   ? `/analysis?sessionId=${encodeURIComponent(readyAnalysisId)}&view=matrix`
                   : '/results',
-              )
-            }
+              );
+            }}
           >
             {analysisPending
               ? '分析任务进行中'

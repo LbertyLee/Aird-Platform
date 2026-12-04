@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import * as echarts from 'echarts';
 import ReactECharts from 'echarts-for-react';
 import { Download, Globe2, LineChart, TableProperties } from 'lucide-react';
 import type {
@@ -14,9 +15,31 @@ import {
   selectVisualData,
   visualPalette,
   visualTableSvg,
+  unmappedMapEntities,
   visualViews,
 } from '../utils/analysis-visualization';
 import './AnalysisVisual.css';
+
+let worldMapPromise: Promise<void> | undefined;
+function loadWorldMap() {
+  if (echarts.getMap('world-countries')) return Promise.resolve();
+  worldMapPromise ??= fetch(
+    new URL('../assets/world-countries.json', import.meta.url),
+  )
+    .then(async (response) => {
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const geoJson = await response.json();
+      echarts.registerMap(
+        'world-countries',
+        geoJson as Parameters<typeof echarts.registerMap>[1],
+      );
+    })
+    .catch((error) => {
+      worldMapPromise = undefined;
+      throw error;
+    });
+  return worldMapPromise;
+}
 
 const icons = { line: LineChart, map: Globe2, table: TableProperties };
 export function VisualViewTabs({
@@ -63,6 +86,10 @@ export default function AnalysisVisual({
   const containerRef = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
   const [exportError, setExportError] = useState('');
+  const [mapLoadError, setMapLoadError] = useState('');
+  const [mapReady, setMapReady] = useState(() =>
+    Boolean(echarts.getMap('world-countries')),
+  );
   useEffect(() => {
     if (!containerRef.current || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(([entry]) =>
@@ -71,6 +98,34 @@ export default function AnalysisVisual({
     observer.observe(containerRef.current);
     return () => observer.disconnect();
   }, []);
+  useEffect(() => {
+    if (presentation.view !== 'map') {
+      setMapLoadError('');
+      return;
+    }
+    if (echarts.getMap('world-countries')) {
+      setMapReady(true);
+      return;
+    }
+    let cancelled = false;
+    setMapReady(false);
+    void loadWorldMap()
+      .then(() => {
+        if (!cancelled) {
+          setMapReady(true);
+          setMapLoadError('');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setMapReady(false);
+          setMapLoadError('世界地图加载失败，请检查网络后重试。');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [presentation.view]);
   const { periods, rows } = useMemo(
     () => selectVisualData(dataset, presentation),
     [dataset, presentation],
@@ -85,10 +140,16 @@ export default function AnalysisVisual({
     () => visualTableSvg(dataset, presentation),
     [dataset, presentation],
   );
+  const unmappedEntities = useMemo(
+    () => unmappedMapEntities(rows.map((row) => row.entity)),
+    [rows],
+  );
   const height = compact
-    ? 230
+    ? presentation.view === 'map'
+      ? 250
+      : 230
     : presentation.view === 'map'
-      ? Math.max(380, Math.ceil(rows.length / (narrow ? 3 : 5)) * 80 + 100)
+      ? 440
       : 420;
   function getSvg() {
     if (presentation.view === 'table') return tableSvg;
@@ -213,14 +274,37 @@ export default function AnalysisVisual({
             </tbody>
           </table>
         </div>
+      ) : presentation.view === 'map' && !mapReady ? (
+        <div
+          className="visual-map-loading"
+          role={mapLoadError ? 'alert' : 'status'}
+        >
+          {mapLoadError || '正在加载世界地图…'}
+        </div>
       ) : (
-        <ReactECharts
-          ref={chartRef}
-          option={option}
-          notMerge
-          opts={{ renderer: 'svg' }}
-          style={{ height, width: '100%' }}
-        />
+        <>
+          <ReactECharts
+            ref={chartRef}
+            option={option}
+            notMerge
+            opts={{ renderer: 'svg' }}
+            style={{ height, width: '100%' }}
+          />
+          {presentation.view === 'map' && (
+            <div className="visual-map-caption">
+              {unmappedEntities.length > 0 && (
+                <p>
+                  有 {unmappedEntities.length} 个实体未匹配到国家边界
+                  {unmappedEntities.length <= 4
+                    ? `：${unmappedEntities.join('、')}`
+                    : '，请在表格视图核对'}
+                  ；地图仅着色可识别的国家/地区。
+                </p>
+              )}
+              <small>地图边界数据：Natural Earth，公共领域</small>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

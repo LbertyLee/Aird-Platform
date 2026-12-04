@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Select as AntdSelect } from 'antd';
 import {
   AlertCircle,
@@ -70,6 +70,8 @@ export default function ResearchPage({
   onHistorySelect: (result: ResearchSearchResponse) => void;
 }) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const isHistoryView = new URLSearchParams(location.search).get('view') === 'history';
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<ResearchFilters>(emptyResearchFilters);
   const [catalog, setCatalog] = useState<ResearchFilterCatalog>();
@@ -290,7 +292,7 @@ export default function ResearchPage({
   return (
     <>
       <main
-        className={`research-home${historyCollapsed ? ' history-collapsed' : ''}`}
+        className={`research-home${historyCollapsed ? ' history-collapsed' : ''}${isHistoryView ? ' history-view' : ''}`}
       >
         <aside className="history-sidebar">
           <div className="history-title">
@@ -383,16 +385,17 @@ export default function ResearchPage({
         </aside>
 
         <section className="research-main">
-          <div className="hero-title">
+          {isHistoryView && <h1 className="history-view-heading">历史记录</h1>}
+          {!isHistoryView && <div className="hero-title">
             <div className="hero-mark">AI</div>
             <h1>一站式数据智能搜索</h1>
             <p>
               输入研究问题，AI
               自动完成多源检索、数据标准化、智能分析与研究成果生成
             </p>
-          </div>
+          </div>}
 
-          <section className="search-panel">
+          {!isHistoryView && <section className="search-panel">
             <div className="query-action-bar">
               <button
                 type="button"
@@ -538,17 +541,11 @@ export default function ResearchPage({
                   );
                 }}
               />
-              <Select
-                label="开始年份"
-                value={startYear}
-                options={yearOptions}
-                onChange={setStartYear}
-              />
-              <Select
-                label="结束年份"
-                value={endYear}
-                options={yearOptions}
-                onChange={setEndYear}
+              <YearRangeSelect
+                startYear={startYear}
+                endYear={endYear}
+                onStartYearChange={setStartYear}
+                onEndYearChange={setEndYear}
               />
               <button
                 type="button"
@@ -592,15 +589,15 @@ export default function ResearchPage({
                 </button>
               ))}
             </div>
-          </section>
+          </section>}
 
-          {error && (
+          {!isHistoryView && error && (
             <div className="error-banner">
               <AlertCircle size={18} />
               <span>{error}</span>
             </div>
           )}
-          {info && !error && (
+          {!isHistoryView && info && !error && (
             <div className="info-banner">
               <UploadCloud size={18} />
               <span>{info}</span>
@@ -615,7 +612,7 @@ export default function ResearchPage({
             </div>
           )}
 
-          {uploads.length > 0 && (
+          {!isHistoryView && uploads.length > 0 && (
             <section
               className="upload-strip research-upload-strip"
               aria-label="最近上传"
@@ -764,6 +761,49 @@ function MultiSelect({
         }
       />
     </label>
+  );
+}
+
+function YearRangeSelect({
+  startYear,
+  endYear,
+  onStartYearChange,
+  onEndYearChange,
+}: {
+  startYear: string;
+  endYear: string;
+  onStartYearChange: (value: string) => void;
+  onEndYearChange: (value: string) => void;
+}) {
+  return (
+    <div className="research-year-range" aria-label="年份范围">
+      <span className="filter-select-label">年份范围</span>
+      <div className="research-year-range-controls">
+        <AntdSelect
+          aria-label="开始年份"
+          value={startYear || undefined}
+          showSearch
+          optionFilterProp="label"
+          placeholder="开始年份"
+          options={yearOptions}
+          allowClear
+          suffixIcon={<ChevronDown size={15} />}
+          onChange={(value) => onStartYearChange(value ?? '')}
+        />
+        <span aria-hidden="true">至</span>
+        <AntdSelect
+          aria-label="结束年份"
+          value={endYear || undefined}
+          showSearch
+          optionFilterProp="label"
+          placeholder="结束年份"
+          options={yearOptions}
+          allowClear
+          suffixIcon={<ChevronDown size={15} />}
+          onChange={(value) => onEndYearChange(value ?? '')}
+        />
+      </div>
+    </div>
   );
 }
 

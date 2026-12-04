@@ -11,6 +11,8 @@ import {
 import { useState } from 'react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import type {
+  AnalysisPresentation,
+  AnalysisVisualDataset,
   LoginResponse,
   ResearchSearchResponse,
   ResearchSource,
@@ -26,6 +28,11 @@ import {
 } from '../api/data-analysis';
 import type { PendingSearchJob } from '../search-progress';
 import { carryResearchSources, generateResearchReport } from '../api/research';
+import {
+  buildVisualOption,
+  mapCountryCode,
+  unmappedMapEntities,
+} from '../utils/analysis-visualization';
 
 vi.mock('lottie-web/build/player/lottie_svg', () => ({
   default: { loadAnimation: vi.fn() },
@@ -71,6 +78,53 @@ vi.mock('../api/research', () => ({
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+it('地图视图按国家边界着色，并保留未匹配实体提示数据', () => {
+  const dataset: AnalysisVisualDataset = {
+    id: 'gdp',
+    name: 'GDP',
+    unit: '万亿美元',
+    definition: '',
+    periods: ['2025'],
+    entities: ['中国', 'United States of America', 'Aird Platform'],
+    points: [
+      { entity: '中国', period: '2025', value: 19.5, conflict: false, sourceIds: [] },
+      { entity: 'United States of America', period: '2025', value: 30.7, conflict: false, sourceIds: [] },
+      { entity: 'Aird Platform', period: '2025', value: 2, conflict: false, sourceIds: [] },
+    ],
+    sources: [],
+  };
+  const presentation: AnalysisPresentation = {
+    datasetId: dataset.id,
+    entities: dataset.entities,
+    startPeriod: '2025',
+    endPeriod: '2025',
+    currentPeriod: '2025',
+    view: 'map',
+    reportViews: ['map'],
+  };
+  const option = buildVisualOption(dataset, presentation) as {
+    series: Array<{
+      type: string;
+      map: string;
+      data: Array<{ name: string; value: number | null }>;
+    }>;
+  };
+
+  expect(option.series[0].type).toBe('map');
+  expect(option.series[0].map).toBe('world-countries');
+  expect(option.series[0].data).toEqual([
+    {
+      name: 'USA',
+      displayName: 'United States of America',
+      value: 30.7,
+      missing: false,
+    },
+    { name: 'CHN', displayName: '中国', value: 19.5, missing: false },
+  ]);
+  expect(mapCountryCode('中国')).toBe('CHN');
+  expect(unmappedMapEntities(dataset.entities)).toEqual(['Aird Platform']);
 });
 
 function deferred<T>() {

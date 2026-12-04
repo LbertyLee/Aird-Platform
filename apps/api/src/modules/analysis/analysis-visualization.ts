@@ -94,7 +94,17 @@ export function buildVisualReport(
   });
   const total = presentation.entities.length * periods.length;
   const conflictCount = points.filter((point) => point.conflict).length;
+  const missingCount = Math.max(0, total - values.length - conflictCount);
   const usedSources = new Set(points.flatMap((point) => point.sourceIds));
+  const sourceExtractionWarnings = warnings.filter((warning) =>
+    /^「.+」/.test(warning),
+  );
+  const qualityWarnings = warnings.filter(
+    (warning) =>
+      !/^「.+」/.test(warning) &&
+      !warning.startsWith('已按研究问题填充筛选维度：') &&
+      !warning.startsWith('开发调试：'),
+  );
   const paired = comparison ? values.flatMap((point) => {
     const other = comparison.points.find((item) => item.entity === point.entity && item.period === point.period && !item.conflict && item.value !== null);
     return other?.value == null ? [] : [{ x: point.value, y: other.value }];
@@ -192,8 +202,13 @@ export function buildVisualReport(
       {
         title: '方法与数据质量说明',
         paragraphs: [
-          `完整度 ${number((values.length / total) * 100)}%；缺失或冲突 ${total - values.length} 个观测，其中 ${conflictCount} 个存在来源数值冲突（图表、排名与统计均排除冲突值）。缺失值不插值。`,
-          ...warnings,
+          ranked.length > 1
+            ? `结论：${presentation.currentPeriod} 年，${ranked[0].entity}最高（${number(ranked[0].value)}${unit}），${ranked[ranked.length - 1].entity}最低（${number(ranked[ranked.length - 1].value)}${unit}），相差 ${number(ranked[0].value - ranked[ranked.length - 1].value)}${dataset.unit === '%' ? ' 个百分点' : unit}；共比较 ${ranked.length} 个有效样本。`
+            : ranked.length === 1
+              ? `结论：${presentation.currentPeriod} 年仅 ${ranked[0].entity} 有有效观测，数值为 ${number(ranked[0].value)}${unit}，暂不能进行横向比较。`
+              : `结论：${presentation.currentPeriod} 年没有可比较的有效观测，当前数据不足以回答该年份的比较问题。`,
+          `方法与质量：按所选国家/地区和时期统计，共 ${values.length} 个有效观测，完整度 ${number((values.length / total) * 100)}%；缺失 ${missingCount} 个，来源冲突 ${conflictCount} 个。冲突值不参与图表、排名和统计，缺失值不插补；样本均值为未加权算术平均。${sourceExtractionWarnings.length ? `另有 ${sourceExtractionWarnings.length} 个来源未形成可核验数值，未纳入统计。` : ''}`,
+          ...qualityWarnings,
         ],
       },
       {

@@ -38,6 +38,10 @@
 .deposit-library-field>span{color:#344f76;font-size:12px;font-weight:650}
 .deposit-library-row{display:flex;gap:8px;align-items:center}
 .deposit-library-row select{flex:1;min-width:0}
+
+/* Keep source filters readable in the narrow results sidebar. */
+.source-tabs{flex-wrap:wrap;gap:6px 3px}
+.source-tabs button{flex:0 0 auto;white-space:nowrap}
 .deposit-library-new{display:inline-flex;flex-shrink:0;align-items:center;gap:4px;height:42px;padding:0 14px;color:#2563eb;background:#fff;border:1px solid #cddced;border-radius:9px;font-size:13px;font-weight:650;cursor:pointer}
 .deposit-library-new:hover{background:#f8fbff;border-color:#93c5fd}
 .deposit-library-new:disabled{opacity:.55;cursor:not-allowed}

@@ -108,6 +108,20 @@
   color: #7c8898;
   font-size: 13px;
 }
+.visual-map-caption {
+  min-height: 25px;
+  margin-top: -4px;
+  color: #687a8e;
+  font-size: 11px;
+  line-height: 1.6;
+}
+.visual-map-caption p {
+  margin: 0 0 4px;
+  color: #8b5e16;
+}
+.visual-map-caption small {
+  color: #8793a1;
+}
 .analysis-visual.compact .visual-table th,
 .analysis-visual.compact .visual-table td {
   padding: 7px;

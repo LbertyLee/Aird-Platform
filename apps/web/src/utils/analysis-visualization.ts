@@ -3,6 +3,114 @@ import type {
   AnalysisVisualDataset,
   ResearchSource,
 } from '@agent/contracts';
+import worldCountryNames from '../assets/world-country-names.json';
+
+type WorldCountryProperties = {
+  name: string;
+  iso_a2: string;
+  iso_a3: string;
+  name_en: string;
+  name_zh: string;
+  name_zh_tw: string;
+  name_alt: string;
+  admin: string;
+};
+
+const worldCountryEntries =
+  worldCountryNames as unknown as WorldCountryProperties[];
+
+const normalizeCountryName = (value: string) =>
+  value
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLocaleLowerCase()
+    .replace(/[^a-z0-9\u3400-\u9fff]/g, '');
+
+const worldCountryByAlias = new Map<string, WorldCountryProperties>();
+const worldCountryByCode = new Map<string, WorldCountryProperties>();
+for (const country of worldCountryEntries) {
+  worldCountryByCode.set(country.iso_a3, country);
+  const aliases = [
+    country.name,
+    country.iso_a2,
+    country.iso_a3,
+    country.name_en,
+    country.name_zh,
+    country.name_zh_tw,
+    country.admin,
+    ...(country.name_alt ?? '').split(/[;,|/]/),
+  ];
+  aliases.forEach((alias) => {
+    const normalized = normalizeCountryName(alias);
+    if (normalized) worldCountryByAlias.set(normalized, country);
+  });
+}
+
+const commonCountryAliases = [
+  ['CHN', '中国', 'China'],
+  ['USA', '美国', 'United States', 'USA', 'US', '美利坚'],
+  ['FRA', '法国', 'France'],
+  ['GBR', '英国', 'United Kingdom', 'UK'],
+  ['RUS', '俄罗斯', 'Russian Federation', 'Russia'],
+  ['JPN', '日本', 'Japan'],
+  ['DEU', '德国', 'Germany'],
+  ['IND', '印度', 'India'],
+  ['IDN', '印度尼西亚', 'Indonesia'],
+  ['KOR', '韩国', 'South Korea', 'Korea'],
+  ['CAN', '加拿大', 'Canada'],
+  ['AUS', '澳大利亚', 'Australia'],
+  ['BRA', '巴西', 'Brazil'],
+  ['MEX', '墨西哥', 'Mexico'],
+  ['ZAF', '南非', 'South Africa'],
+  ['ITA', '意大利', 'Italy'],
+  ['ESP', '西班牙', 'Spain'],
+  ['SGP', '新加坡', 'Singapore'],
+  ['SAU', '沙特阿拉伯', 'Saudi Arabia'],
+  ['TUR', '土耳其', 'Türkiye', 'Turkey'],
+  ['VNM', '越南', 'Vietnam'],
+  ['THA', '泰国', 'Thailand'],
+  ['NLD', '荷兰', 'Netherlands'],
+  ['CHE', '瑞士', 'Switzerland'],
+  ['SWE', '瑞典', 'Sweden'],
+  ['NOR', '挪威', 'Norway'],
+  ['DNK', '丹麦', 'Denmark'],
+  ['AUT', '奥地利', 'Austria'],
+  ['BEL', '比利时', 'Belgium'],
+  ['POL', '波兰', 'Poland'],
+  ['NZL', '新西兰', 'New Zealand'],
+  ['PHL', '菲律宾', 'Philippines'],
+  ['MYS', '马来西亚', 'Malaysia'],
+  ['PAK', '巴基斯坦', 'Pakistan'],
+  ['BGD', '孟加拉国', 'Bangladesh'],
+  ['EGY', '埃及', 'Egypt'],
+  ['NGA', '尼日利亚', 'Nigeria'],
+  ['ARG', '阿根廷', 'Argentina'],
+  ['CHL', '智利', 'Chile'],
+  ['COL', '哥伦比亚', 'Colombia'],
+  ['IRN', '伊朗', 'Iran'],
+  ['ISR', '以色列', 'Israel'],
+  ['ARE', '阿联酋', 'United Arab Emirates', 'UAE'],
+] as const;
+for (const [code, ...aliases] of commonCountryAliases) {
+  const country = worldCountryByCode.get(code);
+  if (!country) continue;
+  aliases.forEach((alias) =>
+    worldCountryByAlias.set(normalizeCountryName(alias), country),
+  );
+}
+
+export function mapCountryCode(entity: string): string | undefined {
+  return worldCountryByAlias.get(normalizeCountryName(entity))?.iso_a3;
+}
+
+export function mapCountryDisplayName(code: string): string {
+  const country = worldCountryByCode.get(code);
+  return country?.name_zh || country?.name_en || code;
+}
+
+export function unmappedMapEntities(entities: string[]): string[] {
+  return entities.filter((entity) => !mapCountryCode(entity));
+}
 
 export const visualPalette = [
   '#2563eb',
@@ -243,52 +351,46 @@ export function buildVisualOption(
   const color = (entity: string) =>
     visualPalette[dataset.entities.indexOf(entity) % visualPalette.length];
   if (presentation.view === 'map') {
-    const columns = compact ? 3 : 5;
     const values = rows.flatMap((row) =>
       row.current === null ? [] : [row.current],
     );
     const minimum = values.length ? Math.min(...values) : 0;
     const maximum = values.length ? Math.max(...values) : 0;
+    const mapData = rows.flatMap((row) => {
+      const countryCode = mapCountryCode(row.entity);
+      if (!countryCode) return [];
+      return [
+        {
+          name: countryCode,
+          displayName: row.entity,
+          value: row.current,
+          missing: row.current === null,
+          ...(row.current === null
+            ? { itemStyle: { areaColor: '#f0f1f3' } }
+            : {}),
+        },
+      ];
+    });
     return {
       animation: false,
+      backgroundColor: '#fff',
       tooltip: {
         confine: true,
         renderMode: 'richText',
         formatter: (params: {
-          data: { name: string; value: number[]; missing?: boolean };
+          name: string;
+          data?: { displayName?: string; value?: number | null };
         }) =>
-          `${params.data.name}\n${presentation.currentPeriod}: ${params.data.missing ? '暂无数据' : `${formatVisualValue(params.data.value[2])} ${dataset.unit}`}`,
-      },
-      grid: compact
-        ? { top: 20, bottom: 66, left: 8, right: 8 }
-        : {
-            top: 40,
-            height: Math.max(2, Math.ceil(rows.length / columns)) * 72,
-            left: 8,
-            right: 8,
-          },
-      xAxis: {
-        type: 'category',
-        data: Array.from({ length: columns }, (_, i) => i),
-        show: false,
-      },
-      yAxis: {
-        type: 'category',
-        data: Array.from(
-          { length: Math.max(2, Math.ceil(rows.length / columns)) },
-          (_, i) => i,
-        ),
-        inverse: true,
-        show: false,
+          `${params.data?.displayName || mapCountryDisplayName(params.name)}\n${presentation.currentPeriod}: ${params.data?.value == null ? '暂无数据' : `${formatVisualValue(params.data.value)} ${dataset.unit}`}`,
       },
       visualMap: {
         min: minimum,
         max: maximum === minimum ? maximum + 1 : maximum,
         orient: 'horizontal',
         left: 'center',
-        bottom: 8,
-        itemWidth: 10,
-        itemHeight: compact ? 90 : 150,
+        bottom: compact ? 4 : 8,
+        itemWidth: compact ? 90 : 130,
+        itemHeight: 10,
         calculable: false,
         inRange: { color: ['#e8f2f5', '#97c0cf', '#34768a'] },
         text: [formatVisualValue(maximum), formatVisualValue(minimum)],
@@ -296,28 +398,33 @@ export function buildVisualOption(
       },
       series: [
         {
-          type: 'heatmap',
-          data: rows.map((row, index) => ({
-            name: row.entity,
-            value: [
-              index % columns,
-              Math.floor(index / columns),
-              row.current ?? 0,
-            ],
-            missing: row.current === null,
-            ...(row.current === null
-              ? { itemStyle: { color: '#f0f1f3' } }
-              : {}),
-          })),
-          itemStyle: { borderColor: '#fff', borderWidth: 6 },
-          label: {
-            show: true,
-            color: '#183456',
-            fontSize: compact ? 10 : 12,
-            formatter: (params: {
-              data: { name: string; value: number[]; missing?: boolean };
-            }) =>
-              `${params.data.name.length > (compact ? 8 : 12) ? `${params.data.name.slice(0, compact ? 8 : 12)}…` : params.data.name}\n${params.data.missing ? '—' : formatVisualValue(params.data.value[2])}`,
+          type: 'map',
+          map: 'world-countries',
+          nameProperty: 'name',
+          roam: true,
+          zoom: 1.05,
+          layoutCenter: ['50%', '46%'],
+          layoutSize: compact ? '96%' : '100%',
+          data: mapData,
+          itemStyle: {
+            areaColor: '#edf1f4',
+            borderColor: '#fff',
+            borderWidth: 0.7,
+          },
+          emphasis: {
+            focus: 'self',
+            itemStyle: {
+              areaColor: '#246b83',
+              borderColor: '#fff',
+              borderWidth: 1,
+            },
+            label: {
+              show: true,
+              color: '#152c3d',
+              fontSize: 10,
+              formatter: (params: { name: string }) =>
+                mapCountryDisplayName(params.name),
+            },
           },
         },
       ],
