@@ -385,6 +385,7 @@ export function buildVisualOption(
       },
       visualMap: {
         type: 'continuous',
+        show: false,
         min: minimum,
         max: maximum === minimum ? maximum + 1 : maximum,
         orient: 'horizontal',

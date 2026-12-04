@@ -780,6 +780,7 @@ function YearRangeSelect({
           value={startYear || undefined}
           showSearch
           optionFilterProp="label"
+          popupMatchSelectWidth={false}
           placeholder="开始年份"
           options={yearOptions}
           allowClear
@@ -792,6 +793,7 @@ function YearRangeSelect({
           value={endYear || undefined}
           showSearch
           optionFilterProp="label"
+          popupMatchSelectWidth={false}
           placeholder="结束年份"
           options={yearOptions}
           allowClear

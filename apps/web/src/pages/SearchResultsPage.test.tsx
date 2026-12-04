@@ -106,6 +106,7 @@ it('地图视图按国家边界着色，并保留未匹配实体提示数据', (
   };
   const option = buildVisualOption(dataset, presentation) as {
     visualMap: {
+      show: boolean;
       orient: string;
       itemWidth: number;
       itemHeight: number;
@@ -120,6 +121,7 @@ it('地图视图按国家边界着色，并保留未匹配实体提示数据', (
 
   expect(option.series[0].type).toBe('map');
   expect(option.series[0].map).toBe('world-countries');
+  expect(option.visualMap.show).toBe(false);
   expect(option.visualMap.orient).toBe('horizontal');
   expect(option.visualMap.itemWidth).toBeGreaterThan(100);
   expect(option.visualMap.itemHeight).toBeLessThan(20);

@@ -1459,6 +1459,31 @@ export default function SearchResultsPage({
               <Upload size={13} />
               上传数据
             </button>
+            <button
+              type="button"
+              className="source-reanalyze-action"
+              disabled={
+                running ||
+                reanalyzing ||
+                creatingAnalysis ||
+                savedAnalysisLoading ||
+                queryDraft.trim().length < 2 ||
+                !selectedSources.length
+              }
+              onClick={() => void reanalyzeInPlace()}
+              title={
+                !selectedSources.length
+                  ? '请先勾选要参与分析的来源'
+                  : '使用当前问题和已选来源重新生成本页结果'
+              }
+            >
+              {reanalyzing ? (
+                <LoaderCircle className="spin" size={13} />
+              ) : (
+                <RotateCcw size={13} />
+              )}
+              {reanalyzing ? '正在重新分析' : '重新分析'}
+            </button>
           </div>
           <div className="source-tabs">
             <button
@@ -1488,31 +1513,6 @@ export default function SearchResultsPage({
                 <Database size={13} /> 知识库 <em>{localCount}</em>
               </button>
             ) : null}
-            <button
-              type="button"
-              className="source-reanalyze-action"
-              disabled={
-                running ||
-                reanalyzing ||
-                creatingAnalysis ||
-                savedAnalysisLoading ||
-                queryDraft.trim().length < 2 ||
-                !selectedSources.length
-              }
-              onClick={() => void reanalyzeInPlace()}
-              title={
-                !selectedSources.length
-                  ? '请先勾选要参与分析的来源'
-                  : '使用当前问题和已选来源重新生成本页结果'
-              }
-            >
-              {reanalyzing ? (
-                <LoaderCircle className="spin" size={13} />
-              ) : (
-                <RotateCcw size={13} />
-              )}
-              {reanalyzing ? '正在重新分析' : '重新分析'}
-            </button>
           </div>
           <div className="source-list">
             {running ? (
