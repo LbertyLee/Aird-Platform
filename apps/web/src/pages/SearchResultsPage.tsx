@@ -1391,7 +1391,7 @@ export default function SearchResultsPage({
                   onClick={() =>
                     analysisToOpen
                       ? openWorkbench(analysisToOpen.id)
-                      : enterAnalysis()
+                      : navigate('/analysis?view=matrix')
                   }
                 >
                   {creatingAnalysis ? (

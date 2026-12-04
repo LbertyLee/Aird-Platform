@@ -16,9 +16,11 @@ import type {
   ResearchSource,
 } from '@agent/contracts';
 import SearchResultsPage from './SearchResultsPage';
+import DataAnalysisWorkspace from '../DataAnalysisWorkspace';
 import {
   searchDataAnalysisAsync,
   createAnalysisSession,
+  getAnalysisSession,
   getRecentAnalysisSessions,
   type AnalysisSession,
 } from '../api/data-analysis';
@@ -51,6 +53,7 @@ vi.mock('../semantic-parse-summary', () => ({
 vi.mock('../api/data-analysis', () => ({
   searchDataAnalysisAsync: vi.fn(),
   createAnalysisSession: vi.fn(),
+  getAnalysisSession: vi.fn(),
   getRecentAnalysisSessions: vi.fn().mockResolvedValue([]),
   getResearchHistory: vi.fn().mockResolvedValue([]),
   getKnowledgeSourcePreview: vi.fn(),
@@ -247,6 +250,11 @@ function Page({
   );
 }
 
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location">{location.search}</output>;
+}
+
 it('新检索自动分析系统找到的来源，完成后留在结果页', async () => {
   const run = { ...initial, runId: 'new-search', query: searchJob.query };
   const analysis = deferred<AnalysisSession>();
@@ -279,18 +287,47 @@ it('新检索自动分析系统找到的来源，完成后留在结果页', asyn
   expect(createAnalysisSession).toHaveBeenCalledTimes(1);
 });
 
-it('生成数据分析表成功后一次点击直达工作台', async () => {
-  const analysis = deferred<AnalysisSession>();
-  vi.mocked(createAnalysisSession).mockReturnValueOnce(analysis.promise);
+it('点击生成数据分析表立即进入工作台，由工作台启动数据提取', async () => {
   render(<MemoryRouter initialEntries={['/results']}><Page /></MemoryRouter>);
   const button = screen.getByRole<HTMLButtonElement>('button', { name: '生成数据分析表' });
   await waitFor(() => expect(button.disabled).toBe(false));
   expect(createAnalysisSession).not.toHaveBeenCalled();
   fireEvent.click(button);
-  await act(async () =>
-    analysis.resolve(savedSession('manual-analysis', initial, ['kept'])),
+  expect(screen.getByTestId('location').textContent).toBe('/analysis?view=matrix');
+  expect(createAnalysisSession).not.toHaveBeenCalled();
+});
+
+it('工作台直接打开时自动创建所选来源的分析会话', async () => {
+  const analysis = savedSession('workspace-analysis', initial, ['kept']);
+  vi.mocked(createAnalysisSession).mockResolvedValueOnce(analysis);
+  vi.mocked(getAnalysisSession).mockResolvedValueOnce(analysis);
+  render(
+    <MemoryRouter initialEntries={['/analysis?view=matrix']}>
+      <LocationProbe />
+      <DataAnalysisWorkspace
+        result={initial}
+        selectedIds={['kept']}
+        onBack={vi.fn()}
+        session={null}
+        onLogout={vi.fn()}
+      />
+    </MemoryRouter>,
   );
-  expect(screen.getByTestId('location').textContent).toBe('/analysis?sessionId=manual-analysis&view=matrix');
+  await waitFor(() =>
+    expect(createAnalysisSession).toHaveBeenCalledWith(
+      { runId: initial.runId, query: initial.query, sourceIds: ['kept'] },
+      expect.any(AbortSignal),
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.getByTestId('location').textContent).toBe(
+      '?view=matrix&sessionId=workspace-analysis',
+    ),
+  );
+  expect(getAnalysisSession).toHaveBeenCalledWith(
+    'workspace-analysis',
+    expect.any(AbortSignal),
+  );
 });
 
 it('新检索可复用来源选择相同的历史分析', async () => {

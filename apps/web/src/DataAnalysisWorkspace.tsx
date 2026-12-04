@@ -380,10 +380,41 @@ export default function DataAnalysisWorkspace({
     if (!analysisSessionId) {
       setAnalysisSession(undefined);
       setExportError('');
-      setAnalysisLoading(false);
       setAnalysisLoadError('');
+      if (!result || selectedIds.length === 0) {
+        setAnalysisLoading(false);
+        return () => {
+          cancelled = true;
+        };
+      }
+      setAnalysisLoading(true);
+      const controller = new AbortController();
+      void createAnalysisSession(
+        {
+          runId: result.runId,
+          query: result.query,
+          sourceIds: selectedIds,
+        },
+        controller.signal,
+      )
+        .then((created) => {
+          if (cancelled) return;
+          const params = new URLSearchParams(searchParams);
+          params.set('sessionId', created.id);
+          params.set('view', searchParams.get('view') ?? 'matrix');
+          setSearchParams(params, { replace: true });
+        })
+        .catch((error) => {
+          if (!cancelled && !isRequestCancelled(error)) {
+            setAnalysisLoadError(apiErrorMessage(error));
+          }
+        })
+        .finally(() => {
+          if (!cancelled) setAnalysisLoading(false);
+        });
       return () => {
         cancelled = true;
+        controller.abort();
       };
     }
     setAnalysisSession(undefined);
@@ -420,7 +451,14 @@ export default function DataAnalysisWorkspace({
       window.clearTimeout(timeoutId);
       controller.abort();
     };
-  }, [analysisLoadAttempt, analysisSessionId]);
+  }, [
+    analysisLoadAttempt,
+    analysisSessionId,
+    result,
+    searchParams,
+    selectedIds,
+    setSearchParams,
+  ]);
   const savedSessionUnavailable = Boolean(
     analysisSessionId && !analysisSession,
   );
@@ -923,7 +961,9 @@ export default function DataAnalysisWorkspace({
 
             {analysisLoading && (
               <div className="analysis-session-state">
-                正在加载已保存的分析会话...
+                {analysisSessionId
+                  ? '正在加载已保存的分析会话...'
+                  : '正在提取所选来源并生成分析表...'}
               </div>
             )}
             {analysisLoadError && (
