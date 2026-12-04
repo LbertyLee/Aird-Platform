@@ -1,12 +1,15 @@
 import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
 import { Readable, Transform } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 import { parse } from 'csv-parse';
 import { pipeline } from 'node:stream/promises';
+import ExcelJS from 'exceljs';
 import { QUERY_COUNTRIES } from '../common/utils/query-countries';
+import { inferQueryCountries } from '../common/utils/query-countries';
+import { explicitYearRangePeriods } from '../common/utils/recent-years';
 import { StructuredDataStore } from './structured-data-store';
 import type { SourceEntity } from './research.types';
 import { WPP_METRICS } from './population-metrics';
@@ -14,8 +17,18 @@ import { PrismaService } from '../infrastructure/prisma/prisma.service';
 
 export const WPP_2024_SHA256 =
   '286ac36bb1415e2e1ade03acfef0a29f0e4c087e2f78e38c48f50c5df89082bc';
+export const WPP_2024_WORKBOOK_SHA256 =
+  '98e34d9b65b53858cd08a57a566e45050b08093ad85ba5714fe6fbd78055ae6d';
+export const WPP_2024_WORKBOOK_FILENAME =
+  'wpp2024_demographic_indicators_compact.xlsx';
 export const WPP_2024_URL =
   'https://population.un.org/wpp/assets/Excel%20Files/1_Indicator%20(Standard)/CSV_FILES/WPP2024_Demographic_Indicators_Medium.csv.gz';
+
+export type WppQueryScope = {
+  countries: Array<{ code: string; name: string }>;
+  years: string[];
+  metrics: (typeof WPP_METRICS)[number][];
+};
 
 type AnnualRow = {
   country: string;
@@ -41,10 +54,40 @@ export function isWppSource(source: SourceEntity): boolean {
   }
 }
 
+export function wpp2024QueryScope(query: string): WppQueryScope | undefined {
+  const text = query.normalize('NFKC');
+  if (
+    /高(?:方案|情景|变体)|低(?:方案|情景|变体)|high\s*(?:variant|fertility|scenario)|low\s*(?:variant|fertility|scenario)|constant\s*fertility|不变生育|恒定生育|零迁移|zero\s*migration/i.test(
+      text,
+    )
+  )
+    return undefined;
+  const identifiesWpp2024 =
+    /\bWPP\s*[- ]?2024\b|World\s+Population\s+Prospects\s*[-:]?\s*2024|世界人口展望\s*2024|联合国.{0,12}2024年?版.{0,16}(?:全球)?人口(?:预测|展望)|联合国人口司.{0,12}2024.{0,16}(?:全球)?人口(?:预测|展望)/i.test(
+      text,
+    );
+  if (!identifiesWpp2024) return undefined;
+
+  const years = explicitYearRangePeriods(text)?.filter((value) => {
+    const year = Number(value);
+    return year >= 1950 && year <= 2100;
+  });
+  const requestedCountries = new Set(inferQueryCountries(text));
+  const countries = QUERY_COUNTRIES.filter(([, name]) =>
+    requestedCountries.has(name),
+  ).map(([code, name]) => ({ code, name }));
+  const metrics = WPP_METRICS.filter((metric) => metric.pattern.test(text));
+  if (!years?.length || !countries.length || !metrics.length) return undefined;
+
+  return { countries, years, metrics };
+}
+
 @Injectable()
 export class UnWppDataService {
   private readonly logger = new Logger(UnWppDataService.name);
   private readonly store: StructuredDataStore;
+  private workbookPathPromise?: Promise<string | undefined>;
+  private workbookPromise?: Promise<ExcelJS.Workbook>;
 
   constructor(prisma?: PrismaService) {
     this.store = new StructuredDataStore(
@@ -53,6 +96,46 @@ export class UnWppDataService {
       (message) => this.logger.warn(message),
       prisma,
     );
+  }
+
+  async retrieveQuerySource(query: string): Promise<{
+    scope: WppQueryScope;
+    source: SourceEntity;
+  } | undefined> {
+    const scope = wpp2024QueryScope(query);
+    if (!scope) return undefined;
+
+    const placeholder: SourceEntity = {
+      id: 'un-wpp-2024-direct-query',
+      title: '联合国 WPP 2024 官方年度数据',
+      origin: 'exa',
+      storageType: 'knowledge',
+      sourceUrl: 'https://population.un.org/wpp/',
+      mimeType: 'text/html',
+      excerpt: '联合国 WPP 2024 官方人口年度数据',
+      recordCount: 0,
+      createdAt: new Date().toISOString(),
+      textContent: '联合国 WPP 2024 官方人口年度数据',
+    };
+    const hydrated = await this.hydrateSources(
+      [placeholder],
+      query,
+      scope.countries.map((country) => country.name),
+      scope.years,
+      scope.metrics.map((metric) => metric.code),
+    );
+    const source = hydrated[0];
+    if (
+      !source ||
+      source.metadata?.analysisProvider !== 'un-wpp-2024' ||
+      !Array.isArray(source.structuredData) ||
+      !source.structuredData.length
+    ) {
+      throw new ServiceUnavailableException(
+        '联合国 WPP 2024 官方年度数据暂时无法读取，请稍后重试。',
+      );
+    }
+    return { scope, source };
   }
 
   async hydrateSources(
@@ -210,9 +293,155 @@ export class UnWppDataService {
     return undefined;
   }
 
+  private async verifiedLocalWorkbook(): Promise<string | undefined> {
+    this.workbookPathPromise ??= this.findVerifiedLocalWorkbook();
+    return this.workbookPathPromise;
+  }
+
+  private async findVerifiedLocalWorkbook(): Promise<string | undefined> {
+    const candidates = [
+      resolve(
+        process.cwd(),
+        'resources/official-data',
+        WPP_2024_WORKBOOK_FILENAME,
+      ),
+      resolve(process.cwd(), '../../', WPP_2024_WORKBOOK_FILENAME),
+      resolve(process.cwd(), WPP_2024_WORKBOOK_FILENAME),
+    ];
+    for (const file of [...new Set(candidates)]) {
+      try {
+        const hash = createHash('sha256');
+        for await (const chunk of createReadStream(file)) hash.update(chunk);
+        if (hash.digest('hex') === WPP_2024_WORKBOOK_SHA256) return file;
+        this.logger.warn(
+          `Cached UN WPP 2024 workbook checksum mismatch: ${file}`,
+        );
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+          this.logger.warn(
+            `Cached UN WPP 2024 workbook unreadable: ${String(error)}`,
+          );
+      }
+    }
+    return undefined;
+  }
+
+  private async downloadFromWorkbook(
+    file: string,
+    countries: string[],
+    years: number[],
+  ): Promise<AnnualRow[]> {
+    this.workbookPromise ??= (async () => {
+      const workbook = new ExcelJS.Workbook();
+      await workbook.xlsx.readFile(file);
+      return workbook;
+    })();
+    const workbook = await this.workbookPromise;
+    const selectedCountries = new Set(countries);
+    const selectedYears = new Set(years);
+    const columnNames = {
+      code: 'ISO3 Alpha-code',
+      location: 'Region, subregion, country or area *',
+      year: 'Year',
+      population: 'Total Population, as of 1 July (thousands)',
+      fertility: 'Total Fertility Rate (live births per woman)',
+      births: 'Births (thousands)',
+      migration: 'Net Number of Migrants (thousands)',
+    };
+    const metricColumns = new Map(
+      WPP_METRICS.map((metric) => [
+        metric.column,
+        columnNames[
+          metric.code === 'population_total'
+            ? 'population'
+            : metric.code === 'tfr'
+              ? 'fertility'
+              : metric.code === 'births'
+                ? 'births'
+                : 'migration'
+        ],
+      ]),
+    );
+    const rows: AnnualRow[] = [];
+    const seen = new Set<string>();
+    const sheets = [
+      { name: 'Estimates', min: 1950, max: 2023, variant: 'Estimates' },
+      { name: 'Medium variant', min: 2024, max: 2100, variant: 'Medium' },
+    ];
+    for (const sheet of sheets) {
+      const worksheet = workbook.getWorksheet(sheet.name);
+      if (!worksheet) throw new Error(`WPP workbook is missing ${sheet.name}`);
+      const headerRow = worksheet.getRow(17);
+      const columns = new Map<string, number>();
+      headerRow.eachCell((cell, column) => {
+        if (typeof cell.value === 'string') columns.set(cell.value, column);
+      });
+      const required = [columnNames.code, columnNames.location, columnNames.year,
+        ...metricColumns.values()];
+      if (required.some((name) => !columns.has(name)))
+        throw new Error(`WPP workbook ${sheet.name} schema mismatch`);
+
+      worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
+        if (rowNumber < 18) return;
+        const code = this.workbookText(row.getCell(columns.get(columnNames.code)!).value);
+        const year = Number(row.getCell(columns.get(columnNames.year)!).value);
+        if (
+          !selectedCountries.has(code) ||
+          !selectedYears.has(year) ||
+          year < sheet.min ||
+          year > sheet.max
+        ) return;
+        const key = `${code}/${year}`;
+        if (seen.has(key)) throw new Error(`duplicate WPP workbook row: ${key}`);
+        seen.add(key);
+        const item: AnnualRow = {
+          country: this.workbookText(row.getCell(columns.get(columnNames.location)!).value),
+          countryCode: code,
+          year,
+          variant: sheet.variant,
+        };
+        for (const [metricColumn, field] of metricColumns) {
+          const value = this.workbookNumber(row.getCell(columns.get(field)!).value);
+          if (value !== undefined) item[metricColumn] = value;
+        }
+        rows.push(item);
+      });
+    }
+    return rows;
+  }
+
+  private workbookText(value: ExcelJS.CellValue): string {
+    if (typeof value === 'string' || typeof value === 'number') return String(value);
+    if (value && typeof value === 'object' && 'text' in value)
+      return String(value.text);
+    return '';
+  }
+
+  private workbookNumber(value: ExcelJS.CellValue): number | undefined {
+    const candidate =
+      value && typeof value === 'object' && 'result' in value
+        ? value.result
+        : value;
+    if (typeof candidate !== 'number' || !Number.isFinite(candidate))
+      return undefined;
+    return candidate;
+  }
+
   /** Stream the official gzip CSV; keep only the requested countries/years in memory. */
   async download(countries: string[], years: number[]): Promise<AnnualRow[]> {
     const cached = await this.verifiedLocalFile();
+    if (!cached) {
+      const workbook = await this.verifiedLocalWorkbook();
+      if (workbook) {
+        try {
+          return await this.downloadFromWorkbook(workbook, countries, years);
+        } catch (error) {
+          this.logger.warn(
+            `Cached UN WPP 2024 workbook could not serve the request: ${String(error)}`,
+          );
+        }
+      }
+    }
     let lastError: unknown;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {

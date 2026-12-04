@@ -36,6 +36,12 @@ import { DataAnalysisService } from '../data-analysis/data-analysis.service';
 import { ExternalSearchService } from '../external-search/external-search.service';
 import { MembershipService } from '../membership/membership.service';
 import { ResearchRepository } from '../../research/research.repository';
+import { toResearchSourceResponse } from '../../research/query-evidence-sources.mapper';
+import {
+  UnWppDataService,
+  WPP_2024_URL,
+  wpp2024QueryScope,
+} from '../../research/un-wpp-data.service';
 import {
   ExaContentHydrationService,
   isLowQualityPageText,
@@ -97,6 +103,8 @@ export class SearchOrchestratorService {
     private readonly searchQueue?: Queue<SearchJobData>,
     @Optional()
     private readonly annualResearch?: AnnualResearchService,
+    @Optional()
+    private readonly unWpp?: UnWppDataService,
   ) {
     this.retrievalCacheTtlSeconds =
       config.get<number>('SEARCH_CACHE_TTL_SECONDS') ?? 30;
@@ -387,7 +395,55 @@ export class SearchOrchestratorService {
       throw new BadRequestException('当前环境未启用年度数据检索。');
     const normalizedQuery = normalizeQuery(query);
     const normalizedFilters = normalizeFilters(filters);
-    const cacheKey = this.cacheKey(userId, query, filters, mode, model) +
+    const baseCacheKey = this.cacheKey(userId, query, filters, mode, model);
+    const hasFilters = Object.values(normalizedFilters).some(
+      (values) => values.length > 0,
+    );
+    if (mode === 'mixed' && !requirements && !hasFilters && this.unWpp) {
+      if (wpp2024QueryScope(normalizedQuery)) {
+        const wppCacheKey = `${baseCacheKey}:wpp-2024-direct-v1`;
+        if (jobId) {
+          const completed = researchSearchResponseSchema.safeParse(
+            await this.repository.readCompletedRunResult(`wpp-${jobId}`, userId),
+          );
+          if (completed.success) return completed.data;
+        }
+        const cachedWpp = forceRefresh
+          ? null
+          : await this.readCachedResult(wppCacheKey);
+        if (cachedWpp)
+          return {
+            ...cachedWpp,
+            filters: normalizedFilters,
+            ...(model ? { model } : {}),
+            cacheHit: true,
+            cachedAt: new Date().toISOString(),
+          };
+        await reportResearchProgress({
+          stage: 'planning',
+          message: '已识别联合国 WPP 2024 年度人口数据需求',
+        });
+        await reportResearchProgress({
+          stage: 'searching',
+          message: '正在读取并核验联合国官方年度数据',
+        });
+        const wppQuery = await this.unWpp.retrieveQuerySource(normalizedQuery);
+        if (!wppQuery)
+          throw new ServiceUnavailableException(
+            '联合国 WPP 2024 年度数据需求无法解析，请检查国家、年份和指标。',
+          );
+        return this.searchWpp2024(
+          userId,
+          normalizedQuery,
+          normalizedFilters,
+          model,
+          wppQuery,
+          wppCacheKey,
+          jobId,
+        );
+      }
+    }
+    const cacheKey = baseCacheKey +
       (explicitScope ? ':annual-confirmed:' + createHash('sha256').update(JSON.stringify(explicitScope)).digest('hex') : '');
     const cached = forceRefresh ? null : await this.readCachedResult(cacheKey);
     if (cached)
@@ -559,6 +615,139 @@ export class SearchOrchestratorService {
     void this.notifications.reportReady(userId, query);
     mark('responseReady', startedAt);
     return result;
+  }
+
+  private async searchWpp2024(
+    userId: string,
+    query: string,
+    filters: ResearchFilters,
+    model: string | undefined,
+    retrieved: NonNullable<
+      Awaited<ReturnType<UnWppDataService['retrieveQuerySource']>>
+    >,
+    cacheKey: string,
+    jobId?: string,
+  ): Promise<ResearchSearchResponse> {
+    const { scope, source } = retrieved;
+    const rows = source.structuredData as Array<Record<string, unknown>>;
+    const expectedRows = scope.countries.length * scope.years.length * scope.metrics.length;
+    if (rows.length !== expectedRows)
+      throw new ServiceUnavailableException(
+        `联合国 WPP 2024 数据不完整：当前读取 ${rows.length}/${expectedRows} 条，未返回不完整结果。`,
+      );
+
+    const countries = scope.countries.map((country) => country.name);
+    const years = scope.years.map(Number);
+    const firstYear = years[0]!;
+    const lastYear = years.at(-1)!;
+    const estimateYears = years.filter((year) => year <= 2023);
+    const projectionYears = years.filter((year) => year >= 2024);
+    const periodNotes = [
+      estimateYears.length
+        ? `${estimateYears[0]}—${estimateYears.at(-1)} 年为估计值`
+        : '',
+      projectionYears.length
+        ? `${projectionYears[0]}—${projectionYears.at(-1)} 年为中方案预测`
+        : '',
+    ].filter(Boolean);
+    const title = `联合国 WPP 2024 年度数据（${countries.join('、')}，${firstYear}—${lastYear}）`;
+    const sourceSnapshotId = `wpp2024-${createHash('sha256')
+      .update(JSON.stringify([
+        userId,
+        scope.countries.map((country) => country.code),
+        scope.years,
+        scope.metrics.map((metric) => metric.code),
+      ]))
+      .digest('hex')
+      .slice(0, 40)}`;
+    const persistedSource = await this.repository.createSource(
+      {
+        title,
+        origin: 'local',
+        storageType: 'structured',
+        mimeType: 'application/json',
+        textContent: rows
+          .map((row) => `${row.country} ${row.year} ${row.indicator} ${row.value} ${row.unit}`)
+          .join('\n'),
+        searchText: `${title}\n${query}\n${scope.metrics.map((metric) => metric.name).join(' ')}`,
+        structuredData: rows,
+        metadata: {
+          analysisProvider: 'un-wpp-2024',
+          officialDataUrl: WPP_2024_URL,
+          revision: 'WPP 2024',
+          contentMode: 'structured',
+          description: '联合国 WPP 2024 官方年度数据；2023 年及以前为估计值，2024 年起为中方案预测。',
+          dataOwner: userId,
+          isPublic: false,
+        },
+        recordCount: rows.length,
+      },
+      sourceSnapshotId,
+    );
+    const runId = await this.repository.createRun({
+      id: jobId ? `wpp-${jobId}` : undefined,
+      query,
+      fingerprint: cacheKey,
+      filters,
+      userId,
+    });
+    const response: ResearchSearchResponse = {
+      runId,
+      query,
+      mode: 'mixed',
+      filters,
+      ...(model ? { model } : {}),
+      matchedLocally: true,
+      usedExa: false,
+      exaConfigured: this.external.getStatus().externalSearch,
+      cacheHit: false,
+      cachedAt: null,
+      plan: {
+        countries,
+        regions: [],
+        entities: countries,
+        indicators: scope.metrics.map((metric) => metric.name),
+        timeRanges: [`${firstYear}-${lastYear}`],
+        sources: [WPP_2024_URL],
+        intent: 'lookup',
+        confidence: 1,
+        explanation: '已识别联合国 WPP 2024 年度人口预测需求，直接读取官方结构化数据。',
+      },
+      sources: [
+        {
+          ...toResearchSourceResponse(persistedSource),
+          sourceUrl: WPP_2024_URL,
+        },
+      ],
+      stages: [
+        {
+          key: 'plan',
+          label: '年度数据需求',
+          status: 'completed',
+          detail: `已识别 ${countries.length} 个国家、${scope.years.length} 年和 ${scope.metrics.length} 项指标。`,
+        },
+        {
+          key: 'database',
+          label: '联合国 WPP 2024 官方数据',
+          status: 'completed',
+          detail: `已读取并校验 ${rows.length} 条年度观测，覆盖 ${firstYear}—${lastYear} 年。`,
+        },
+      ],
+      answer: `已从联合国 WPP 2024 官方年度数据读取 ${rows.length} 条观测，覆盖 ${countries.join('、')} ${firstYear}—${lastYear} 年。${periodNotes.join('；')}。“移民人口”按官方净迁移人数口径。`,
+    };
+    await this.repository.completeRun({
+      id: runId,
+      matchedLocally: true,
+      usedExa: false,
+      sourceIds: [persistedSource.id],
+      sourceScores: {},
+      cacheExpiresAt: new Date(Date.now() + this.retrievalCacheTtlSeconds * 1000),
+      reportMarkdown: response.answer,
+      resultJson: response,
+    });
+    void this.writeCachedResult(cacheKey, response);
+    void this.notifications.reportReady(userId, query);
+    return response;
   }
 
   private validateAnnualRequest(mode: ResearchSearchMode, filters: Partial<ResearchFilters> | undefined, input: AnnualRequirements) {

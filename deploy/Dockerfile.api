@@ -20,6 +20,8 @@ COPY packages/contracts/package.json packages/contracts/
 RUN pnpm install --frozen-lockfile
 COPY packages/contracts packages/contracts
 COPY apps/api apps/api
+RUN mkdir -p apps/api/resources/official-data
+COPY wpp2024_demographic_indicators_compact.xlsx apps/api/resources/official-data/
 RUN pnpm --filter @agent/contracts build \
   && pnpm --filter @agent/api prisma:generate \
   && pnpm --filter @agent/api build

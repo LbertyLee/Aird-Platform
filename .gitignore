@@ -10,6 +10,8 @@ coverage/
 *.tsbuildinfo
 *.spec.*
 *.test.*
+!apps/api/src/research/un-wpp-data.service.spec.ts
+!apps/api/src/modules/search/search-orchestrator.service.spec.ts
 **/__tests__/
 apps/web/.vite/
 apps/admin/dist/
