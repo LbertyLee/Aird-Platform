@@ -46,10 +46,6 @@ import {
   fetchDepositableLibraries,
   type UserKnowledgeLibrary,
 } from '../api/knowledge';
-import {
-  readResearchCustomOptions,
-  rememberResearchCustomOptions,
-} from '../research-custom-options';
 
 const UPLOAD_ACCEPT =
   '.txt,.md,.markdown,.html,.htm,.json,.csv,.xlsx,.xls,.pdf,.doc,.docx';
@@ -76,12 +72,6 @@ export default function ResearchPage({
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<ResearchFilters>(emptyResearchFilters);
   const [catalog, setCatalog] = useState<ResearchFilterCatalog>();
-  const [customIndicators, setCustomIndicators] = useState<string[]>(() =>
-    readResearchCustomOptions('indicators'),
-  );
-  const [customSources, setCustomSources] = useState<string[]>(() =>
-    readResearchCustomOptions('sources'),
-  );
   const [modelOptions, setModelOptions] = useState<SearchModelOption[]>([]);
   const [model, setModel] = useState('');
   const [catalogError, setCatalogError] = useState(false);
@@ -521,61 +511,24 @@ export default function ResearchPage({
                 <MultiSelect
                   label="指定指标"
                   value={filters.indicators}
-                  allowCustom
-                  options={[
-                    ...(catalog?.indicators ?? []),
-                    ...customIndicators
-                      .filter(
-                        (value) =>
-                          !catalog?.indicators.some(
-                            (item) => item.value === value,
-                          ),
-                      )
-                      .map((value) => ({ value, label: value })),
-                  ]}
-                  onChange={(values) => {
+                  options={catalog?.indicators ?? []}
+                  onChange={(values) =>
                     setFilters((current) => ({
                       ...current,
                       indicators: values,
-                    }));
-                    const known = new Set(
-                      catalog?.indicators.map((item) => item.value) ?? [],
-                    );
-                    setCustomIndicators(
-                      rememberResearchCustomOptions(
-                        'indicators',
-                        values.filter((value) => !known.has(value)),
-                      ),
-                    );
-                  }}
+                    }))
+                  }
                 />
                 <MultiSelect
                   label="指定数据源"
                   value={filters.sources}
-                  allowCustom
-                  options={[
-                    ...(catalog?.sources ?? []),
-                    ...customSources
-                      .filter(
-                        (value) =>
-                          !catalog?.sources.some(
-                            (item) => item.value === value,
-                          ),
-                      )
-                      .map((value) => ({ value, label: value })),
-                  ]}
-                  onChange={(values) => {
-                    setFilters((current) => ({ ...current, sources: values }));
-                    const known = new Set(
-                      catalog?.sources.map((item) => item.value) ?? [],
-                    );
-                    setCustomSources(
-                      rememberResearchCustomOptions(
-                        'sources',
-                        values.filter((value) => !known.has(value)),
-                      ),
-                    );
-                  }}
+                  options={catalog?.sources ?? []}
+                  onChange={(values) =>
+                    setFilters((current) => ({
+                      ...current,
+                      sources: values,
+                    }))
+                  }
                 />
                 <YearRangeSelect
                   startYear={startYear}
@@ -779,20 +732,18 @@ function MultiSelect({
   value,
   options,
   onChange,
-  allowCustom = false,
 }: {
   label: string;
   value: string[];
   options: Array<{ value: string; label: string }>;
   onChange: (value: string[]) => void;
-  allowCustom?: boolean;
 }) {
   return (
     <label className="research-filter-select">
       <span className="filter-select-label">{label}</span>
       <AntdSelect
         aria-label={label}
-        mode={allowCustom ? 'tags' : 'multiple'}
+        mode="multiple"
         value={value}
         showSearch
         optionFilterProp="label"
