@@ -16,6 +16,10 @@ import {
   periodsFromRecentYearPhrase,
 } from '../common/utils/recent-years';
 import { metricAliases } from '../modules/search/research-metric-aliases';
+import {
+  entityGroupName,
+  officialCountryGroup,
+} from '../modules/semantic/entity-group-resolution';
 import type { SemanticResolution } from '../modules/semantic/semantic.types';
 import {
   WORLD_BANK_INDICATORS,
@@ -28,6 +32,10 @@ const statisticsName = /(?:中国|国家)统计局|stats\.gov\.cn/i;
 const bankName = /世界银行|world\s*bank|worldbank\.org/i;
 const onlySource =
   /仅限|仅用|只用|只查|只能用|只从|仅从|仅使用|只使用|only\s+from|use\s+only/i;
+const alternativeSource =
+  /\b(?:IMF|OECD|Eurostat|UN\s*Data|ABS)\b|国际货币基金组织|经合组织|联合国|统计局|统计署|统计年鉴|\b(?:statistics bureau|bureau of statistics|national statistical office)\b/i;
+export const annualRelationshipQuery =
+  /变化关系|变化.{0,6}关系|相关性|联动|走势对比|共同变化|correlat|relationship|co.?mov/i;
 
 const regionalAliases: Array<[AnnualMetric, RegExp]> = [
   [
@@ -125,7 +133,7 @@ export function inferAnnualRequirements(
   const query = rawQuery.normalize('NFKC');
   if (
     filters?.libraryIds?.length ||
-    /预测|排名|政策|原因|影响|季度|月度|按月|分季度|forecast|ranking|quarterly|monthly|\bwhy\b/i.test(
+    /预测|排名|政策|原因|影响|因果|驱动|季度|月度|按月|分季度|forecast|ranking|quarterly|monthly|causality|\bwhy\b/i.test(
       query,
     ) ||
     /(?:自|从)?[12]\d{3}\s*年?\s*(?:以来|至今|起至今|起每年)|\bsince\s+[12]\d{3}\b/i.test(
@@ -163,7 +171,14 @@ export function inferAnnualRequirements(
   )
     return;
 
-  const queryWithoutSource = query.replace(
+  const officialGroup = officialCountryGroup(query);
+  if (
+    !officialGroup &&
+    (entityGroupName(query) || resolution?.entityGroups?.length)
+  )
+    return;
+
+  const queryWithoutSource = (officialGroup?.remaining ?? query).replace(
     /(?:中国|国家)统计局|世界银行|world\s*bank/gi,
     '',
   );
@@ -180,20 +195,21 @@ export function inferAnnualRequirements(
           ...(resolution?.discovery?.entities ?? []),
         ];
   const regions = [...new Set(regionTerms.flatMap(inferQueryRegions))];
+  if (officialGroup && regions.length) return;
   if (filters?.regions?.some((name) => inferQueryRegions(name).length !== 1))
     return;
   if (sourceRegions.some((name) => !regions.includes(name))) return;
   const regional = regions.length > 0;
 
   const queryCountries = inferQueryCountries(queryWithoutSource);
-  const countryTerms = filters?.countries?.length
-    ? filters.countries
-    : queryCountries.length
+  const countryTerms =
+    (filters?.countries?.length ? filters.countries : officialGroup?.countryCodes) ??
+    (queryCountries.length
       ? queryCountries
       : [
           ...(resolution?.entities ?? []).map((item) => item.name),
           ...(resolution?.discovery?.entities ?? []),
-        ];
+        ]);
   const countries = [
     ...new Set(
       countryTerms.map(countryCode).filter((code): code is string => !!code),
@@ -201,14 +217,16 @@ export function inferAnnualRequirements(
   ];
   if (
     filters?.countries?.some((name) => !countryCode(name)) ||
-    queryCountries.some((name) => !countries.includes(countryCode(name)!))
+    queryCountries.some((name) => !countries.includes(countryCode(name)!)) ||
+    officialGroup?.countryCodes.some((code) => !countries.includes(code)) ||
+    (officialGroup && countries.length !== officialGroup.countryCodes.length)
   )
     return;
   if (regional && countries.some((code) => code !== 'CHN')) return;
   if (
     regional
       ? sources.includes(worldBank)
-      : sources.includes(nationalStatistics)
+      : sources.includes(nationalStatistics) || alternativeSource.test(queryWithoutSource)
   )
     return;
 
@@ -231,9 +249,9 @@ export function inferAnnualRequirements(
   )
     return;
   if (
-    resolution?.entityGroups?.length ||
     (resolution?.intent === 'analysis' &&
-      !/比值|比重|占比|依存度|对比|比较|compare/i.test(query))
+      !annualRelationshipQuery.test(query) &&
+      !/比值|比重|占比|依存度|对比|比较|趋势|走势|compare|trend/i.test(query))
   )
     return;
   const semanticEntities = [
@@ -241,6 +259,7 @@ export function inferAnnualRequirements(
     ...(resolution?.discovery?.entities ?? []),
   ];
   if (
+    !officialGroup &&
     semanticEntities.some((name) => {
       const code = countryCode(name);
       return code
@@ -304,7 +323,7 @@ export function inferAnnualRequirements(
     return;
   if (
     !regional &&
-    /不变价|constant|名义增长|同比|购买力平价|\bPPP\b|人民币|本币|本国货币|local currency|实际\s*GDP(?!\s*(?:增长率|增速))|外债.*(?:偿债|GNI)|(?:居民消费价格指数|消费物价指数|\bCPI\b)(?!\s*(?:年度)?(?:涨幅|上涨率))/i.test(
+    /不变价|constant|名义增长|同比|购买力平价|\bPPP\b|人民币|澳元|日元|欧元|英镑|本币|本国货币|local currency|\b(?:AUD|EUR|JPY|GBP)\b|实际\s*GDP(?!\s*(?:增长率|增速))|外债.*(?:偿债|GNI)|(?:居民消费价格指数|消费物价指数|\bCPI\b)(?!\s*(?:年度)?(?:涨幅|上涨率))/i.test(
       query,
     )
   )
@@ -354,18 +373,21 @@ export function inferAnnualRequirements(
     )
   )
     return;
-  if (
-    !regional &&
-    !sources.includes(worldBank) &&
-    !metrics.every(
+  if (annualRelationshipQuery.test(query) && (regional || metrics.length !== 2)) return;
+  if (!regional && !sources.includes(worldBank)) {
+    const explicitSeries = metrics.every(
       (metric) =>
         metric === 'external_debt_stocks_usd' ||
         query
           .toUpperCase()
           .includes(worldBankAnnualIndicator(metric)?.code ?? '\0'),
-    )
-  )
-    return;
+    );
+    // A grounded query can default to the known official provider when no source was specified.
+    const canUseDefault = resolution && queryMetrics.length > 0 &&
+      metrics.every((metric) => queryMetrics.includes(metric));
+    if (!explicitSeries && !canUseDefault) return;
+    sources.push(worldBank);
+  }
   const result = annualRequirementsSchema.safeParse({
     version: 1,
     entities,

@@ -5,6 +5,7 @@ import type {
   AnnualRequirements,
 } from '@agent/contracts';
 import { countryCode } from '../common/utils/query-countries';
+import { pearsonCorrelation } from '../common/utils/pearson-correlation';
 import {
   canonicalQueryRegion,
   isProvinceLevelRegion,
@@ -394,4 +395,43 @@ export function assessAnnualCoverage(
     cells,
   };
   return { coverage, observations };
+}
+
+export function describeAnnualRelationship(scope: AnnualRequirements, observations: AnnualRow[]): string[] {
+  if (scope.metrics.length !== 2) return [];
+  const [left, right] = scope.metrics;
+  const canCompareGrowth = scope.metrics.every((metric) =>
+    ['gdp_current_usd', 'gdp_per_capita', 'population_total', 'external_debt_stocks_usd'].includes(metric),
+  );
+  const findings: string[] = [];
+  for (const entity of scope.entities) {
+    const byYear = (metric: AnnualMetric) => new Map(
+      observations
+        .filter((row) => row.entityCode === entity.code && row.indicatorCode === metric)
+        .map((row) => [row.year, row.value]),
+    );
+    const xs = byYear(left);
+    const ys = byYear(right);
+    const paired = scope.years.flatMap((year) => {
+      const x = xs.get(year);
+      const y = ys.get(year);
+      return x === undefined || y === undefined ? [] : [{ year, x, y }];
+    });
+    const level = pearsonCorrelation(paired);
+    const growth = canCompareGrowth ? paired.flatMap(({ year, x, y }) => {
+      const previousX = xs.get(year - 1);
+      const previousY = ys.get(year - 1);
+      return previousX && previousY && previousX > 0 && previousY > 0
+        ? [{ x: x / previousX - 1, y: y / previousY - 1 }]
+        : [];
+    }) : [];
+    const yearOnYear = pearsonCorrelation(growth);
+    const label = entity.name + '的' + annualMetricLabels[left] + '与' + annualMetricLabels[right];
+    findings.push(`${label}共有 ${paired.length} 个共同核验年份。${
+      level === null ? '有效配对不足或序列没有变化，无法计算水平相关性。' : `水平值的皮尔逊相关系数为 ${level.toFixed(3)}。`
+    }${
+      yearOnYear === null ? '' : `连续年份的同比增速相关系数为 ${yearOnYear.toFixed(3)}（${growth.length} 对）。`
+    }`);
+  }
+  return findings;
 }

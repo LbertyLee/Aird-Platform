@@ -9,7 +9,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { useState } from 'react';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, useLocation } from 'react-router-dom';
 import type {
   LoginResponse,
   ResearchSearchResponse,
@@ -19,7 +19,10 @@ import SearchResultsPage from './SearchResultsPage';
 import {
   searchDataAnalysisAsync,
   createAnalysisSession,
+  getRecentAnalysisSessions,
+  type AnalysisSession,
 } from '../api/data-analysis';
+import type { PendingSearchJob } from '../search-progress';
 import { carryResearchSources, generateResearchReport } from '../api/research';
 
 vi.mock('lottie-web/build/player/lottie_svg', () => ({
@@ -30,8 +33,14 @@ vi.mock('../layouts/ResearchLayout', () => ({
   default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
 }));
 vi.mock('../components/ResearchReport', () => ({
-  default: ({ result }: { result: ResearchSearchResponse }) => (
-    <article>{result.answer}</article>
+  default: ({
+    result,
+    analysis,
+  }: {
+    result: ResearchSearchResponse;
+    analysis?: AnalysisSession;
+  }) => (
+    <article data-analysis-id={analysis?.id}>{result.answer}</article>
   ),
 }));
 vi.mock('../components/DepositKnowledgeModal', () => ({ default: () => null }));
@@ -174,18 +183,59 @@ const initial = {
   mode: 'mixed',
   stages: [],
 } as unknown as ResearchSearchResponse;
-function Page() {
-  const [result, setResult] = useState(initial);
-  const [ids, setIds] = useState(['kept']);
+const searchJob: PendingSearchJob = {
+  query: '新研究问题',
+  filters: {
+    countries: [], regions: [], entities: [], indicators: [], timeRanges: [], sources: [],
+  },
+  mode: 'mixed',
+  startedAt: 1,
+};
+function savedSession(
+  id: string,
+  result: ResearchSearchResponse,
+  selectedSourceIds: string[],
+): AnalysisSession {
+  return {
+    id,
+    runId: result.runId,
+    query: result.query,
+    createdAt: '2026-11-30T00:00:00Z',
+    status: 'ready',
+    selectedSourceIds,
+    sources: [],
+    availableIndicators: [],
+    rows: [],
+    observations: [],
+    summary: [],
+    warnings: [],
+  };
+}
+function Page({
+  newSearch = false,
+  initialResult = initial,
+}: {
+  newSearch?: boolean;
+  initialResult?: ResearchSearchResponse;
+}) {
+  const [result, setResult] = useState(newSearch ? null : initialResult);
+  const [pending, setPending] = useState(newSearch ? searchJob : null);
+  const [ids, setIds] = useState(newSearch ? [] : ['kept']);
+  const location = useLocation();
   return (
+    <>
+    <div data-testid="location">{location.pathname}{location.search}</div>
     <SearchResultsPage
       session={{ accessToken: 'token' } as LoginResponse}
       result={result}
       selectedIds={ids}
       onSelectionChange={setIds}
-      onResult={setResult}
-      pendingSearch={null}
-      onClearPending={vi.fn()}
+      onResult={(next) => {
+        setResult(next);
+        setPending(null);
+      }}
+      pendingSearch={pending}
+      onClearPending={() => setPending(null)}
       onHistorySelect={vi.fn()}
       onAnalysisPending={vi.fn()}
       onAnalysisReady={vi.fn()}
@@ -193,8 +243,104 @@ function Page() {
       onLogout={vi.fn()}
       onBack={vi.fn()}
     />
+    </>
   );
 }
+
+it('新检索自动分析系统找到的来源，完成后留在结果页', async () => {
+  const run = { ...initial, runId: 'new-search', query: searchJob.query };
+  const analysis = deferred<AnalysisSession>();
+  vi.mocked(createAnalysisSession).mockReturnValueOnce(analysis.promise);
+  vi.mocked(searchDataAnalysisAsync).mockResolvedValueOnce({
+    ...run,
+    sources: [...run.sources, { ...source('supplement'), userAdded: true }],
+  });
+  render(<MemoryRouter initialEntries={['/results']}><Page newSearch /></MemoryRouter>);
+  await waitFor(() =>
+    expect(createAnalysisSession).toHaveBeenCalledWith(
+      { runId: run.runId, query: run.query, sourceIds: ['kept', 'unchecked'] },
+      expect.any(AbortSignal),
+    ),
+  );
+  await act(async () =>
+    analysis.resolve(savedSession('automatic-analysis', run, ['kept', 'unchecked'])),
+  );
+  await screen.findByRole('button', { name: '查看数据分析工作台' });
+  expect(screen.getByText(run.answer).getAttribute('data-analysis-id')).toBe(
+    'automatic-analysis',
+  );
+  expect(screen.getByTestId('location').textContent).toBe('/results');
+  expect(createAnalysisSession).toHaveBeenCalledTimes(1);
+  expect(document.querySelector<HTMLInputElement>('#research-source-supplement input')?.checked).toBe(false);
+  fireEvent.click(screen.getByRole('button', { name: '查看数据分析工作台' }));
+  expect(screen.getByTestId('location').textContent).toBe(
+    '/analysis?sessionId=automatic-analysis&view=matrix',
+  );
+  expect(createAnalysisSession).toHaveBeenCalledTimes(1);
+});
+
+it('生成数据分析表成功后一次点击直达工作台', async () => {
+  const analysis = deferred<AnalysisSession>();
+  vi.mocked(createAnalysisSession).mockReturnValueOnce(analysis.promise);
+  render(<MemoryRouter initialEntries={['/results']}><Page /></MemoryRouter>);
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: '生成数据分析表' });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  expect(createAnalysisSession).not.toHaveBeenCalled();
+  fireEvent.click(button);
+  await act(async () =>
+    analysis.resolve(savedSession('manual-analysis', initial, ['kept'])),
+  );
+  expect(screen.getByTestId('location').textContent).toBe('/analysis?sessionId=manual-analysis&view=matrix');
+});
+
+it('新检索可复用来源选择相同的历史分析', async () => {
+  const run = { ...initial, runId: 'saved-search', query: searchJob.query };
+  vi.mocked(searchDataAnalysisAsync).mockResolvedValueOnce(run);
+  vi.mocked(getRecentAnalysisSessions).mockResolvedValueOnce([
+    savedSession('existing-analysis', run, ['kept', 'unchecked']),
+  ]);
+  render(<MemoryRouter initialEntries={['/results']}><Page newSearch /></MemoryRouter>);
+  await screen.findByRole('button', { name: '查看数据分析工作台' });
+  expect(createAnalysisSession).not.toHaveBeenCalled();
+  expect(document.querySelector<HTMLInputElement>('#research-source-unchecked input')?.checked).toBe(true);
+});
+
+it('带筛选条件的年度研究重新检索时沿用筛选条件', async () => {
+  const filtered: ResearchSearchResponse = {
+    ...initial,
+    filters: { ...searchJob.filters, countries: ['澳大利亚'] },
+    requirements: {
+      version: 1,
+      entities: [{ code: 'AUS', kind: 'country', name: '澳大利亚' }],
+      years: [2025],
+      metrics: ['gdp_current_usd'],
+      sourcePolicy: 'prefer',
+      sources: ['https://data.worldbank.org'],
+    },
+  };
+  const search = deferred<ResearchSearchResponse>();
+  vi.mocked(searchDataAnalysisAsync).mockReturnValueOnce(search.promise);
+  render(
+    <MemoryRouter>
+      <Page initialResult={filtered} />
+    </MemoryRouter>,
+  );
+  const button = screen.getByRole<HTMLButtonElement>('button', { name: '重新分析' });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  expect(searchDataAnalysisAsync).toHaveBeenCalledWith(
+    filtered.query,
+    filtered.filters,
+    'mixed',
+    expect.any(AbortSignal),
+    undefined,
+    expect.any(Function),
+    expect.stringContaining('reanalyze:old:'),
+    undefined,
+    true,
+  );
+});
+
 it('重新分析真正重新检索，保留旧来源和取消勾选状态，再刷新本页初步报告', async () => {
   vi.mocked(searchDataAnalysisAsync).mockResolvedValue({
     ...initial,

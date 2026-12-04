@@ -9,6 +9,7 @@ export type SemanticParseSummary = {
   entities: string[];
   dimensions: string[];
   explanation?: string;
+  groupSources?: Array<{ name: string; url: string }>;
 };
 
 function unique(values: string[]) {
@@ -52,7 +53,9 @@ function fromPlan(
       explanation,
       ...groups.map(
         (group) =>
-          `范围：${group.name}；${group.basis || '成员范围需核实'}（候选范围，非已核实排名）。`,
+          group.sourceUrl
+            ? `${group.basis}。`
+            : `${group.name}采用候选范围，${group.basis || '成员范围需核实'}。`,
       ),
     ]
       .filter(Boolean)
@@ -63,7 +66,9 @@ function fromPlan(
     entities: unique([
       ...groups.map(
         (group) =>
-          `${group.name}（${group.members.length ? '候选范围' : '待展开'}）`,
+          group.sourceUrl
+            ? group.name
+            : `${group.name}（${group.members.length ? '候选范围' : '待展开'}）`,
       ),
       ...plan.entities,
       ...plan.countries,
@@ -74,6 +79,9 @@ function fromPlan(
       ...timeDims,
     ]),
     explanation,
+    groupSources: groups.flatMap((group) =>
+      group.sourceUrl ? [{ name: group.name, url: group.sourceUrl }] : [],
+    ),
   };
 }
 
@@ -104,6 +112,7 @@ export function buildSemanticParseSummary(
       ...(timeFromDetail && !anchoredTime ? [timeFromDetail] : []),
     ]),
     explanation: base.explanation,
+    groupSources: base.groupSources,
   };
 }
 

@@ -68,6 +68,7 @@ export class DataAnalysisService {
         plan: ResearchQueryPlan;
       };
       skipBranchAnswer?: boolean;
+      onLocalCoverageChecked?: (complete: boolean) => void;
     } = {},
   ): Promise<ResearchSearchResponse & { localCoverageComplete: boolean }> {
     const persistHistory = options.persistHistory ?? true;
@@ -95,7 +96,7 @@ export class DataAnalysisService {
     try {
       const prepared =
         options.prepared ??
-        (await this.aiQuery.prepareQuery(normalizedQuery, normalizedFilters));
+        (await this.aiQuery.prepareQueryIntent(normalizedQuery, normalizedFilters));
       const cachedSources = sortResearchSources(
         (await this.repository.findCachedStructuredSources({
           userId,
@@ -111,6 +112,7 @@ export class DataAnalysisService {
         cachedSources,
         prepared.plan,
       );
+      options.onLocalCoverageChecked?.(localCoverageComplete);
       const knowledgeResult = await this.aiQuery.execute(
         normalizedQuery,
         normalizedFilters,

@@ -123,7 +123,7 @@ export function timeRangeLabelsForPlan(
 
 /** Explicit annual intervals override edition years and stale semantic time hints. */
 export function explicitYearRangePeriods(query: string): string[] | null {
-  const ranges = [...query.matchAll(/(?<!\d)([12]\d{3})\s*年?\s*(?:[-–—~～至到]|\b(?:to|through)\b)\s*([12]\d{3})(?!\d)\s*年?/gi)];
+  const ranges = [...query.normalize('NFKC').matchAll(/(?<!\d)([12]\d{3})\s*年?\s*(?:[-‐‑‒–—―−~一至到]|\b(?:to|through)\b)\s*([12]\d{3})(?!\d)\s*年?/gi)];
   if (!ranges.length) return null;
   const years = new Set<string>();
   for (const range of ranges) {

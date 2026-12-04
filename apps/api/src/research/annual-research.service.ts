@@ -50,7 +50,7 @@ export class AnnualResearchService {
   async retrieve(
     userId: string,
     scope: AnnualRequirements,
-    sourcePlan?: ResearchSourcePlan,
+    planSupplementalSources?: () => Promise<ResearchSourcePlan | undefined>,
   ) {
     const rows: AnnualRow[] = [];
     const rates: AnnualExchangeRate[] = [];
@@ -61,7 +61,7 @@ export class AnnualResearchService {
       year: number;
       sourceUrl: string;
     }> = [];
-    const deadline = Date.now() + 60_000;
+    let deadline = Date.now() + 60_000;
     const status = () => assessAnnualCoverage(scope, rows, reviewTables, rates);
     const gapLabels = () =>
       status()
@@ -520,6 +520,13 @@ export class AnnualResearchService {
         const gaps = status().coverage.cells.filter(
           (cell) => cell.status === 'missing',
         );
+        const planningStartedAt = Date.now();
+        const sourcePlan =
+          gaps.length && planSupplementalSources
+            ? await planSupplementalSources()
+            : undefined;
+        // Preserve the retrieval budget when source planning is deferred.
+        deadline += Date.now() - planningStartedAt;
         const sites = [
           ...new Set([
             ...scope.sources.filter(isStatisticsSite),
@@ -529,7 +536,7 @@ export class AnnualResearchService {
             ...chinaStatisticsSites,
           ]),
         ].filter((url) => annualSourceAllowed(scope, url));
-        if (sites.length && gaps.length) {
+        if (sites.length && gaps.length && Date.now() < deadline) {
           const queries = scope.metrics.flatMap((metric) => {
             const cells = gaps.filter((gap) => gap.metric === metric);
             if (!cells.length) return [];

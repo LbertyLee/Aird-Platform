@@ -20,16 +20,23 @@ import {
   SiteDataDiscoveryService,
 } from './site-data-discovery.service';
 import { runResearchRetrievalGraph } from '../modules/search/research-retrieval-graph';
+import { SearchOrchestratorService } from '../modules/search/search-orchestrator.service';
 import { ConfigService } from '@nestjs/config';
 import { AnnualResearchService } from './annual-research.service';
 import { ChinaYearbookDataService } from './china-yearbook-data.service';
 import {
   annualRow,
   assessAnnualCoverage,
+  describeAnnualRelationship,
   readAnnualTableRows,
 } from './annual-observations';
 import { inferAnnualRequirements } from './annual-requirements';
+import { withEntityGroupScope } from '../modules/semantic/entity-group-resolution';
 import type { SemanticResolution } from '../modules/semantic/semantic.types';
+
+jest.mock('../infrastructure/milvus/milvus.service', () => ({
+  MilvusService: class MilvusService {},
+}));
 
 const resolvedLookup: SemanticResolution = {
   metrics: [],
@@ -40,6 +47,139 @@ const resolvedLookup: SemanticResolution = {
   intent: 'metric_query',
   confidence: 1,
 };
+
+it.each([
+  ['查找联合国主要国家1960一2025年GDP与总人口的变化关系', ['CHN', 'FRA', 'RUS', 'GBR', 'USA']],
+  ['Compare total population and GDP of G7 countries, 2000 to 2025', ['CAN', 'FRA', 'DEU', 'ITA', 'JPN', 'GBR', 'USA']],
+])('expands %s to a documented annual scope', (query, codes) => {
+  const resolution = withEntityGroupScope(query, {
+    ...resolvedLookup,
+    discovery: { entities: ['墨西哥'], metrics: [], dataNeeds: [], websites: [] },
+  });
+  expect(resolution.entityGroups?.[0]).toMatchObject({
+    name: expect.any(String),
+    members: resolution.discovery?.entities,
+    sourceUrl: expect.stringMatching(/^https:\/\//),
+  });
+  expect(resolution.discovery?.entities).not.toContain('墨西哥');
+  const scope = inferAnnualRequirements(query, undefined, resolution);
+  expect(scope?.entities.map(({ code }) => code)).toEqual(codes);
+  expect(scope?.years.at(-1)).toBe(2025);
+  expect(scope?.metrics).toEqual(['gdp_current_usd', 'population_total']);
+  expect(scope?.sources).toEqual(['https://data.worldbank.org']);
+});
+
+it.each([
+  '使用联合国主要国家2024年人口总量数据',
+  'G7国家2024年人口总量（仅用联合国数据）',
+  'G7国家2024年GDP（不含美国）',
+  'G7中的英国和法国2024年GDP',
+  '2024年联合国成员国GDP前十名',
+  '主要国家2024年GDP与人口总量',
+  '1960年当时的安理会常任理事国GDP',
+])('preserves qualifiers or unresolved membership in %s', (query) => {
+  const resolution = {
+    ...resolvedLookup,
+    discovery: { entities: ['美国'], metrics: [], dataNeeds: [], websites: [] },
+  };
+  expect(inferAnnualRequirements(query, undefined, resolution)).toBeUndefined();
+});
+
+it.each([
+  ['查找澳大利亚1960一2025年的GDP总量与人口总量数据的变化关系', 'AUS', 1960, 2025],
+  ['Relationship between total population and GDP in Canada, 1980 to 2022', 'CAN', 1980, 2022],
+] as const)('maps %s to both official series and every requested year', (query, country, start, end) => {
+  const resolution = { ...resolvedLookup, intent: 'analysis' as const, time: { type: 'YEAR' as const, value: 2024 } };
+  const scope = inferAnnualRequirements(query, undefined, resolution);
+  expect(scope).toMatchObject({
+    entities: [expect.objectContaining({ code: country })],
+    metrics: ['gdp_current_usd', 'population_total'],
+    sources: ['https://data.worldbank.org'],
+  });
+  expect(scope?.years).toEqual(Array.from({ length: end - start + 1 }, (_, index) => start + index));
+  const plan = buildResearchQueryPlan({ originalQuery: query, optimizedQuery: query, filters: normalizeFilters(), resolution });
+  expect(plan.periods).toEqual(scope?.years.map(String));
+});
+
+it('keeps explicit sources, currency, and causal questions out of the default annual route', () => {
+  for (const query of [
+    '使用澳大利亚统计局数据查询澳大利亚1960一2025年GDP总量与人口总量的变化关系',
+    '用世界银行和 OECD 比较澳大利亚1960一2025年GDP总量与人口总量的变化关系',
+    '澳大利亚1960一2025年GDP总量（澳元）与人口总量的变化关系',
+    '澳大利亚1960一2025年人口总量如何影响 GDP 总量',
+  ]) {
+    expect(inferAnnualRequirements(query, undefined, resolvedLookup)).toBeUndefined();
+  }
+});
+
+it('describes a relationship using shared verified years without bridging a missing year for growth', () => {
+  const scope = inferAnnualRequirements('从世界银行查澳大利亚2018—2024年GDP与总人口的变化关系')!;
+  const entity = scope.entities[0];
+  const source = 'https://api.worldbank.org/v2';
+  const rows = [2018, 2019, 2020, 2022, 2023].flatMap((year, index) => [
+    annualRow('gdp_current_usd', entity, year, (index + 1) ** 2, '美元', source)!,
+    annualRow('population_total', entity, year, (index + 1) ** 2 * 3, '人', source)!,
+  ]);
+  const [relationship] = describeAnnualRelationship(scope, assessAnnualCoverage(scope, rows).observations);
+  expect(relationship).toContain('5 个共同核验年份');
+  expect(relationship).toContain('1.000（3 对）');
+});
+
+it.each([false, true])(
+  'starts external retrieval before the local branch finishes only when cache coverage is incomplete (%s)',
+  async (complete) => {
+    const result = { sources: [], stages: [], answer: '', localCoverageComplete: complete };
+    let finishLocal!: () => void;
+    const localPending = new Promise<void>((resolve) => {
+      finishLocal = resolve;
+    });
+    let coverageReported!: () => void;
+    const coveragePending = new Promise<void>((resolve) => {
+      coverageReported = resolve;
+    });
+    const searchLocal = jest.fn(async (
+      _user: string, _query: string, _filters: unknown,
+      options: { onLocalCoverageChecked: (complete: boolean) => void },
+    ) => {
+      options.onLocalCoverageChecked(complete);
+      coverageReported();
+      await localPending;
+      return result;
+    });
+    const searchExternal = jest.fn().mockResolvedValue(result);
+    const planSources = jest.fn().mockResolvedValue({});
+    const summarize = jest.fn();
+    const service = new SearchOrchestratorService(
+      { search: searchLocal } as never,
+      { search: searchExternal } as never,
+      {
+        prepareQueryIntent: async () => ({}),
+        prepareQuerySources: planSources,
+        summarizeBranchAnswers: summarize,
+      } as never,
+      { createRun: async () => 'run', completeRun: jest.fn() } as never,
+      {} as never, {} as never, {} as never, {} as never,
+      new ConfigService({ RESEARCH_ANNUAL_ENABLED: 'false' }),
+      { assertCanSearch: jest.fn(), consumeLlmUsagePoints: jest.fn() } as never,
+      { reportReady: jest.fn() } as never,
+      { get: async () => null, set: jest.fn() } as never,
+      { measure: async (operation: () => Promise<unknown>) => ({ result: await operation(), usage: [] }) } as never,
+      { run: (_model: unknown, operation: () => Promise<unknown>) => operation() } as never,
+    );
+    const pending = service.search('owner', '查找贵州发电量');
+    try {
+      await Promise.race([coveragePending, pending]);
+      expect(searchLocal).toHaveBeenCalledTimes(1);
+      expect(planSources).toHaveBeenCalledTimes(complete ? 0 : 1);
+      expect(searchExternal).toHaveBeenCalledTimes(complete ? 0 : 1);
+    } finally {
+      finishLocal();
+      await pending;
+    }
+    expect(searchExternal).toHaveBeenCalledTimes(complete ? 0 : 1);
+    expect(summarize).not.toHaveBeenCalled();
+  },
+);
 
 it('keeps an explicit year when semantic planning supplies a different period', () => {
   const plan = buildResearchQueryPlan({
@@ -434,13 +574,13 @@ it('searches the planned local statistics site and verifies the downloaded regio
     { discover } as never,
     { searchSources, configured: true } as never,
   );
-  const result = await service.retrieve('owner', scope, {
+  const result = await service.retrieve('owner', scope, async () => ({
     status: 'ready',
     allowDiscovery: false,
     intentSummary: '',
     dataNeeds: [],
     sources: [{ websiteUrl: site, reason: '', query: '杭州统计年鉴' }],
-  });
+  }));
   expect(searchSources).toHaveBeenCalledWith(
     expect.stringContaining('杭州 2021—2023 年末常住人口'),
     expect.arrayContaining([expect.objectContaining({ websiteUrl: site })]),
@@ -913,4 +1053,31 @@ it('fills the full requested external debt range from the World Bank series', as
   } finally {
     fetcher.mockRestore();
   }
+});
+
+it('queries a missing official year once across web search rounds and preserves the gap', async () => {
+  const query = '世界银行中国2023到2024年外债总量';
+  const plan = buildResearchQueryPlanLite(query);
+  plan.metrics = ['外债总量'];
+  const bank = new WorldBankDataService();
+  const fetchSeries = jest.spyOn(bank, 'fetch').mockResolvedValueOnce([{
+    title: 'World Bank External Debt',
+    sourceUrl: 'https://api.worldbank.org/v2/country/CHN/indicator/DT.DOD.DECT.CD',
+    textContent: '',
+    metadata: {},
+    structuredData: [{
+      countryCode: 'CHN', indicatorCode: 'DT.DOD.DECT.CD', year: 2023, value: 100,
+    }],
+  }]).mockResolvedValue([]);
+  const coverage = new OfficialResearchCoverage(bank, query, normalizeFilters(), plan, true);
+  expect((await coverage.retrieve())[0].officialData).toHaveLength(1);
+  expect(await coverage.retrieve()).toEqual([]);
+  expect(await coverage.retrieve()).toEqual([]);
+  expect(fetchSeries).toHaveBeenCalledTimes(2);
+  expect(fetchSeries).toHaveBeenLastCalledWith(expect.objectContaining({
+    indicators: ['DT.DOD.DECT.CD'], timeRanges: ['2024'],
+  }), '');
+  expect(coverage.evaluate(null)).toMatchObject({
+    sufficient: false, gaps: [expect.stringContaining('2024')],
+  });
 });

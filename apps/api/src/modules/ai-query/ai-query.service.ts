@@ -167,10 +167,6 @@ export class AiQueryService {
     return this.chat.optimizeResearchQuery(query, filters);
   }
 
-  async draftResearchQuestion(document: string) {
-    return this.chat.draftResearchQuestion(document);
-  }
-
   async prepareQuery(
     query: string,
     filters: ResearchFilters,
@@ -180,6 +176,18 @@ export class AiQueryService {
     plan: ResearchQueryPlan;
   }> {
     return this.planning.prepare(query, filters);
+  }
+
+  async prepareQueryIntent(query: string, filters: ResearchFilters) {
+    return this.planning.prepareIntent(query, filters);
+  }
+
+  async prepareQuerySources(
+    query: string,
+    filters: ResearchFilters,
+    intent: { optimizedQuery: string; resolution: SemanticResolution },
+  ) {
+    return this.planning.prepareSources(query, filters, intent);
   }
 
   async summarizeBranchAnswers(
@@ -217,7 +225,9 @@ export class AiQueryService {
     };
     const prepared = options?.resolution
       ? undefined
-      : await this.prepareQuery(normalized, normalizedFilters);
+      : mode === 'knowledge' || options?.disableExternalSearch
+        ? await this.prepareQueryIntent(normalized, normalizedFilters)
+        : await this.prepareQuery(normalized, normalizedFilters);
     const optimizedQuery =
       options?.optimizedQuery ??
       prepared?.optimizedQuery ??
@@ -625,6 +635,7 @@ export class AiQueryService {
         }),
       );
       const visitedDownloads = new Set<string>();
+      const evaluations = new Map<string, ResearchEvaluation>();
       const retrieval = await runResearchRetrievalGraph({
         initialPlan:
           !sourcePlan.sources.length && officialRequested
@@ -880,21 +891,24 @@ export class AiQueryService {
               ? official.evaluate(noEvidence)!
               : noEvidence;
           }
-          let model = null;
-          try {
-            model = await this.chat.evaluateResearchEvidence(
-              normalized,
-              sourcePlan.dataNeeds,
-              unique.slice(0, 20).map((item) => ({
-                url: item.url,
-                title: item.title,
-                content: [item.description, ...item.extraSnippets]
-                  .join('\n')
-                  .slice(0, 2500),
-              })),
-            );
-          } catch {
-            /* Official coverage can still identify gaps without an LLM. */
+          const evidence = unique.slice(0, 20).map((item) => ({
+            url: item.url,
+            title: item.title,
+            content: [item.description, ...item.extraSnippets]
+              .join('\n')
+              .slice(0, 2500),
+          }));
+          const evaluationKey = JSON.stringify(evidence);
+          let model = evaluations.get(evaluationKey) ?? null;
+          if (!model) {
+            try {
+              model = await this.chat.evaluateResearchEvidence(
+                normalized, sourcePlan.dataNeeds, evidence,
+              );
+              if (model) evaluations.set(evaluationKey, model);
+            } catch {
+              /* Official coverage can still identify gaps without an LLM. */
+            }
           }
           return officialRequested ? official.evaluate(model) : model;
         },
@@ -1015,6 +1029,7 @@ export class AiQueryService {
       if (uniqueExaResults.length) {
         const titleTranslations = await this.chat.translateDisplayNames(
           uniqueExaResults.map((result) => result.title),
+          2_500,
         );
         await this.evidence.saveExternalEvidence(
           aiQueryId,

@@ -26,7 +26,9 @@ import type {
   ResearchSearchProgress,
 } from '@agent/contracts';
 import { annualRequirementsSchema, annualMetricEntityKind, annualMetricLabels, researchSearchResponseSchema } from '@agent/contracts';
-import { inferAnnualRequirements } from '../../research/annual-requirements';
+import { annualRelationshipQuery, inferAnnualRequirements } from '../../research/annual-requirements';
+import { entityGroupName, officialCountryGroup } from '../semantic/entity-group-resolution';
+import { describeAnnualRelationship } from '../../research/annual-observations';
 import type { ResearchSourcePlan } from '../semantic/semantic.types';
 import { AnnualResearchService } from '../../research/annual-research.service';
 import { countryCode, countryChineseName } from '../../common/utils/query-countries';
@@ -455,12 +457,12 @@ export class SearchOrchestratorService {
         cachedAt: new Date().toISOString(),
       };
     const canInferAnnual = annualEnabled && !!this.annualResearch;
-    let prepared: Awaited<ReturnType<AiQueryService['prepareQuery']>> | undefined;
+    let prepared: Awaited<ReturnType<AiQueryService['prepareQueryIntent']>> | undefined;
     let fallbackScope: AnnualRequirements | undefined;
     if (!explicitScope && mode === 'mixed') {
       const prepareStartedAt = Date.now();
       try {
-        prepared = await this.aiQuery.prepareQuery(normalizedQuery, normalizedFilters);
+        prepared = await this.aiQuery.prepareQueryIntent(normalizedQuery, normalizedFilters);
       } catch (error) {
         fallbackScope = canInferAnnual ? inferAnnualRequirements(normalizedQuery, normalizedFilters) : undefined;
         if (!fallbackScope) throw error;
@@ -473,9 +475,26 @@ export class SearchOrchestratorService {
         ? inferAnnualRequirements(normalizedQuery, normalizedFilters, prepared.resolution)
         : undefined
     );
+    const intent = prepared;
+    const prepareSources = async () => {
+      if (!intent) return;
+      const started = Date.now();
+      try {
+        return await this.aiQuery.prepareQuerySources(normalizedQuery, normalizedFilters, intent);
+      } finally {
+        mark('prepareSources', started);
+      }
+    };
     let result: ResearchSearchResponse;
     if (scope && this.annualResearch) {
-      result = await this.searchAnnual(userId, normalizedQuery, normalizedFilters, scope, cacheKey, model, jobId, prepared?.resolution.sourcePlan);
+      result = await this.searchAnnual(userId, normalizedQuery, normalizedFilters, scope, cacheKey, model, jobId, async () => {
+        try {
+          return (await prepareSources())?.resolution.sourcePlan;
+        } catch {
+          this.logger.warn('Research source planning failed; continuing with official annual sources.');
+          return undefined;
+        }
+      });
     } else if (mode === 'knowledge') {
       await reportResearchProgress({
         stage: 'searching',
@@ -489,22 +508,35 @@ export class SearchOrchestratorService {
         mode: 'ai-search',
       });
     } else {
-      // User searches must always execute a fresh retrieval.  Historical
-      // runs remain available for browsing, but they are not search caches.
       const branchesStartedAt = Date.now();
       await reportResearchProgress({
         stage: 'searching',
         message: '正在优先检索本地结构化数据库及知识库',
       });
+      const searchExternal = () =>
+        Promise.allSettled([
+          (async () => {
+            const externalPlan = await prepareSources();
+            return this.external.search(userId, query, filters, {
+              persistHistory: false,
+              prepared: externalPlan,
+              skipBranchAnswer: true,
+              mode: 'ai-search',
+            });
+          })(),
+        ]).then(([branch]) => branch);
+      let externalTask: ReturnType<typeof searchExternal> | undefined;
       const [knowledgeBranch] = await Promise.allSettled([
         this.knowledge.search(userId, query, filters, {
           persistHistory: false,
           prepared,
           skipBranchAnswer: true,
+          onLocalCoverageChecked: (complete) => {
+            if (!complete) externalTask ??= searchExternal();
+          },
         }),
       ]);
-      const localComplete =
-        knowledgeBranch.status === 'fulfilled' &&
+      const localComplete = knowledgeBranch.status === 'fulfilled' &&
         knowledgeBranch.value.localCoverageComplete;
       const externalBranch: PromiseSettledResult<ResearchSearchResponse> =
         localComplete
@@ -526,16 +558,7 @@ export class SearchOrchestratorService {
                 exaConfigured: false,
               } as unknown as ResearchSearchResponse,
             }
-          : (
-              await Promise.allSettled([
-                this.external.search(userId, query, filters, {
-                  persistHistory: false,
-                  prepared,
-                  skipBranchAnswer: true,
-                  mode: 'ai-search',
-                }),
-              ])
-            )[0];
+          : await (externalTask ?? searchExternal());
       mark('branches', branchesStartedAt);
       const knowledge =
         knowledgeBranch.status === 'fulfilled' ? knowledgeBranch.value : null;
@@ -577,11 +600,13 @@ export class SearchOrchestratorService {
             detail: `[Exa 分支] ${stage.detail}`,
           })),
         ],
-        answer: await this.summarizeMixedAnswer(
-          query,
-          knowledge?.answer ?? '',
-          external?.answer ?? '',
-        ),
+        answer: knowledge?.sources.length || external?.sources.length
+          ? await this.summarizeMixedAnswer(
+              query,
+              knowledge?.answer ?? '',
+              external?.answer ?? '',
+            )
+          : '暂无足够内部或外部证据回答该问题。',
       } as ResearchSearchResponse;
       mark('summarizeMixedAnswer', summarizeStartedAt);
       const persistStartedAt = Date.now();
@@ -778,7 +803,7 @@ export class SearchOrchestratorService {
     return { ...scope, entities, years: [...new Set(scope.years)].sort((a, b) => a - b), metrics: [...new Set(scope.metrics)] };
   }
 
-  private async searchAnnual(userId: string, query: string, filters: ResearchFilters, scope: AnnualRequirements, fingerprint: string, model?: string, jobId?: string, sourcePlan?: ResearchSourcePlan): Promise<ResearchSearchResponse> {
+  private async searchAnnual(userId: string, query: string, filters: ResearchFilters, scope: AnnualRequirements, fingerprint: string, model?: string, jobId?: string, planSupplementalSources?: () => Promise<ResearchSourcePlan | undefined>): Promise<ResearchSearchResponse> {
     const service = this.annualResearch!;
     const id = jobId ? `annual-${jobId}` : undefined;
     const scopeFingerprint = createHash('sha256').update(JSON.stringify([fingerprint, scope])).digest('hex');
@@ -796,14 +821,30 @@ export class SearchOrchestratorService {
           this.logger.warn(`Annual retrieval checkpoint unavailable for ${runId}`);
         }
       }
-      const retrieved = stored ?? await service.retrieve(userId, scope, sourcePlan);
+      const retrieved = stored ?? await service.retrieve(userId, scope, planSupplementalSources);
       if (checkpoint && !stored) {
         await this.redis.set(checkpoint, JSON.stringify(retrieved), this.searchJobTtlSeconds)
           .catch(() => this.logger.warn(`Annual retrieval checkpoint could not be saved for ${runId}`));
       }
       const { coverage, observations, sources, trace } = retrieved;
       const snapshot = await service.saveObservations(userId, scope, observations);
-      const answer = `已核验 ${coverage.verified} / ${coverage.expected} 项年度数据。各年份的数值、来源与缺口见年度覆盖。`;
+      const relationships = annualRelationshipQuery.test(query)
+        ? describeAnnualRelationship(scope, observations)
+        : [];
+      const officialGroup = officialCountryGroup(query);
+      const group = officialGroup &&
+        officialGroup.countryCodes.length === scope.entities.length &&
+        scope.entities.every((entity) =>
+          entity.kind === 'country' && officialGroup.countryCodes.includes(entity.code),
+        )
+        ? officialGroup.group
+        : undefined;
+      const answer = [
+        `已核验 ${coverage.verified} / ${coverage.expected} 项年度数据。各年份的数值、来源与缺口见年度覆盖。`,
+        ...(group ? [`${group.basis}，包括${group.members.join('、')}。`] : []),
+        ...relationships,
+        ...(relationships.length ? ['长期共同趋势会影响水平相关性。因果关系需要另外验证。'] : []),
+      ].join('\n\n');
       const published = service.toSources(snapshot ? [snapshot, ...sources] : sources);
       const usedExa = trace.rounds.some((round) => round.queries.length > 0);
       const result: ResearchSearchResponse = {
@@ -811,6 +852,7 @@ export class SearchOrchestratorService {
         cacheHit: false, cachedAt: null, usedExa, exaConfigured: usedExa,
         matchedLocally: (trace.rounds[0]?.hits ?? 0) > 0, answer, sources: published,
         plan: {
+          ...(group ? { entityGroups: [group] } : {}),
           countries: scope.entities.filter((item) => item.kind === 'country').map((item) => item.name),
           regions: scope.entities.filter((item) => item.kind === 'region').map((item) => item.name),
           entities: scope.entities.map((item) => item.name), timeRanges: scope.years.map(String),
@@ -1030,7 +1072,8 @@ export class SearchOrchestratorService {
   ) {
     return (
       this.mixedFingerprint(query, filters, userId) +
-      `:${mode}:${model ?? 'default'}`
+      `:${mode}:${model ?? 'default'}` +
+      (entityGroupName(query) ? ':country-groups-v1' : '')
     );
   }
 
@@ -1038,7 +1081,7 @@ export class SearchOrchestratorService {
     key: string,
   ): Promise<ResearchSearchResponse | null> {
     try {
-      const raw = await this.redis.get(`search:result:v8:${key}`);
+      const raw = await this.redis.get(`search:result:v9:${key}`);
       return raw ? (JSON.parse(raw) as ResearchSearchResponse) : null;
     } catch {
       return null;
@@ -1051,7 +1094,7 @@ export class SearchOrchestratorService {
   ): Promise<void> {
     try {
       await this.redis.set(
-        `search:result:v8:${key}`,
+        `search:result:v9:${key}`,
         JSON.stringify(result),
         this.retrievalCacheTtlSeconds,
       );

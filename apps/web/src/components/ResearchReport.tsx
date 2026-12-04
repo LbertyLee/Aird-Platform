@@ -40,7 +40,9 @@ export default function ResearchReport({
           任务 {result.runId} ·{' '}
           {analysis
             ? `生成时间：${new Date(analysis.createdAt).toLocaleString('zh-CN', { hour12: false })}`
-            : '正在整理研究报告'}
+            : busy
+              ? '正在整理研究报告'
+              : '检索摘要'}
           <br />
           检索范围：
           {result.mode === 'knowledge'
@@ -85,7 +87,7 @@ export default function ResearchReport({
         ) : (
           <p>
             {busy
-              ? '正在对全部检索文档提取数据，完成标准化、清洗和交叉验证后整理研究结论。'
+              ? '正在提取来源中的数据，完成标准化、清洗和交叉验证后整理研究结论。'
               : '本次来源暂未提供可用的研究结论，请查看原始来源及数据处理提示。'}
           </p>
         )}

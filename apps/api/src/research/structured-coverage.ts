@@ -215,7 +215,8 @@ export function structuredCoverageComplete(
     !regions.length ||
     !metrics.length ||
     !periods.length ||
-    plan.dimensions?.length
+    plan.dimensions?.length ||
+    plan.entityGroups?.some((group) => !group.sourceUrl)
   )
     return false;
   const rows = sources

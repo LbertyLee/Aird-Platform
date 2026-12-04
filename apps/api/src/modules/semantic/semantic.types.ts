@@ -33,11 +33,12 @@ export type ResolvedTime = {
   end?: string;
 };
 
-/** Candidate scope inferred from a collective name, not a verified ranking. */
+/** Collective scope. A source URL identifies a documented member list. */
 export type ResolvedEntityGroup = {
   name: string;
   basis: string;
   members: string[];
+  sourceUrl?: string;
 };
 
 /** Request-scoped research needs, never database IDs or verified evidence. */

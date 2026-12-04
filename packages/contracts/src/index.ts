@@ -77,11 +77,12 @@ export const researchQueryPlanSchema = z.object({
   indicators: z.array(z.string()),
   /** Semantic catalog and discovery dimensions; absent in historical plans. */
   dimensions: z.array(z.string()).optional(),
-  /** Inferred collective scopes; members are candidates, not verified rankings. */
+  /** Collective scopes may carry a source for their member list. */
   entityGroups: z.array(z.object({
     name: z.string(),
     basis: z.string(),
     members: z.array(z.string()),
+    sourceUrl: z.string().url().optional(),
   })).optional(),
   timeRanges: z.array(z.string()),
   sources: z.array(z.string()),

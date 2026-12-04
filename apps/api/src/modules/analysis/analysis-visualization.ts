@@ -1,4 +1,5 @@
 import { BadRequestException } from '@nestjs/common';
+import { pearsonCorrelation } from '../../common/utils/pearson-correlation';
 import type {
   AnalysisPresentation,
   AnalysisVisualDataset,
@@ -98,12 +99,7 @@ export function buildVisualReport(
     const other = comparison.points.find((item) => item.entity === point.entity && item.period === point.period && !item.conflict && item.value !== null);
     return other?.value == null ? [] : [{ x: point.value, y: other.value }];
   }) : [];
-  const meanX = paired.reduce((sum, point) => sum + point.x, 0) / paired.length;
-  const meanY = paired.reduce((sum, point) => sum + point.y, 0) / paired.length;
-  const covariance = paired.reduce((sum, point) => sum + (point.x - meanX) * (point.y - meanY), 0);
-  const varianceX = paired.reduce((sum, point) => sum + (point.x - meanX) ** 2, 0);
-  const varianceY = paired.reduce((sum, point) => sum + (point.y - meanY) ** 2, 0);
-  const correlation = paired.length >= 3 && varianceX > 0 && varianceY > 0 ? covariance / Math.sqrt(varianceX * varianceY) : null;
+  const correlation = pearsonCorrelation(paired);
   return {
     title: `${dataset.name}${comparison ? ` 与 ${comparison.name}` : ''}${dataset.unit && !comparison ? `（${dataset.unit}）` : ''} 分析结果`,
     createdAt: new Date().toISOString(),

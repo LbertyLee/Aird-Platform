@@ -1,8 +1,6 @@
 import path from 'node:path';
 import { StructuredDataStore } from './structured-data-store';
 import { createHash } from 'node:crypto';
-import { inferAnnualRequirements } from './annual-requirements';
-import { normalizeFilters } from '../modules/search/search-normalization';
 import {
   BadRequestException,
   ForbiddenException,
@@ -103,41 +101,6 @@ export class ResearchService {
 
   async getFilterCatalog() {
     return (await this.catalog.load()).filters;
-  }
-
-  async readResearchBrief(file: Express.Multer.File) {
-    if (!/\.(docx?|pdf|md|txt)$/i.test(file.originalname))
-      throw new BadRequestException('请选择 Word、PDF、Markdown 或文本需求文档。');
-    const parsed = await this.parser.parseFile(file);
-    const document = parsed.textContent;
-    const limit = 32_000;
-    const paragraphs = document.split(/\n+/).map((text) => text.trim()).filter(Boolean);
-    const first = paragraphs[0];
-    const anchor = first?.length <= 500 && /^(?:查找|查询|请查|获取|检索|find|look up|retrieve)\s*/i.test(first)
-      ? inferAnnualRequirements(first)
-      : undefined;
-    const sample = document.length > limit
-      ? [document.slice(0, 12_000), document.slice(Math.floor((document.length - 10_000) / 2), Math.floor((document.length + 10_000) / 2)), document.slice(-10_000)].join('\n[省略]\n')
-      : document;
-    const query = anchor ? first : await this.aiQuery.draftResearchQuestion(sample);
-    const cited = query ? paragraphs.indexOf(query) : -1;
-    const inferredFromText = query ? anchor ?? inferAnnualRequirements(query) : undefined;
-    const prepared = query && !inferredFromText
-      ? await this.aiQuery.prepareQuery(query, normalizeFilters()).catch(() => undefined)
-      : undefined;
-    const inferred = inferredFromText ?? (query && prepared ? inferAnnualRequirements(query, undefined, prepared.resolution) : undefined);
-    const documentRef = {
-      checksum: createHash('sha256').update(file.buffer).digest('hex'),
-      ...(cited >= 0 ? { paragraph: cited + 1 } : {}),
-    };
-    const requirements = inferred ? { ...inferred, documentRef } : undefined;
-    return {
-      query, requirements,
-      excerpt: document.slice(0, 3000), truncated: document.length > limit,
-      documentRef,
-      citations: cited >= 0 ? [{ paragraph: cited + 1, quote: paragraphs[cited] }] : [],
-      issues: query && cited < 0 ? ['请核对提取的查询与原文。'] : [],
-    };
   }
 
   getStatus() {

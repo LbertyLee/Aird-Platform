@@ -25,6 +25,7 @@ export class OfficialResearchCoverage {
   private readonly request: OfficialPlan;
   private readonly criteria: WorldBankQueryCriteria | undefined;
   private readonly rows = new Map<string, Record<string, unknown>>();
+  private readonly requestedGaps = new Set<string>();
   private readonly datasets: OfficialStructuredDataset[] = [];
   private readonly completeScope: boolean;
 
@@ -120,10 +121,14 @@ export class OfficialResearchCoverage {
     if (!this.criteria) return [];
     const gaps = this.missing();
     if (!gaps.length) return [];
+    const requestKey = JSON.stringify(gaps);
+    if (this.requestedGaps.has(requestKey)) return [];
+    this.requestedGaps.add(requestKey);
     // Query only countries still missing rows. The API filters years and indicator codes.
     const datasets = await this.worldBank.fetch(
       {
         ...this.request,
+        indicators: [...new Set(gaps.map((gap) => gap.indicator))],
         countries: [...new Set(gaps.map((gap) => gap.country))],
         timeRanges: [...new Set(gaps.flatMap((gap) => gap.years))].sort(),
       },
