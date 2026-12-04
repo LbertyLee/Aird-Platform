@@ -687,7 +687,7 @@ export class SearchOrchestratorService {
     const runId = await this.repository.createRun({
       id: jobId ? `wpp-${jobId}` : undefined,
       query,
-      fingerprint: cacheKey,
+      fingerprint: createHash('sha256').update(cacheKey).digest('hex'),
       filters,
       userId,
     });

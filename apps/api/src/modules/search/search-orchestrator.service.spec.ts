@@ -123,6 +123,11 @@ describe('SearchOrchestratorService WPP route', () => {
     expect(result.sources).toHaveLength(1);
     expect(result.sources[0]?.recordCount).toBe(2);
     expect(result.plan.timeRanges).toEqual(['1950-2100']);
+    expect(repository.createRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        fingerprint: expect.stringMatching(/^[a-f0-9]{64}$/),
+      }),
+    );
     expect(repository.completeRun).toHaveBeenCalledWith(
       expect.objectContaining({ sourceIds: ['wpp-snapshot'] }),
     );
