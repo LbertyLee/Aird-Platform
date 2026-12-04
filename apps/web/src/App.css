@@ -1296,6 +1296,7 @@
 .history-view .research-main { padding: 28px 32px 48px; }
 .history-view-heading { margin: 0; color: #102444; font-size: 22px; line-height: 1.4; }
 .history-view .recent-searches { max-width: none; margin: 20px 0 0; }
+.history-view .recent-searches-grid { grid-template-columns: minmax(0, 1fr); }
 .history-sidebar { min-height: calc(100vh - 70px); border-right: 1px solid #dfe7f3; background: #fff; }
 .history-title { display: flex; height: 76px; padding: 0 12px; align-items: center; justify-content: space-between; border-bottom: 1px solid #e9eff7; }
 .history-title strong { margin-right: auto; margin-left: 50px; display: flex; align-items: center; gap: 6px; color: #172b4d; font-size: 14px; }
@@ -1430,6 +1431,7 @@
   cursor: pointer;
 }
 .home-history-list button:hover { background: #f3f7fd; }
+.home-history-list button.selected { color: #2459b6; background: #eaf2ff; box-shadow: inset 3px 0 #2563eb; }
 .home-history-list strong, .home-history-list small {
   display: block;
   overflow: hidden;

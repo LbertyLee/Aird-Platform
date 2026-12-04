@@ -384,17 +384,22 @@ export function buildVisualOption(
           `${params.data?.displayName || mapCountryDisplayName(params.name)}\n${presentation.currentPeriod}: ${params.data?.value == null ? '暂无数据' : `${formatVisualValue(params.data.value)} ${dataset.unit}`}`,
       },
       visualMap: {
+        type: 'continuous',
         min: minimum,
         max: maximum === minimum ? maximum + 1 : maximum,
         orient: 'horizontal',
         left: 'center',
-        bottom: compact ? 4 : 8,
-        itemWidth: compact ? 90 : 130,
-        itemHeight: 10,
+        bottom: compact ? 2 : 6,
+        itemWidth: compact ? 110 : 160,
+        itemHeight: compact ? 12 : 14,
         calculable: false,
-        inRange: { color: ['#e8f2f5', '#97c0cf', '#34768a'] },
+        inRange: {
+          color: ['#93c5fd', '#3b82f6', '#2563eb', '#1d4ed8', '#0b1f55'],
+        },
+        outOfRange: { color: '#eef2f7' },
         text: [formatVisualValue(maximum), formatVisualValue(minimum)],
-        textStyle: { fontSize: 10 },
+        textGap: 8,
+        textStyle: { color: '#334155', fontSize: compact ? 9 : 11 },
       },
       series: [
         {
@@ -407,16 +412,16 @@ export function buildVisualOption(
           layoutSize: compact ? '96%' : '100%',
           data: mapData,
           itemStyle: {
-            areaColor: '#edf1f4',
+            areaColor: '#eef2f7',
             borderColor: '#fff',
-            borderWidth: 0.7,
+            borderWidth: 0.9,
           },
           emphasis: {
             focus: 'self',
             itemStyle: {
-              areaColor: '#246b83',
+              areaColor: '#f59e0b',
               borderColor: '#fff',
-              borderWidth: 1,
+              borderWidth: 1.2,
             },
             label: {
               show: true,

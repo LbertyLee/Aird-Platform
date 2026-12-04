@@ -71,7 +71,8 @@ export default function ResearchPage({
 }) {
   const navigate = useNavigate();
   const location = useLocation();
-  const isHistoryView = new URLSearchParams(location.search).get('view') === 'history';
+  const isHistoryView =
+    new URLSearchParams(location.search).get('view') === 'history';
   const [query, setQuery] = useState('');
   const [filters, setFilters] = useState<ResearchFilters>(emptyResearchFilters);
   const [catalog, setCatalog] = useState<ResearchFilterCatalog>();
@@ -94,6 +95,9 @@ export default function ResearchPage({
   const [error, setError] = useState('');
   const [info, setInfo] = useState('');
   const [history, setHistory] = useState<ResearchHistoryItem[]>([]);
+  const [selectedHistoryId, setSelectedHistoryId] = useState<string | null>(
+    null,
+  );
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState(false);
   const [analysisHistoryError, setAnalysisHistoryError] = useState(false);
@@ -103,6 +107,18 @@ export default function ResearchPage({
   );
   const [pendingDeleteId, setPendingDeleteId] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  const selectedHistory =
+    history.find((item) => item.id === selectedHistoryId) ?? history[0];
+
+  useEffect(() => {
+    if (
+      isHistoryView &&
+      selectedHistory &&
+      selectedHistory.id !== selectedHistoryId
+    ) {
+      setSelectedHistoryId(selectedHistory.id);
+    }
+  }, [isHistoryView, selectedHistory, selectedHistoryId]);
 
   useEffect(() => {
     let active = true;
@@ -322,8 +338,17 @@ export default function ResearchPage({
                     <div className="home-history-item" key={item.id}>
                       <button
                         type="button"
+                        className={
+                          isHistoryView && selectedHistory?.id === item.id
+                            ? 'selected'
+                            : undefined
+                        }
                         title={item.query}
                         onClick={() => {
+                          if (isHistoryView) {
+                            setSelectedHistoryId(item.id);
+                            return;
+                          }
                           onHistorySelect(item.result);
                           navigate('/results');
                         }}
@@ -386,210 +411,222 @@ export default function ResearchPage({
 
         <section className="research-main">
           {isHistoryView && <h1 className="history-view-heading">历史记录</h1>}
-          {!isHistoryView && <div className="hero-title">
-            <div className="hero-mark">AI</div>
-            <h1>一站式数据智能搜索</h1>
-            <p>
-              输入研究问题，AI
-              自动完成多源检索、数据标准化、智能分析与研究成果生成
-            </p>
-          </div>}
-
-          {!isHistoryView && <section className="search-panel">
-            <div className="query-action-bar">
-              <button
-                type="button"
-                className="query-upload-trigger"
-                title="上传补充数据（写入用户补充数据知识库）"
-                aria-label="上传数据"
-                disabled={uploading}
-                onClick={() => fileInput.current?.click()}
-              >
-                {uploading ? (
-                  <LoaderCircle className="spin" size={14} />
-                ) : (
-                  <UploadCloud size={14} />
-                )}
-                {uploading ? '上传中…' : '上传数据'}
-              </button>
+          {!isHistoryView && (
+            <div className="hero-title">
+              <div className="hero-mark">AI</div>
+              <h1>一站式数据智能搜索</h1>
+              <p>
+                输入研究问题，AI
+                自动完成多源检索、数据标准化、智能分析与研究成果生成
+              </p>
             </div>
-            <div className="query-row">
-              <textarea
-                aria-label="研究问题"
-                placeholder="问问任何问题..."
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={handleQueryKeyDown}
-              />
-              {query ? (
+          )}
+
+          {!isHistoryView && (
+            <section className="search-panel">
+              <div className="query-action-bar">
                 <button
                   type="button"
-                  className="query-clear"
-                  title="清空研究问题"
-                  aria-label="清空研究问题"
-                  onClick={() => {
-                    setQuery('');
-                    setError('');
-                  }}
+                  className="query-upload-trigger"
+                  title="上传补充数据（写入用户补充数据知识库）"
+                  aria-label="上传数据"
+                  disabled={uploading}
+                  onClick={() => fileInput.current?.click()}
                 >
-                  <X size={16} />
+                  {uploading ? (
+                    <LoaderCircle className="spin" size={14} />
+                  ) : (
+                    <UploadCloud size={14} />
+                  )}
+                  {uploading ? '上传中…' : '上传数据'}
                 </button>
-              ) : null}
-              <button
-                type="button"
-                className="primary-button search-button"
-                disabled={searching}
-                onClick={() => void search()}
-              >
-                {searching ? (
-                  <LoaderCircle className="spin" size={16} />
-                ) : (
-                  <Search size={16} />
-                )}
-                {searching ? '检查中…' : '搜索'}
-              </button>
-            </div>
-
-            <div className="filter-bar search-filter-bar restored-search-filters">
-              <Select
-                label="模型"
-                value={model}
-                options={modelOptions}
-                onChange={setModel}
-              />
-              <MultiSelect
-                label="国家 / 地区"
-                value={[...filters.countries, ...filters.regions]}
-                options={[
-                  ...(catalog?.countries ?? []),
-                  ...(catalog?.regions ?? []),
-                ]}
-                onChange={(values) =>
-                  setFilters((current) => ({
-                    ...current,
-                    countries: values.filter((value) =>
-                      catalog?.countries.some((item) => item.value === value),
-                    ),
-                    regions: values.filter((value) =>
-                      catalog?.regions.some((item) => item.value === value),
-                    ),
-                  }))
-                }
-              />
-              <MultiSelect
-                label="指定知识库"
-                value={filters.libraryIds ?? []}
-                options={libraries.map((library) => ({
-                  value: library.id,
-                  label: library.name,
-                }))}
-                onChange={(values) =>
-                  setFilters((current) => ({ ...current, libraryIds: values }))
-                }
-              />
-              <MultiSelect
-                label="指定指标"
-                value={filters.indicators}
-                allowCustom
-                options={[
-                  ...(catalog?.indicators ?? []),
-                  ...customIndicators
-                    .filter(
-                      (value) =>
-                        !catalog?.indicators.some(
-                          (item) => item.value === value,
-                        ),
-                    )
-                    .map((value) => ({ value, label: value })),
-                ]}
-                onChange={(values) => {
-                  setFilters((current) => ({ ...current, indicators: values }));
-                  const known = new Set(
-                    catalog?.indicators.map((item) => item.value) ?? [],
-                  );
-                  setCustomIndicators(
-                    rememberResearchCustomOptions(
-                      'indicators',
-                      values.filter((value) => !known.has(value)),
-                    ),
-                  );
-                }}
-              />
-              <MultiSelect
-                label="指定数据源"
-                value={filters.sources}
-                allowCustom
-                options={[
-                  ...(catalog?.sources ?? []),
-                  ...customSources
-                    .filter(
-                      (value) =>
-                        !catalog?.sources.some((item) => item.value === value),
-                    )
-                    .map((value) => ({ value, label: value })),
-                ]}
-                onChange={(values) => {
-                  setFilters((current) => ({ ...current, sources: values }));
-                  const known = new Set(
-                    catalog?.sources.map((item) => item.value) ?? [],
-                  );
-                  setCustomSources(
-                    rememberResearchCustomOptions(
-                      'sources',
-                      values.filter((value) => !known.has(value)),
-                    ),
-                  );
-                }}
-              />
-              <YearRangeSelect
-                startYear={startYear}
-                endYear={endYear}
-                onStartYearChange={setStartYear}
-                onEndYearChange={setEndYear}
-              />
-              <button
-                type="button"
-                className="filter-reset"
-                onClick={() => {
-                  setFilters(emptyResearchFilters());
-                  setStartYear('');
-                  setEndYear('');
-                }}
-              >
-                清空筛选
-              </button>
-            </div>
-            {librariesError && (
-              <p className="filter-load-error" role="alert">
-                知识库选项加载失败，请刷新页面重试。
-              </p>
-            )}
-            {catalogError && (
-              <p className="filter-load-error" role="alert">
-                筛选选项加载失败，请刷新页面重试。
-              </p>
-            )}
-            <div className="research-prompts" aria-label="快捷预填">
-              <span>快捷预填：</span>
-              {[
-                '主要经济体 2025 年 GDP 排名',
-                '比较 2020-2025 年中美 GDP 增长率',
-                '中国 CPI / PPI 月度走势',
-                '全球主要经济体通胀率对比',
-              ].map((prompt) => (
+              </div>
+              <div className="query-row">
+                <textarea
+                  aria-label="研究问题"
+                  placeholder="问问任何问题..."
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  onKeyDown={handleQueryKeyDown}
+                />
+                {query ? (
+                  <button
+                    type="button"
+                    className="query-clear"
+                    title="清空研究问题"
+                    aria-label="清空研究问题"
+                    onClick={() => {
+                      setQuery('');
+                      setError('');
+                    }}
+                  >
+                    <X size={16} />
+                  </button>
+                ) : null}
                 <button
                   type="button"
-                  key={prompt}
+                  className="primary-button search-button"
+                  disabled={searching}
+                  onClick={() => void search()}
+                >
+                  {searching ? (
+                    <LoaderCircle className="spin" size={16} />
+                  ) : (
+                    <Search size={16} />
+                  )}
+                  {searching ? '检查中…' : '搜索'}
+                </button>
+              </div>
+
+              <div className="filter-bar search-filter-bar restored-search-filters">
+                <Select
+                  label="模型"
+                  value={model}
+                  options={modelOptions}
+                  onChange={setModel}
+                />
+                <MultiSelect
+                  label="国家 / 地区"
+                  value={[...filters.countries, ...filters.regions]}
+                  options={[
+                    ...(catalog?.countries ?? []),
+                    ...(catalog?.regions ?? []),
+                  ]}
+                  onChange={(values) =>
+                    setFilters((current) => ({
+                      ...current,
+                      countries: values.filter((value) =>
+                        catalog?.countries.some((item) => item.value === value),
+                      ),
+                      regions: values.filter((value) =>
+                        catalog?.regions.some((item) => item.value === value),
+                      ),
+                    }))
+                  }
+                />
+                <MultiSelect
+                  label="指定知识库"
+                  value={filters.libraryIds ?? []}
+                  options={libraries.map((library) => ({
+                    value: library.id,
+                    label: library.name,
+                  }))}
+                  onChange={(values) =>
+                    setFilters((current) => ({
+                      ...current,
+                      libraryIds: values,
+                    }))
+                  }
+                />
+                <MultiSelect
+                  label="指定指标"
+                  value={filters.indicators}
+                  allowCustom
+                  options={[
+                    ...(catalog?.indicators ?? []),
+                    ...customIndicators
+                      .filter(
+                        (value) =>
+                          !catalog?.indicators.some(
+                            (item) => item.value === value,
+                          ),
+                      )
+                      .map((value) => ({ value, label: value })),
+                  ]}
+                  onChange={(values) => {
+                    setFilters((current) => ({
+                      ...current,
+                      indicators: values,
+                    }));
+                    const known = new Set(
+                      catalog?.indicators.map((item) => item.value) ?? [],
+                    );
+                    setCustomIndicators(
+                      rememberResearchCustomOptions(
+                        'indicators',
+                        values.filter((value) => !known.has(value)),
+                      ),
+                    );
+                  }}
+                />
+                <MultiSelect
+                  label="指定数据源"
+                  value={filters.sources}
+                  allowCustom
+                  options={[
+                    ...(catalog?.sources ?? []),
+                    ...customSources
+                      .filter(
+                        (value) =>
+                          !catalog?.sources.some(
+                            (item) => item.value === value,
+                          ),
+                      )
+                      .map((value) => ({ value, label: value })),
+                  ]}
+                  onChange={(values) => {
+                    setFilters((current) => ({ ...current, sources: values }));
+                    const known = new Set(
+                      catalog?.sources.map((item) => item.value) ?? [],
+                    );
+                    setCustomSources(
+                      rememberResearchCustomOptions(
+                        'sources',
+                        values.filter((value) => !known.has(value)),
+                      ),
+                    );
+                  }}
+                />
+                <YearRangeSelect
+                  startYear={startYear}
+                  endYear={endYear}
+                  onStartYearChange={setStartYear}
+                  onEndYearChange={setEndYear}
+                />
+                <button
+                  type="button"
+                  className="filter-reset"
                   onClick={() => {
-                    setQuery(prompt);
-                    setError('');
+                    setFilters(emptyResearchFilters());
+                    setStartYear('');
+                    setEndYear('');
                   }}
                 >
-                  {prompt}
+                  清空筛选
                 </button>
-              ))}
-            </div>
-          </section>}
+              </div>
+              {librariesError && (
+                <p className="filter-load-error" role="alert">
+                  知识库选项加载失败，请刷新页面重试。
+                </p>
+              )}
+              {catalogError && (
+                <p className="filter-load-error" role="alert">
+                  筛选选项加载失败，请刷新页面重试。
+                </p>
+              )}
+              <div className="research-prompts" aria-label="快捷预填">
+                <span>快捷预填：</span>
+                {[
+                  '主要经济体 2025 年 GDP 排名',
+                  '比较 2020-2025 年中美 GDP 增长率',
+                  '中国 CPI / PPI 月度走势',
+                  '全球主要经济体通胀率对比',
+                ].map((prompt) => (
+                  <button
+                    type="button"
+                    key={prompt}
+                    onClick={() => {
+                      setQuery(prompt);
+                      setError('');
+                    }}
+                  >
+                    {prompt}
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
 
           {!isHistoryView && error && (
             <div className="error-banner">
@@ -648,7 +685,15 @@ export default function ResearchPage({
           )}
 
           <RecentSearchCharts
-            history={session ? history : []}
+            history={
+              session
+                ? isHistoryView
+                  ? selectedHistory
+                    ? [selectedHistory]
+                    : []
+                  : history
+                : []
+            }
             loading={historyLoading}
             error={historyError}
             analysisError={analysisHistoryError}
