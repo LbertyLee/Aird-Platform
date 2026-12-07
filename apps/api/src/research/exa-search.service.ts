@@ -144,9 +144,9 @@ export class ExaSearchService {
         // re-ranking assess the actual topic while full text is still fetched
         // only after the user selects a source.
         description: [result.text ?? '', ...(result.highlights ?? [])]
-          .map((text) => text.trim()).filter(Boolean).join('\n').slice(0, 1_500),
+          .map(cleanSearchSnippet).filter(Boolean).join('\n').slice(0, 1_500),
         extraSnippets: (result.highlights ?? [])
-          .map((snippet) => snippet.trim())
+          .map(cleanSearchSnippet)
           .filter(Boolean)
           .slice(0, 6),
         ...(typeof result.score === 'number' ? { score: result.score } : {}),
@@ -388,4 +388,39 @@ export class ExaSearchService {
   private errorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
+}
+
+/** Convert provider HTML/JSON fragments into readable evidence before they reach the answer model. */
+export function cleanSearchSnippet(value: string): string {
+  const decoded = value
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'");
+  const trimmed = decoded.trim();
+  if (/^\s*[\[{]/.test(trimmed)) {
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      const values: string[] = [];
+      const collect = (item: unknown): void => {
+        if (typeof item === 'string' || typeof item === 'number') values.push(String(item));
+        else if (Array.isArray(item)) item.forEach(collect);
+        else if (item && typeof item === 'object') Object.values(item).forEach(collect);
+      };
+      collect(parsed);
+      if (values.length) return [...new Set(values)].join(' · ');
+    } catch { /* Keep non-JSON snippets as text. */ }
+  }
+  return decoded
+    .replace(/<\/(?:td|th)\s*>/gi, ' · ')
+    .replace(/<\/(?:tr|p|div|li|h[1-6])\s*>/gi, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s*·\s*(?:·\s*)+/g, ' · ')
+    .replace(/[ \t]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
 }
