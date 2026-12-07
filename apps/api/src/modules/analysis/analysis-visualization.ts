@@ -5,6 +5,7 @@ import type {
   AnalysisVisualDataset,
   AnalysisVisualReport,
 } from '@agent/contracts';
+import { formatResearchNumber } from '@agent/contracts';
 
 export { buildVisualDatasets } from '@agent/contracts';
 
@@ -36,8 +37,7 @@ export function validatePresentation(
   return dataset;
 }
 
-const number = (value: number) =>
-  value.toLocaleString('zh-CN', { maximumFractionDigits: 4 });
+const number = formatResearchNumber;
 
 export function buildVisualReport(
   dataset: AnalysisVisualDataset,

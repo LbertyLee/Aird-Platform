@@ -259,6 +259,16 @@
 .visual-entity-list label b {
   font-size: 11px;
 }
+.visual-entity-list label.is-missing {
+  color: #94a3b8;
+}
+.visual-entity-list label.is-missing i {
+  background: #cbd5e1 !important;
+}
+.visual-entity-list label.is-missing b {
+  color: #94a3b8;
+  font-weight: 500;
+}
 .visual-entity-list i {
   width: 7px;
   height: 7px;

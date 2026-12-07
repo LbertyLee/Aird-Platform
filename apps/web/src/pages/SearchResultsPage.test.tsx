@@ -21,6 +21,8 @@ import SearchResultsPage from './SearchResultsPage';
 import DataAnalysisWorkspace from '../DataAnalysisWorkspace';
 import {
   searchDataAnalysisAsync,
+  SEARCH_MAX_WAIT_MS,
+  SearchClientTimeoutError,
   createAnalysisSession,
   getAnalysisSession,
   getRecentAnalysisSessions,
@@ -66,7 +68,7 @@ vi.mock('../api/data-analysis', () => ({
   getKnowledgeSourcePreview: vi.fn(),
   deleteResearchHistory: vi.fn(),
   SearchClientTimeoutError: class extends Error {},
-  SEARCH_MAX_WAIT_MS: 1000,
+  SEARCH_MAX_WAIT_MS: 600_000,
 }));
 vi.mock('../api/research', () => ({
   carryResearchSources: vi.fn(),
@@ -137,6 +139,45 @@ it('地图视图按国家边界着色，并保留未匹配实体提示数据', (
   ]);
   expect(mapCountryCode('中国')).toBe('CHN');
   expect(unmappedMapEntities(dataset.entities)).toEqual(['Aird Platform']);
+});
+
+it('折线图不为选中时间范围内没有有效值的国家生成图例项', () => {
+  const dataset: AnalysisVisualDataset = {
+    id: 'gdp',
+    name: 'GDP',
+    unit: 'USD',
+    definition: '',
+    periods: ['2025'],
+    entities: ['United States', 'Italy', 'Korea'],
+    sources: [],
+    points: [
+      {
+        entity: 'United States', period: '2025', value: 30,
+        conflict: false, sourceIds: ['source-a'],
+      },
+      {
+        entity: 'Italy', period: '2025', value: null,
+        conflict: false, sourceIds: ['source-a'],
+      },
+      {
+        entity: 'Korea', period: '2025', value: null,
+        conflict: true, sourceIds: ['source-a', 'source-b'],
+      },
+    ],
+  };
+  const option = buildVisualOption(dataset, {
+    datasetId: dataset.id,
+    entities: dataset.entities,
+    startPeriod: '2025',
+    endPeriod: '2025',
+    currentPeriod: '2025',
+    view: 'line',
+    reportViews: ['line'],
+  }) as { series: Array<{ name: string }> };
+
+  expect(option.series.map((series) => series.name)).toEqual([
+    'United States',
+  ]);
 });
 
 function deferred<T>() {
@@ -436,7 +477,7 @@ it('带筛选条件的年度研究重新检索时沿用筛选条件', async () =
     filtered.filters,
     'mixed',
     expect.any(AbortSignal),
-    undefined,
+    SEARCH_MAX_WAIT_MS,
     expect.any(Function),
     expect.stringContaining('reanalyze:old:'),
     undefined,
@@ -481,7 +522,7 @@ it('重新分析真正重新检索，保留旧来源和取消勾选状态，再�
     undefined,
     'mixed',
     expect.any(AbortSignal),
-    undefined,
+    SEARCH_MAX_WAIT_MS,
     expect.any(Function),
     expect.stringContaining('reanalyze:old:'),
     undefined,
@@ -508,4 +549,27 @@ it('重新分析真正重新检索，保留旧来源和取消勾选状态，再�
         .querySelector('input') as HTMLInputElement
     ).checked,
   ).toBe(false);
+});
+
+it('重新分析等待超时后退出加载并说明服务端任务状态可能未结束', async () => {
+  const search = deferred<ResearchSearchResponse>();
+  vi.mocked(searchDataAnalysisAsync).mockReturnValueOnce(search.promise);
+  render(
+    <MemoryRouter>
+      <Page />
+    </MemoryRouter>,
+  );
+  const button = screen.getByRole<HTMLButtonElement>('button', {
+    name: '重新分析',
+  });
+  await waitFor(() => expect(button.disabled).toBe(false));
+  fireEvent.click(button);
+  await waitFor(() => expect(button.disabled).toBe(true));
+  await act(async () => {
+    search.reject(new SearchClientTimeoutError());
+  });
+  expect(
+    await screen.findByText(/重新分析已等待 10 分钟/),
+  ).toBeTruthy();
+  expect(button.disabled).toBe(false);
 });

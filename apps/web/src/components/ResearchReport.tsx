@@ -3,6 +3,7 @@ import type { AnalysisSession } from '../api/data-analysis';
 import { renderMarkdown } from '../utils/markdown';
 import AnalysisVisual from './AnalysisVisual';
 import { defaultPresentation } from '../utils/analysis-visualization';
+import { formatResearchNumber } from '@agent/contracts';
 
 /** Initial evidence report. The final, user-configured analysis is generated in the workbench. */
 export default function ResearchReport({
@@ -78,7 +79,7 @@ export default function ResearchReport({
             {observedSummary.slice(0, 6).map((item) => (
               <li key={item.key}>
                 {item.entity || '研究对象'} {item.period || ''}{' '}
-                {item.indicatorName}：{item.value!.toLocaleString('zh-CN')}{' '}
+                {item.indicatorName}：{formatResearchNumber(item.value!)}{' '}
                 {item.unit}（{item.sourceCount} 个来源，{item.observationCount}{' '}
                 条观测）
               </li>
@@ -104,7 +105,7 @@ export default function ResearchReport({
                 {item.indicatorName}：
                 {item.value == null
                   ? '暂无可比值'
-                  : `${item.value.toLocaleString('zh-CN')} ${item.unit}`}
+                  : `${formatResearchNumber(item.value)} ${item.unit}`}
                 。{item.sourceCount} 个来源、{item.observationCount} 条观测
                 {item.conflict ? '，存在口径或数值差异，需核验' : ''}。
                 {item.sourceIds.map((id) => {

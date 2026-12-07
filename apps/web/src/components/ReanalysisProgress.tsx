@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { LoaderCircle } from 'lucide-react';
+import { BarChart3, FileText, LoaderCircle, Sparkles } from 'lucide-react';
 import type { AnimationItem } from 'lottie-web';
 import './ReanalysisProgress.css';
 
@@ -16,6 +16,7 @@ export default function ReanalysisProgress({
 }) {
   const container = useRef<HTMLDivElement>(null);
   const [animationReady, setAnimationReady] = useState(false);
+  const [animationFailed, setAnimationFailed] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -50,7 +51,7 @@ export default function ReanalysisProgress({
         motion?.addEventListener('change', updateMotion);
       })
       .catch(() => {
-        // Keep the lightweight spinner visible if the animation cannot load.
+        if (!controller.signal.aborted) setAnimationFailed(true);
       });
     return () => {
       controller.abort();
@@ -67,7 +68,21 @@ export default function ReanalysisProgress({
     >
       <div className="reanalysis-animation" aria-hidden="true">
         <div ref={container} />
-        {!animationReady && <LoaderCircle className="spin" size={36} />}
+        {(!animationReady || animationFailed) && (
+          <div className="reanalysis-animation-fallback">
+            <div className="reanalysis-orbit reanalysis-orbit-outer" />
+            <div className="reanalysis-orbit reanalysis-orbit-inner" />
+            <span className="reanalysis-float reanalysis-float-file">
+              <FileText size={22} />
+            </span>
+            <span className="reanalysis-float reanalysis-float-chart">
+              <BarChart3 size={22} />
+            </span>
+            <span className="reanalysis-core">
+              <Sparkles size={34} />
+            </span>
+          </div>
+        )}
       </div>
       <span className="reanalysis-badge">初步检索 · 重新分析</span>
       <h2>正在重新分析</h2>

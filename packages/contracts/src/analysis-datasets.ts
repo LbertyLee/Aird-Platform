@@ -21,6 +21,8 @@ interface VisualInput {
     definition: string;
   }>;
   sources?: Array<{ id: string; title: string }>;
+  /** Restrict every derived view to the same selected source set. */
+  sourceIds?: string[];
   observations?: VisualObservation[];
 }
 
@@ -43,24 +45,6 @@ function observationQuality(
 function valuesApproximatelyEqual(left: number, right: number): boolean {
   const scale = Math.max(Math.abs(left), Math.abs(right), 1e-9);
   return Math.abs(left - right) / scale <= 0.02;
-}
-
-/** Pick the value that appears most often; ties keep the earliest candidate. */
-function mostFrequent(values: number[]): number {
-  const counts = new Map<number, number>();
-  for (const value of values) {
-    counts.set(value, (counts.get(value) ?? 0) + 1);
-  }
-  let best = values[0]!;
-  let bestCount = 0;
-  for (const value of values) {
-    const count = counts.get(value) ?? 0;
-    if (count > bestCount) {
-      best = value;
-      bestCount = count;
-    }
-  }
-  return best;
 }
 
 function mergePointValue(
@@ -91,9 +75,10 @@ function mergePointValue(
     return;
   }
   // Real multi-source disagreement: keep the most frequent value for charting
-  // while flagging conflict for quality warnings.
+  // only as an internal candidate; conflicted cells never expose a renderable
+  // value to tables, maps, charts, or rankings.
   existing.conflict = true;
-  existing.value = mostFrequent(existing.candidates);
+  existing.value = null;
 }
 
 export function buildVisualDatasets(
@@ -101,7 +86,11 @@ export function buildVisualDatasets(
 ): AnalysisVisualDataset[] {
   const datasets = new Map<string, AnalysisVisualDataset>();
   const grouped = new Map<string, Map<string, GroupedPoint>>();
+  const allowedSourceIds = input.sourceIds
+    ? new Set(input.sourceIds)
+    : undefined;
   for (const item of input.observations ?? []) {
+    if (allowedSourceIds && !allowedSourceIds.has(item.sourceId)) continue;
     const id = JSON.stringify([item.indicatorId, item.unit]);
     if (!datasets.has(id)) {
       const indicator = input.availableIndicators?.find(

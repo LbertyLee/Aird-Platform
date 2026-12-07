@@ -7,6 +7,7 @@ import type {
   ResearchSearchResponse,
   ResearchSource,
 } from '@agent/contracts';
+import { formatResearchNumber } from '@agent/contracts';
 import ResearchHistoryRail from './components/ResearchHistoryRail';
 import AnalysisResults from './components/AnalysisResults';
 import ResearchLayout from './layouts/ResearchLayout';
@@ -671,17 +672,22 @@ export default function DataAnalysisWorkspace({
       matrixPeriods,
     ],
   );
+  const selectedMatrixSourceIds = useMemo(
+    () =>
+      (analysisSession?.sources ?? [])
+        .filter((source) => selectedMatrixSources.includes(source.title))
+        .map((source) => source.id),
+    [analysisSession?.sources, selectedMatrixSources],
+  );
   const scopedVisualDatasets = useMemo(
     () =>
       analysisSession
         ? buildVisualDatasets({
             ...analysisSession,
-            observations: (analysisSession.observations ?? []).filter((item) =>
-              selectedMatrixSources.includes(item.source),
-            ),
+            sourceIds: selectedMatrixSourceIds,
           })
         : [],
-    [analysisSession, selectedMatrixSources],
+    [analysisSession, selectedMatrixSourceIds],
   );
   const activeVisualDataset = scopedVisualDatasets.find(
     (item) =>
@@ -734,13 +740,22 @@ export default function DataAnalysisWorkspace({
     tableSearch,
     matrixSortPeriod,
   ]);
+  const selectedMatrixPeriodsList = matrixPeriods.filter((period) =>
+    selectedMatrixPeriods.includes(period),
+  );
+  const matrixEntityCoverage = matrixRows.filter((row) =>
+    selectedMatrixPeriodsList.some((period) => {
+      const value = row[period];
+      return typeof value === 'number' && Number.isFinite(value);
+    }),
+  ).length;
 
   function matrixPresentation() {
     if (
       !analysisSession ||
       !activeVisualDataset ||
       !matrixRows.length ||
-      !selectedMatrixSources.length
+      !selectedMatrixSourceIds.length
     )
       return;
     const periods = activeVisualDataset.periods.filter((period) =>
@@ -756,13 +771,7 @@ export default function DataAnalysisWorkspace({
       startPeriod: periods[0],
       endPeriod: periods.at(-1)!,
       currentPeriod: periods.at(-1)!,
-      ...(selectedMatrixSources.length
-        ? {
-            sourceIds: analysisSession.sources
-              .filter((source) => selectedMatrixSources.includes(source.title))
-              .map((source) => source.id),
-          }
-        : {}),
+      sourceIds: selectedMatrixSourceIds,
     };
   }
 
@@ -1075,7 +1084,8 @@ export default function DataAnalysisWorkspace({
                     <span className="prototype-matrix-meta">
                       {matrixPeriods[0] ?? '-'} -{' '}
                       {matrixPeriods[matrixPeriods.length - 1] ?? '-'} ·{' '}
-                      {matrixRows.length} 个国家/地区
+                      有效数据 {matrixEntityCoverage} / {matrixRows.length}{' '}
+                      个国家/地区
                     </span>
                   </div>
                   <div
@@ -1178,7 +1188,9 @@ export default function DataAnalysisWorkspace({
                                             : undefined
                                       }
                                     >
-                                      {value == null ? '..' : formatCell(value)}
+                                      {value == null
+                                        ? '暂无数据'
+                                        : formatCell(value)}
                                     </td>
                                   );
                                 });
@@ -1313,7 +1325,7 @@ export default function DataAnalysisWorkspace({
                         !activeVisualDataset ||
                         !matrixRows.length ||
                         !selectedMatrixPeriods.length ||
-                        !selectedMatrixSources.length
+                        !selectedMatrixSourceIds.length
                       }
                       onClick={() => openMatrixView('charts')}
                     >
@@ -1327,7 +1339,7 @@ export default function DataAnalysisWorkspace({
                         !activeVisualDataset ||
                         !matrixRows.length ||
                         !selectedMatrixPeriods.length ||
-                        !selectedMatrixSources.length
+                        !selectedMatrixSourceIds.length
                       }
                       onClick={() => openMatrixView('report')}
                     >
@@ -1581,7 +1593,7 @@ function detectMatrixAnomalies(
         key: 'missing',
         level: 'warning',
         title: '数据缺失较多',
-        detail: `矩阵约有 ${Math.round((missing / expected) * 100)}% 的实体-年份没有有效值，缺失值以“..”显示且未参与计算。`,
+        detail: `矩阵约有 ${Math.round((missing / expected) * 100)}% 的实体-年份没有有效值，缺失值以“暂无数据”显示且未参与计算。`,
       });
     }
   }
@@ -1669,6 +1681,7 @@ function SelectableFilterGroup({
 
 function formatCell(value: unknown) {
   if (value == null || value === '') return '-';
+  if (typeof value === 'number') return formatResearchNumber(value);
   if (typeof value === 'object') return JSON.stringify(value);
   return String(value);
 }

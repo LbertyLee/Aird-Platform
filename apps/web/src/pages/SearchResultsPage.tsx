@@ -25,6 +25,7 @@ import type {
 } from '@agent/contracts';
 import {
   annualMetricLabels,
+  formatResearchNumber,
   researchTableMappingSchema,
 } from '@agent/contracts';
 import ResearchReport from '../components/ResearchReport';
@@ -735,7 +736,7 @@ export default function SearchResultsPage({
         previous.filters,
         previous.mode,
         controller.signal,
-        undefined,
+        SEARCH_MAX_WAIT_MS,
         (snapshot) => {
           if (!controller.signal.aborted && snapshot.progress) {
             setLiveProgress(snapshot.progress.message);
@@ -798,7 +799,13 @@ export default function SearchResultsPage({
       onSelectionChange(sourceIds);
       onAnalysisReady(null);
     } catch (error) {
-      if (!controller.signal.aborted) setActionError(apiErrorMessage(error));
+      if (!controller.signal.aborted) {
+        setActionError(
+          error instanceof SearchClientTimeoutError
+            ? `重新分析已等待 ${Math.round(SEARCH_MAX_WAIT_MS / 1000 / 60)} 分钟，页面已停止等待。服务端任务可能仍在运行，请稍后查看历史记录。`
+            : apiErrorMessage(error),
+        );
+      }
     } finally {
       if (reanalysisAbortRef.current === controller) {
         reanalysisAbortRef.current = null;
@@ -1082,7 +1089,7 @@ export default function SearchResultsPage({
                           <td>{annualMetricLabels[cell.metric]}</td>
                           <td>
                             {cell.status === 'verified'
-                              ? `${cell.value?.toLocaleString('zh-CN', { maximumFractionDigits: 4 })} ${cell.unit ?? ''}`
+                              ? `${formatResearchNumber(cell.value!)} ${cell.unit ?? ''}`
                               : annualCellStatus[cell.status]}
                           </td>
                           <td>

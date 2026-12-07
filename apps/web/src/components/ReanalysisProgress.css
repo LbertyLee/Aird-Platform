@@ -27,6 +27,67 @@
   top: calc(50% - 18px);
   color: #2563eb;
 }
+.reanalysis-animation-fallback {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: #2563eb;
+}
+.reanalysis-orbit {
+  position: absolute;
+  border: 1px solid #bfdbfe;
+  border-radius: 50%;
+}
+.reanalysis-orbit-outer {
+  width: 176px;
+  height: 176px;
+  border-style: dashed;
+  animation: reanalysis-orbit 18s linear infinite;
+}
+.reanalysis-orbit-inner {
+  width: 126px;
+  height: 126px;
+  border-color: #dbeafe;
+  box-shadow: 0 0 0 12px #eff6ff80;
+}
+.reanalysis-float,
+.reanalysis-core {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  border-radius: 16px;
+  box-shadow: 0 8px 22px #2563eb1c;
+}
+.reanalysis-float {
+  width: 48px;
+  height: 48px;
+  border: 1px solid #dbeafe;
+  background: #fff;
+  color: #0d9488;
+}
+.reanalysis-float-file {
+  top: 28px;
+  left: 33px;
+  animation: reanalysis-float 3s ease-in-out infinite;
+}
+.reanalysis-float-chart {
+  right: 29px;
+  bottom: 28px;
+  animation: reanalysis-float 3s ease-in-out -1.5s infinite;
+}
+.reanalysis-core {
+  width: 78px;
+  height: 78px;
+  background: linear-gradient(145deg, #2563eb, #0d9488);
+  color: #fff;
+}
+@keyframes reanalysis-orbit {
+  to { transform: rotate(360deg); }
+}
+@keyframes reanalysis-float {
+  50% { transform: translateY(-6px); }
+}
 .reanalysis-badge {
   padding: 6px 12px;
   border-radius: 20px;
@@ -161,6 +222,9 @@
     transition: none;
   }
   .reanalysis-progress .spin {
+    animation: none;
+  }
+  .reanalysis-animation-fallback * {
     animation: none;
   }
 }

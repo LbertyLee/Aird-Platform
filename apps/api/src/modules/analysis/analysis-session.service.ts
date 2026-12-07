@@ -11,6 +11,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import ExcelJS from 'exceljs';
+import { RESEARCH_NUMBER_EXCEL_FORMAT } from '@agent/contracts';
 import { StructuredDataStore } from '../../research/structured-data-store';
 import {
   collectDisplayNames,
@@ -641,10 +642,15 @@ export class AnalysisSessionService {
     };
     headerRow.alignment = { vertical: 'middle' };
     rows.forEach((row) => {
-      worksheet.addRow([
+      const dataRow = worksheet.addRow([
         exportCellValue(row.__source),
         ...columns.map((column) => exportCellValue(row[column])),
       ]);
+      dataRow.eachCell((cell, columnNumber) => {
+        if (columnNumber > 1 && typeof cell.value === 'number') {
+          cell.numFmt = RESEARCH_NUMBER_EXCEL_FORMAT;
+        }
+      });
     });
     worksheet.autoFilter = {
       from: { row: 1, column: 1 },

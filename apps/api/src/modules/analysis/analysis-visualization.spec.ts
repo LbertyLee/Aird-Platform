@@ -2,7 +2,94 @@ import type {
   AnalysisPresentation,
   AnalysisVisualDataset,
 } from '@agent/contracts';
+import { buildVisualDatasets } from '@agent/contracts';
 import { buildVisualReport } from './analysis-visualization';
+
+describe('buildVisualDatasets', () => {
+  it('scopes views to selected sources and never exposes conflicted values', () => {
+    const datasets = buildVisualDatasets({
+      sourceIds: ['selected-a', 'selected-b'],
+      sources: [
+        { id: 'selected-a', title: 'Selected A' },
+        { id: 'selected-b', title: 'Selected B' },
+      ],
+      availableIndicators: [
+        { id: 'gdp', name: 'GDP', unit: 'USD', definition: 'GDP' },
+      ],
+      observations: [
+        {
+          indicatorId: 'gdp',
+          indicatorName: 'GDP',
+          unit: 'USD',
+          entity: 'United States',
+          period: '2025',
+          sourceId: 'selected-a',
+          source: 'Selected A',
+          value: 30,
+          normalizedValue: 30,
+          normalizationStatus: 'same',
+        },
+        {
+          indicatorId: 'gdp',
+          indicatorName: 'GDP',
+          unit: 'USD',
+          entity: 'Italy',
+          period: '2025',
+          sourceId: 'excluded',
+          source: 'Excluded',
+          value: 2.55,
+          normalizedValue: 2.55,
+          normalizationStatus: 'same',
+        },
+        {
+          indicatorId: 'gdp',
+          indicatorName: 'GDP',
+          unit: 'USD',
+          entity: 'Korea',
+          period: '2025',
+          sourceId: 'selected-a',
+          source: 'Selected A',
+          value: 1.8,
+          normalizedValue: 1.8,
+          normalizationStatus: 'same',
+        },
+        {
+          indicatorId: 'gdp',
+          indicatorName: 'GDP',
+          unit: 'USD',
+          entity: 'Korea',
+          period: '2025',
+          sourceId: 'selected-b',
+          source: 'Selected B',
+          value: 2.1,
+          normalizedValue: 2.1,
+          normalizationStatus: 'same',
+        },
+      ],
+    });
+
+    expect(datasets).toHaveLength(1);
+    expect(datasets[0]!.points).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          entity: 'United States',
+          value: 30,
+          conflict: false,
+          sourceIds: ['selected-a'],
+        }),
+        expect.objectContaining({
+          entity: 'Korea',
+          value: null,
+          conflict: true,
+          sourceIds: ['selected-a', 'selected-b'],
+        }),
+      ]),
+    );
+    expect(datasets[0]!.points.some((point) => point.entity === 'Italy')).toBe(
+      false,
+    );
+  });
+});
 
 describe('buildVisualReport', () => {
   it('puts selected-period findings first and summarizes source extraction warnings', () => {

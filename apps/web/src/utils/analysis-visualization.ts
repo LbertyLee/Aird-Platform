@@ -3,6 +3,7 @@ import type {
   AnalysisVisualDataset,
   ResearchSource,
 } from '@agent/contracts';
+import { formatResearchNumber } from '@agent/contracts';
 import worldCountryNames from '../assets/world-country-names.json';
 
 type WorldCountryProperties = {
@@ -130,7 +131,7 @@ export const visualViews = [
 export const formatVisualValue = (value: number | null | undefined) =>
   value == null
     ? '—'
-    : value.toLocaleString('zh-CN', { maximumFractionDigits: 4 });
+    : formatResearchNumber(value);
 
 export function defaultPresentation(
   dataset: AnalysisVisualDataset,
@@ -311,8 +312,19 @@ export function buildComparisonOption(
 ) {
   const periods = selectVisualData(primary, presentation).periods;
   const datasets = [primary, comparison];
-  const series = datasets.flatMap((dataset, axis) =>
-    presentation.entities.map((entity, index) => ({
+  const series = datasets.flatMap((dataset, axis) => {
+    const entitiesWithValues = presentation.entities.filter((entity) =>
+      periods.some((period) =>
+        dataset.points.some(
+          (point) =>
+            point.entity === entity &&
+            point.period === period &&
+            !point.conflict &&
+            point.value !== null,
+        ),
+      ),
+    );
+    return entitiesWithValues.map((entity, index) => ({
       name: `${entity} · ${dataset.name}（${dataset.unit || '未标注单位'}）`,
       type: 'line',
       yAxisIndex: axis,
@@ -328,12 +340,16 @@ export function buildComparisonOption(
       itemStyle: {
         color: visualPalette[(index * 2 + axis) % visualPalette.length],
       },
-    })),
-  );
+    }));
+  });
   return {
     animation: false,
     color: visualPalette,
-    tooltip: { trigger: 'axis', confine: true },
+    tooltip: {
+      trigger: 'axis',
+      confine: true,
+      valueFormatter: (value: number | null) => formatVisualValue(value),
+    },
     legend: { type: 'scroll', bottom: 0 },
     grid: {
       top: 55,
@@ -356,6 +372,7 @@ export function buildComparisonOption(
       nameGap: 24,
       position: index ? 'right' : 'left',
       splitLine: { show: index === 0, lineStyle: { type: 'dashed' } },
+      axisLabel: { formatter: (value: number) => formatVisualValue(value) },
     })),
     series,
   };
@@ -482,40 +499,48 @@ export function buildVisualOption(
     yAxis: {
       type: 'value',
       scale: true,
-      axisLabel: { fontSize: 10 },
+      axisLabel: {
+        fontSize: 10,
+        formatter: (value: number) => formatVisualValue(value),
+      },
       splitLine: { lineStyle: { color: '#dedbd7', type: 'dashed' } },
     },
-    series: rows.map((row, index) => ({
-      name: row.entity,
-      type: 'line',
-      data: row.values,
-      connectNulls: false,
-      smooth: false,
-      symbol: 'circle',
-      symbolSize: compact ? 4 : 6,
-      lineStyle: { width: 2, color: color(row.entity) },
-      itemStyle: { color: color(row.entity) },
-      endLabel: {
-        show: true,
-        formatter: (params: { value: number | null }) =>
-          `${row.entity.length > 8 ? `${row.entity.slice(0, 8)}…` : row.entity} ${formatVisualValue(params.value)}`,
-        fontSize: compact ? 9 : 11,
-        color: '#182938',
-      },
-      labelLayout: { moveOverlap: 'shiftY' },
-      emphasis: { focus: 'series' },
-      ...(index === 0
-        ? {
-            markLine: {
-              silent: true,
-              symbol: 'none',
-              lineStyle: { color: '#a44545', type: 'dashed' },
-              label: { formatter: presentation.currentPeriod, fontSize: 10 },
-              data: [{ xAxis: presentation.currentPeriod }],
-            },
-          }
-        : {}),
-    })),
+    series: rows
+      .filter((row) => row.values.some((value) => value !== null))
+      .map((row, index) => ({
+        name: row.entity,
+        type: 'line',
+        data: row.values,
+        connectNulls: false,
+        smooth: false,
+        symbol: 'circle',
+        symbolSize: compact ? 4 : 6,
+        lineStyle: { width: 2, color: color(row.entity) },
+        itemStyle: { color: color(row.entity) },
+        endLabel: {
+          show: true,
+          formatter: (params: { value: number | null }) =>
+            `${row.entity.length > 8 ? `${row.entity.slice(0, 8)}…` : row.entity} ${formatVisualValue(params.value)}`,
+          fontSize: compact ? 9 : 11,
+          color: '#182938',
+        },
+        labelLayout: { moveOverlap: 'shiftY' },
+        emphasis: { focus: 'series' },
+        ...(index === 0
+          ? {
+              markLine: {
+                silent: true,
+                symbol: 'none',
+                lineStyle: { color: '#a44545', type: 'dashed' },
+                label: {
+                  formatter: presentation.currentPeriod,
+                  fontSize: 10,
+                },
+                data: [{ xAxis: presentation.currentPeriod }],
+              },
+            }
+          : {}),
+      })),
   };
 }
 

@@ -130,6 +130,9 @@ export default function AnalysisVisual({
     () => selectVisualData(dataset, presentation),
     [dataset, presentation],
   );
+  const hasValidObservation = rows.some((row) =>
+    row.values.some((value) => value !== null),
+  );
   const option = useMemo(
     () =>
       comparisonDataset && presentation.view === 'line'
@@ -277,13 +280,19 @@ export default function AnalysisVisual({
                       }
                       key={periods[index]}
                     >
-                      {formatVisualValue(value)}
+                      {value === null
+                        ? '暂无数据'
+                        : formatVisualValue(value)}
                     </td>
                   ))}
                 </tr>
               ))}
             </tbody>
           </table>
+        </div>
+      ) : presentation.view === 'line' && !hasValidObservation ? (
+        <div className="visual-empty">
+          当前国家/地区和时间范围暂无有效观测
         </div>
       ) : presentation.view === 'map' && !mapReady ? (
         <div

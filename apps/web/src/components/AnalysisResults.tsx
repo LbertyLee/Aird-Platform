@@ -59,17 +59,19 @@ export default function AnalysisResults({
   const [selection, setSelection] = useState<AnalysisPresentation | undefined>(
     session?.presentation,
   );
+  const selectedSourceIds = selection?.sourceIds ?? session?.selectedSourceIds;
   const datasets = useMemo(
     () =>
-      session && selection?.sourceIds
+      session
         ? buildVisualDatasets({
             ...session,
+            sourceIds: selectedSourceIds,
             observations: session.observations.filter((item) =>
-              selection.sourceIds!.includes(item.sourceId),
+              selectedSourceIds?.includes(item.sourceId) ?? true,
             ),
           })
         : (session?.visualDatasets ?? datasetsFromSources(sources)),
-    [session, selection?.sourceIds, sources],
+    [session, selectedSourceIds, sources],
   );
   const [search, setSearch] = useState('');
   const [busy, setBusy] = useState(false);
@@ -98,15 +100,18 @@ export default function AnalysisResults({
   const [editingReport, setEditingReport] = useState(false);
   useEffect(() => { setDraftReport(session?.visualReport); setEditingReport(false); }, [session?.id, session?.visualReport]);
   const report = draftReport ?? session?.visualReport;
+  const reportSourceIds =
+    report?.presentation.sourceIds ?? session?.selectedSourceIds;
   const reportDatasets =
-    session && report?.presentation.sourceIds
+    session
       ? buildVisualDatasets({
           ...session,
+          sourceIds: reportSourceIds,
           observations: session.observations.filter((item) =>
-            report.presentation.sourceIds!.includes(item.sourceId),
+            reportSourceIds?.includes(item.sourceId) ?? true,
           ),
         })
-      : (session?.visualDatasets ?? datasets);
+      : datasets;
   const originalReportDataset = reportDatasets.find(
     (entry) => entry.id === report?.presentation.datasetId,
   );
@@ -412,7 +417,8 @@ export default function AnalysisResults({
             <h3>
               添加 / 删除国家和地区
               <span>
-                {presentation.entities.length} / {dataset.entities.length}
+                本期有值 {selectedRanking.length} /{' '}
+                {presentation.entities.length}
               </span>
             </h3>
             <input
@@ -452,7 +458,10 @@ export default function AnalysisResults({
                   row.entity.toLowerCase().includes(search.toLowerCase()),
                 )
                 .map((row) => (
-                  <label key={row.entity}>
+                  <label
+                    key={row.entity}
+                    className={row.value === null ? 'is-missing' : undefined}
+                  >
                     <input
                       type="checkbox"
                       checked={presentation.entities.includes(row.entity)}
@@ -476,7 +485,11 @@ export default function AnalysisResults({
                       }}
                     />
                     <span>{row.entity}</span>
-                    <b>{formatVisualValue(row.value)}</b>
+                    <b>
+                      {row.value === null
+                        ? '暂无数据'
+                        : formatVisualValue(row.value)}
+                    </b>
                   </label>
                 ))}
             </div>
