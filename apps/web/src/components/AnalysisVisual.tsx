@@ -131,9 +131,15 @@ export default function AnalysisVisual({
     [dataset, presentation],
   );
   const option = useMemo(
-    () => comparisonDataset && presentation.view === 'line'
-      ? buildComparisonOption(dataset, comparisonDataset, presentation, compact || narrow)
-      : buildVisualOption(dataset, presentation, compact || narrow),
+    () =>
+      comparisonDataset && presentation.view === 'line'
+        ? buildComparisonOption(
+            dataset,
+            comparisonDataset,
+            presentation,
+            compact || narrow,
+          )
+        : buildVisualOption(dataset, presentation, compact || narrow),
     [dataset, comparisonDataset, presentation, compact, narrow],
   );
   const tableSvg = useMemo(
@@ -144,6 +150,11 @@ export default function AnalysisVisual({
     () => unmappedMapEntities(rows.map((row) => row.entity)),
     [rows],
   );
+  const mapValues = rows.flatMap((row) =>
+    row.current === null ? [] : [row.current],
+  );
+  const mapMinimum = mapValues.length ? Math.min(...mapValues) : 0;
+  const mapMaximum = mapValues.length ? Math.max(...mapValues) : 0;
   const height = compact
     ? presentation.view === 'map'
       ? 250
@@ -291,17 +302,26 @@ export default function AnalysisVisual({
             style={{ height, width: '100%' }}
           />
           {presentation.view === 'map' && (
-            <div className="visual-map-caption">
-              {unmappedEntities.length > 0 && (
-                <p>
-                  有 {unmappedEntities.length} 个实体未匹配到国家边界
-                  {unmappedEntities.length <= 4
-                    ? `：${unmappedEntities.join('、')}`
-                    : '，请在表格视图核对'}
-                  ；地图仅着色可识别的国家/地区。
-                </p>
+            <div className="visual-map-legend" aria-label="地图颜色范围">
+              {mapValues.length > 0 && (
+                <div className="visual-map-legend-scale">
+                  <span>{formatVisualValue(mapMinimum)}</span>
+                  <i aria-hidden="true" />
+                  <span>{formatVisualValue(mapMaximum)}</span>
+                </div>
               )}
-              <small>地图边界数据：Natural Earth，公共领域</small>
+              <div className="visual-map-caption">
+                {unmappedEntities.length > 0 && (
+                  <p>
+                    有 {unmappedEntities.length} 个实体未匹配到国家边界
+                    {unmappedEntities.length <= 4
+                      ? `：${unmappedEntities.join('、')}`
+                      : '，请在表格视图核对'}
+                    ；地图仅着色可识别的国家/地区。
+                  </p>
+                )}
+                <small>地图边界数据：Natural Earth，公共领域</small>
+              </div>
             </div>
           )}
         </>
