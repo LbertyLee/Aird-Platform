@@ -476,11 +476,16 @@ export class SearchOrchestratorService {
         : undefined
     );
     const intent = prepared;
-    const prepareSources = async () => {
+    const prepareSources = async (localGaps: string[] = []) => {
       if (!intent) return;
       const started = Date.now();
       try {
-        return await this.aiQuery.prepareQuerySources(normalizedQuery, normalizedFilters, intent);
+        return await this.aiQuery.prepareQuerySources(
+          normalizedQuery,
+          normalizedFilters,
+          intent,
+          localGaps,
+        );
       } finally {
         mark('prepareSources', started);
       }
@@ -513,15 +518,16 @@ export class SearchOrchestratorService {
         stage: 'searching',
         message: '正在优先检索本地结构化数据库及知识库',
       });
-      const searchExternal = () =>
+      const searchExternal = (localGaps: string[] = []) =>
         Promise.allSettled([
           (async () => {
-            const externalPlan = await prepareSources();
+            const externalPlan = await prepareSources(localGaps);
+            const { aiSearch } = this.external.getStatus();
             return this.external.search(userId, query, filters, {
               persistHistory: false,
               prepared: externalPlan,
               skipBranchAnswer: true,
-              mode: 'ai-search',
+              mode: aiSearch ? 'ai-search' : 'exa',
             });
           })(),
         ]).then(([branch]) => branch);
@@ -531,8 +537,8 @@ export class SearchOrchestratorService {
           persistHistory: false,
           prepared,
           skipBranchAnswer: true,
-          onLocalCoverageChecked: (complete) => {
-            if (!complete) externalTask ??= searchExternal();
+          onLocalCoverageChecked: (complete, localGaps) => {
+            if (!complete) externalTask ??= searchExternal(localGaps);
           },
         }),
       ]);
@@ -1073,6 +1079,7 @@ export class SearchOrchestratorService {
     return (
       this.mixedFingerprint(query, filters, userId) +
       `:${mode}:${model ?? 'default'}` +
+      (mode === 'mixed' ? ':coverage-fallback-v2' : '') +
       (entityGroupName(query) ? ':country-groups-v1' : '')
     );
   }

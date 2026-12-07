@@ -1,6 +1,9 @@
 import type { ResearchSearchResponse } from '@agent/contracts';
 import type { SourceEntity } from '../../research/research.types';
 import { WPP_2024_URL } from '../../research/un-wpp-data.service';
+import { DataAnalysisService } from '../data-analysis/data-analysis.service';
+import { buildResearchQueryPlan } from './research-query-plan';
+import { normalizeFilters } from './search-normalization';
 import { SearchOrchestratorService } from './search-orchestrator.service';
 
 jest.mock('../../infrastructure/milvus/milvus.service', () => ({
@@ -131,5 +134,195 @@ describe('SearchOrchestratorService WPP route', () => {
     expect(repository.completeRun).toHaveBeenCalledWith(
       expect.objectContaining({ sourceIds: ['wpp-snapshot'] }),
     );
+  });
+});
+
+describe('SearchOrchestratorService mixed country coverage', () => {
+  it.each([
+    'missing countries',
+    'missing year',
+    'missing indicator',
+    'missing province',
+    'missing discovered entity',
+    'complete',
+  ])('supplements only incomplete local coverage (%s)', async (scenario) => {
+    const entities =
+      scenario === 'missing province'
+        ? ['广东', '浙江', '江苏']
+        : scenario === 'missing discovered entity'
+          ? ['葡萄牙', '芬兰', '冰岛']
+          : ['澳大利亚', '新西兰', '加拿大'];
+    const indicators =
+      scenario === 'missing province'
+        ? ['地区生产总值', '货物进出口总额']
+        : scenario === 'missing discovered entity'
+          ? ['发电量', '用电量']
+          : ['人口总量', '总和生育率'];
+    const query = `比较${entities.join('、')} 2022-2023 年的${indicators.join('和')}`;
+    const filters = normalizeFilters();
+    const resolution = {
+      metrics: [],
+      entities: [],
+      concepts: [],
+      dimensions: [],
+      time: { type: 'YEAR', value: 2023 } as const,
+      intent: 'metric_query' as const,
+      confidence: 1,
+      discovery: {
+        metrics: indicators,
+        entities: scenario === 'missing discovered entity' ? entities : [],
+        dataNeeds: [],
+        websites: [],
+      },
+    };
+    const plan = buildResearchQueryPlan({
+      originalQuery: query,
+      optimizedQuery: `${entities[0]} 2023 年${indicators[0]}`,
+      filters,
+      resolution,
+    });
+    const prepared = { optimizedQuery: plan.searchQuery, plan, resolution };
+    const aiQuery = {
+      prepareQueryIntent: jest.fn().mockResolvedValue(prepared),
+      prepareQuerySources: jest.fn().mockResolvedValue(prepared),
+      execute: jest.fn().mockResolvedValue({
+        aiQueryId: 'knowledge-query',
+        resolution,
+        stages: [],
+        answer: '本地人口数据',
+      }),
+      summarizeBranchAnswers: jest.fn().mockResolvedValue('汇总人口数据'),
+    };
+    const rows = entities
+      .flatMap((country) =>
+        [2022, 2023].flatMap((year) =>
+          indicators.map((indicator) => ({
+            country,
+            year,
+            indicator,
+            value: 100,
+          })),
+        ),
+      )
+      .filter(({ country, year, indicator }) => {
+        if (
+          scenario === 'missing province' ||
+          scenario === 'missing discovered entity'
+        )
+          return country !== entities[2];
+        if (scenario === 'missing countries') return country === '澳大利亚';
+        if (scenario === 'missing year')
+          return country !== '新西兰' || year !== 2022;
+        if (scenario === 'missing indicator')
+          return country !== '加拿大' || indicator !== '总和生育率';
+        return true;
+      });
+    const source: SourceEntity = {
+      id: 'local-source',
+      title: '本地人口数据',
+      origin: 'local',
+      storageType: 'structured',
+      sourceUrl: null,
+      mimeType: 'application/json',
+      excerpt: '',
+      recordCount: rows.length,
+      createdAt: new Date().toISOString(),
+      textContent: '',
+      structuredData: rows,
+    };
+    const repository = {
+      findCachedStructuredSources: jest.fn().mockResolvedValue([source]),
+      createRun: jest.fn().mockResolvedValue('mixed-run'),
+      completeRun: jest.fn().mockResolvedValue(undefined),
+    };
+    const config = { get: jest.fn() };
+    const knowledge = new DataAnalysisService(
+      aiQuery as never,
+      repository as never,
+      { load: jest.fn() } as never,
+      {
+        plan: jest.fn().mockReturnValue({ ...filters, intent: 'lookup' }),
+      } as never,
+      {
+        queryEvidence: { findMany: jest.fn().mockResolvedValue([]) },
+      } as never,
+      {} as never,
+      {} as never,
+      config as never,
+    );
+    const external = {
+      getStatus: jest
+        .fn()
+        .mockReturnValue({ externalSearch: true, aiSearch: false }),
+      search: jest.fn().mockResolvedValue({
+        sources: [{ ...source, id: 'web-source', origin: 'exa' }],
+        stages: [],
+        answer: '联网人口数据',
+        usedExa: true,
+        exaConfigured: true,
+      }),
+    };
+    const service = new SearchOrchestratorService(
+      knowledge,
+      external as never,
+      aiQuery as never,
+      repository as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      config as never,
+      {} as never,
+      { reportReady: jest.fn().mockResolvedValue(undefined) } as never,
+      { get: jest.fn().mockResolvedValue(null), set: jest.fn() } as never,
+      {} as never,
+      {} as never,
+    );
+
+    const result = await service['searchUnmetered']('user-1', query);
+
+    if (scenario === 'complete') {
+      expect(aiQuery.prepareQuerySources).not.toHaveBeenCalled();
+      expect(external.search).not.toHaveBeenCalled();
+      expect(result.sources.map(({ id }) => id)).toEqual(['local-source']);
+    } else {
+      expect(aiQuery.prepareQuerySources).toHaveBeenCalledWith(
+        query,
+        filters,
+        prepared,
+        {
+          'missing countries': [
+            '加拿大 人口总量 2022–2023 年',
+            '加拿大 总和生育率 2022–2023 年',
+            '新西兰 人口总量 2022–2023 年',
+            '新西兰 总和生育率 2022–2023 年',
+          ],
+          'missing year': [
+            '新西兰 人口总量 2022 年',
+            '新西兰 总和生育率 2022 年',
+          ],
+          'missing indicator': ['加拿大 总和生育率 2022–2023 年'],
+          'missing province': [
+            '江苏 地区生产总值 2022–2023 年',
+            '江苏 货物进出口总额 2022–2023 年',
+          ],
+          'missing discovered entity': [
+            '冰岛 发电量 2022–2023 年',
+            '冰岛 用电量 2022–2023 年',
+          ],
+        }[scenario],
+      );
+      expect(external.search).toHaveBeenCalledWith(
+        'user-1',
+        query,
+        undefined,
+        expect.objectContaining({ mode: 'exa' }),
+      );
+      expect(result.sources.map(({ id }) => id)).toEqual([
+        'local-source',
+        'web-source',
+      ]);
+      expect(result.usedExa).toBe(true);
+    }
   });
 });

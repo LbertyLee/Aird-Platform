@@ -151,13 +151,6 @@ export class UnWppDataService {
       ),
     ];
     if (editions.some((match) => match[1] !== '2024')) return sources;
-    const candidates = sources.filter(
-      (source) =>
-        isWppSource(source) &&
-        (source.structuredData == null ||
-          (Array.isArray(source.structuredData) &&
-            !source.structuredData.length)),
-    );
     const metrics = WPP_METRICS.filter(
       (metric) =>
         metric.pattern.test(query) && enabledCodes.includes(metric.code),
@@ -173,7 +166,6 @@ export class UnWppDataService {
       .map(Number)
       .filter((year) => Number.isInteger(year) && year >= 1950 && year <= 2100);
     if (
-      !candidates.length ||
       !metrics.length ||
       !countries.length ||
       !years.length
@@ -190,6 +182,35 @@ export class UnWppDataService {
       ...new Set(countries.map((country) => country.code)),
     ].sort();
     const selectedYears = [...new Set(years)].sort((a, b) => a - b);
+    const hasOfficialSnapshot = (source: SourceEntity) =>
+      !source.metadata?.tableMapping &&
+      source.metadata?.analysisProvider === 'un-wpp-2024' &&
+      source.metadata.officialDataUrl === WPP_2024_URL;
+    const coversRequestedRows = (data: unknown) => {
+      if (!Array.isArray(data)) return false;
+      const keys = new Set(
+        data.flatMap((row) =>
+          row && typeof row.value === 'number' && Number.isFinite(row.value)
+            ? [`${row.countryCode}/${row.year}/${row.indicatorCode}`]
+            : [],
+        ),
+      );
+      return countryCodes.every((code) =>
+        selectedYears.every((year) =>
+          metrics.every((metric) => keys.has(`${code}/${year}/${metric.code}`)),
+        ),
+      );
+    };
+    if (sources.some((source) =>
+      hasOfficialSnapshot(source) && coversRequestedRows(source.structuredData),
+    )) return sources;
+    const candidates = sources.filter((source) =>
+      hasOfficialSnapshot(source) ||
+      (isWppSource(source) &&
+        (source.structuredData == null ||
+          (Array.isArray(source.structuredData) && !source.structuredData.length))),
+    );
+    if (!candidates.length) return sources;
     try {
       const key = this.store.fingerprint({
         provider: 'un-wpp-2024-medium-v1',
@@ -240,6 +261,8 @@ export class UnWppDataService {
         `UN WPP 2024 hydration: countries=${countryCodes.join(',')} years=${selectedYears[0]}-${selectedYears.at(-1)} observations=${rows.length}`,
       );
       const ownerId = candidates[0].id;
+      if (hasOfficialSnapshot(candidates[0]) && !coversRequestedRows(rows))
+        throw new Error('official file did not cover the requested snapshot scope');
       return sources.map((source) =>
         source.id === ownerId
           ? {

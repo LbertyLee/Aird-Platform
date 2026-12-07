@@ -18,7 +18,6 @@ import {
   localizeDisplayNames,
 } from './display-name-localization';
 import { inferQueryCountries } from '../../common/utils/query-countries';
-import { inferQueryRegions } from '../../common/utils/query-regions';
 import {
   AnalysisSessionStatus,
   CommonStatus,
@@ -48,7 +47,7 @@ import type {
   ResearchTableMapping,
 } from '@agent/contracts';
 import { annualCoverageSchema, annualMetricLabels, annualRequirementsSchema, researchTableMappingSchema } from '@agent/contracts';
-import { scopeStructuredSource } from '../../research/structured-coverage';
+import { researchEntityKey, scopeStructuredSource } from '../../research/structured-coverage';
 import {
   buildVisualDatasets,
   buildVisualReport,
@@ -254,7 +253,7 @@ export class AnalysisSessionService {
     });
     if (!mapping && existing?.resultJson && typeof existing.resultJson === 'object') {
       const result = existing.resultJson as unknown as AnalysisResult;
-      if (!result.tableMapping && result.pipelineVersion === 12 && result.status === 'ready')
+      if (!result.tableMapping && result.pipelineVersion === 13 && result.status === 'ready')
         return {
           id: existing.id,
           createdAt: existing.createdAt.toISOString(),
@@ -391,7 +390,7 @@ export class AnalysisSessionService {
       status: verified === coverage.expected ? 'complete' : verified ? 'partial' : 'unavailable',
     };
     return {
-      pipelineVersion: 12, query, status: selectedCoverage.status === 'complete' ? 'ready' : 'partial',
+      pipelineVersion: 13, query, status: selectedCoverage.status === 'complete' ? 'ready' : 'partial',
       coverage: selectedCoverage, selectedSourceIds: sources.map((source) => source.id),
       preferredIndicatorIds: [...indicators.keys()],
       queryDimensions: { entities: scope.entities.map((item) => item.name), periods: scope.years.map(String), preferredIndicatorCodes: scope.metrics },
@@ -1707,15 +1706,12 @@ export class AnalysisSessionService {
           source.capability !== 'structured' && source.observationCount === 0,
       )
       .map((source) => `「${source.title}」${source.message}`);
-    // WPP annual coverage must be complete for each requested country, not just any country.
-    const localities = inferQueryRegions(query);
-    const coverageEntities = localities.length
-      ? localities
-      : wppRows.length
-        ? [...new Set(dimensionHints.entities)]
-        : [''];
+    const coverageEntities = [...new Map(
+      (queryPlan.regions?.length ? queryPlan.regions : dimensionHints.entities)
+        .map((entity) => [researchEntityKey(entity), entity]),
+    )];
     const missingTargets = extractionCatalog.flatMap((indicator) =>
-      coverageEntities.flatMap((entity) =>
+      (coverageEntities.length ? coverageEntities : [['', '']]).flatMap(([entityKey, entity]) =>
         dimensionHints.periods
           .filter(
             (period) =>
@@ -1723,8 +1719,7 @@ export class AnalysisSessionService {
                 (item) =>
                   item.indicatorCode === indicator.code &&
                   item.period?.match(/[12]\d{3}/)?.[0] === period &&
-                  (!entity || item.entity === entity ||
-                    (localities.length > 0 && item.entity === `${entity}市`)) &&
+                  (!entityKey || researchEntityKey(item.entity ?? '') === entityKey) &&
                   item.value != null,
               ),
           )
@@ -1837,7 +1832,7 @@ export class AnalysisSessionService {
       `totalMs=${Date.now() - prepareStartedAt} observations=${normalizedObservations.length}`,
     );
     return {
-      pipelineVersion: 12,
+      pipelineVersion: 13,
       query,
       status:
         usableCount &&

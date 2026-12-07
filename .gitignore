@@ -13,6 +13,7 @@ coverage/
 !apps/api/src/research/un-wpp-data.service.spec.ts
 !apps/api/src/modules/search/search-orchestrator.service.spec.ts
 !apps/api/src/modules/analysis/analysis-visualization.spec.ts
+!apps/api/src/modules/analysis/analysis-session.service.spec.ts
 **/__tests__/
 apps/web/.vite/
 apps/admin/dist/

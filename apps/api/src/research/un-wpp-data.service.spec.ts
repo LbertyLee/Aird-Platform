@@ -1,4 +1,9 @@
-import { UnWppDataService, wpp2024QueryScope } from './un-wpp-data.service';
+import {
+  UnWppDataService,
+  WPP_2024_URL,
+  wpp2024QueryScope,
+} from './un-wpp-data.service';
+import type { SourceEntity } from './research.types';
 
 const query =
   '联合国2024年版的全球人口预测数据：澳大利亚与法国，1950-2100年，每年的人口总量数据、每年的人口总和生育率、每年的新生人口数据、每年的移民人口数据';
@@ -6,6 +11,7 @@ const query =
 jest.setTimeout(30_000);
 
 describe('UnWppDataService', () => {
+  const service = new UnWppDataService();
   it('recognizes the WPP 2024 request and expands its full annual scope', () => {
     const scope = wpp2024QueryScope(query);
 
@@ -31,7 +37,7 @@ describe('UnWppDataService', () => {
       .mockRejectedValue(new Error('network access disabled in this test'));
     let result: Awaited<ReturnType<UnWppDataService['retrieveQuerySource']>>;
     try {
-      result = await new UnWppDataService().retrieveQuerySource(query);
+      result = await service.retrieveQuerySource(query);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();
@@ -64,5 +70,70 @@ describe('UnWppDataService', () => {
       rows.find((row) => row.countryCode === 'AUS' && row.year === 2024)
         ?.estimateType,
     ).toBe('projection');
+  });
+
+  it('fills three countries from the official workbook when the selected snapshot holds only Australia', async () => {
+    const countries = ['澳大利亚', '新西兰', '加拿大'];
+    const metrics = ['population_total', 'tfr'];
+    const years = ['2023', '2024'];
+    const cached: SourceEntity = {
+      id: 'cached-australia',
+      origin: 'local',
+      storageType: 'structured',
+      title: '澳大利亚人口数据',
+      sourceUrl: null,
+      createdAt: new Date().toISOString(),
+      mimeType: 'application/json',
+      excerpt: '',
+      textContent: '',
+      recordCount: 1,
+      structuredData: [
+        {
+          countryCode: 'AUS',
+          year: 2023,
+          indicatorCode: 'population_total',
+          value: 26_451_124,
+        },
+      ],
+      metadata: {
+        analysisProvider: 'un-wpp-2024',
+        officialDataUrl: WPP_2024_URL,
+      },
+    };
+    const request =
+      '比较澳大利亚、新西兰、加拿大 2023 至 2024 年人口总量、总和生育率';
+    const fetchSpy = jest
+      .spyOn(global, 'fetch')
+      .mockRejectedValue(new Error('network access disabled in this test'));
+    try {
+      const [source] = await service.hydrateSources(
+        [cached],
+        request,
+        countries,
+        years,
+        metrics,
+      );
+      const rows = source.structuredData as Record<string, unknown>[];
+      expect(source.id).toBe(cached.id);
+      expect(rows).toHaveLength(12);
+      expect(new Set(rows.map((row) => row.countryCode))).toEqual(
+        new Set(['AUS', 'NZL', 'CAN']),
+      );
+      expect(rows.every((row) => row.sourceUrl === WPP_2024_URL)).toBe(true);
+      expect(
+        (
+          await service.hydrateSources(
+            [source],
+            request,
+            countries,
+            years,
+            metrics,
+          )
+        )[0],
+      ).toBe(source);
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

@@ -1,6 +1,9 @@
 import type { ResearchQueryPlan } from '../modules/search/research-query-plan';
 import { metricTranslationKey } from '../modules/search/research-metric-aliases';
-import { QUERY_COUNTRIES } from '../common/utils/query-countries';
+import {
+  countryChineseName,
+  countryCode,
+} from '../common/utils/query-countries';
 import type { SourceEntity } from './research.types';
 import { canonicalQueryRegion } from '../common/utils/query-regions';
 import {
@@ -8,12 +11,11 @@ import {
   unitDimension,
 } from '../modules/analysis/unit-normalize';
 
-function regionKey(value: string): string {
-  const normalized = value.trim().toLowerCase();
-  const country = QUERY_COUNTRIES.find((aliases) =>
-    aliases.some((alias) => alias.toLowerCase() === normalized),
+export function researchEntityKey(value: string): string {
+  const normalized = value.normalize('NFKC').trim().toLowerCase();
+  return (
+    countryCode(normalized) ?? canonicalQueryRegion(normalized) ?? normalized
   );
-  return country?.[0] ?? canonicalQueryRegion(normalized) ?? normalized;
 }
 
 const entityFields = [
@@ -41,6 +43,15 @@ const metricFields = [
 ];
 const periodFields = ['year', 'period', 'startTime', '年份', '年度', 'Year'];
 const valueFields = ['value', 'metric_value', 'dataValue', '数值'];
+const text = (row: Record<string, unknown>, key: string) =>
+  String(row[key] ?? '').trim();
+const numeric = (value: unknown) =>
+  typeof value === 'number'
+    ? Number.isFinite(value)
+    : typeof value === 'string' &&
+      /^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(
+        value.normalize('NFKC').trim(),
+      );
 
 /** Scope downloaded tables and cached observations before they enter evidence. */
 export function selectScopedRows(
@@ -49,7 +60,7 @@ export function selectScopedRows(
 ): Record<string, unknown>[] {
   if (!Array.isArray(data)) return [];
   const regionTerms = plan.regions?.length ? plan.regions : plan.entities;
-  const regions = new Set(regionTerms.map(regionKey));
+  const regions = new Set(regionTerms.map(researchEntityKey));
   const metrics = new Set(
     [...plan.metrics, ...plan.preferredIndicatorCodes].map(
       metricTranslationKey,
@@ -70,16 +81,6 @@ export function selectScopedRows(
       metrics.has(metricTranslationKey(parts[1]))
     );
   };
-  const text = (row: Record<string, unknown>, key: string) =>
-    String(row[key] ?? '').trim();
-  const numeric = (value: unknown) =>
-    typeof value === 'number'
-      ? Number.isFinite(value)
-      : typeof value === 'string' &&
-        /^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(
-          value.normalize('NFKC').trim(),
-        );
-
   return data.flatMap((row: unknown) => {
     if (!row || typeof row !== 'object' || Array.isArray(row)) return [];
     const values = row as Record<string, unknown>;
@@ -92,13 +93,15 @@ export function selectScopedRows(
     const locations = entityFields
       .map((key) => text(values, key))
       .filter(Boolean);
-    const matched = locations.some((value) => regions.has(regionKey(value)));
+    const matched = locations.some((value) =>
+      regions.has(researchEntityKey(value)),
+    );
     if (regions.size && !matched) return [];
     // A province field cannot make a row for a different city eligible.
     const localNames = locations.map(canonicalQueryRegion).filter(Boolean);
     if (
       plan.regions?.length &&
-      localNames.some((name) => !regions.has(regionKey(name!)))
+      localNames.some((name) => !regions.has(researchEntityKey(name!)))
     )
       return [];
 
@@ -130,6 +133,12 @@ export function selectScopedRows(
         '单位',
         'sourceUrl',
         'citation',
+        'sourceColumn',
+        'sourceValue',
+        'sourceFileUnit',
+        'revision',
+        'variant',
+        'estimateType',
         'verification',
         'datasetVersionId',
         '__sheet',
@@ -197,65 +206,93 @@ export function scopeStructuredSource(
   ];
 }
 
-/** Only proven annual observations can suppress external retrieval. */
-export function structuredCoverageComplete(
+/** Check each requested entity, year and metric against scoped numeric rows. */
+export function checkStructuredCoverage(
   sources: SourceEntity[],
   plan: ResearchQueryPlan,
-): boolean {
-  const regions = [
-    ...new Set(
-      (plan.regions?.length ? plan.regions : (plan.entities ?? [])).map(
-        regionKey,
-      ),
-    ),
-  ];
-  const metrics = [...new Set((plan.metrics ?? []).map(metricTranslationKey))];
-  const periods = plan.periods ?? [];
-  if (
-    !regions.length ||
-    !metrics.length ||
-    !periods.length ||
-    plan.dimensions?.length ||
-    plan.entityGroups?.some((group) => !group.sourceUrl)
-  )
-    return false;
-  const rows = sources
-    .flatMap((source) =>
-      Array.isArray(source.structuredData) ? source.structuredData : [],
+) {
+  const entities = new Map<string, string>();
+  for (const entity of plan.regions?.length ? plan.regions : plan.entities) {
+    const key = researchEntityKey(entity);
+    if (key && !entities.has(key))
+      entities.set(key, countryCode(entity) ? countryChineseName(key) : entity);
+  }
+  const metrics = new Map<string, string>();
+  for (const metric of plan.metrics) {
+    const key = metricTranslationKey(metric);
+    if (key && !metrics.has(key)) metrics.set(key, metric);
+  }
+  const periods = [...new Set(plan.periods)].sort();
+  const seenEntities = new Set<string>();
+  const observed = new Set<string>();
+  const observationKey = (entity: string, metric: string, period: string) =>
+    JSON.stringify([entity, metric, period]);
+
+  for (const source of sources) {
+    if (
+      source.storageType !== 'structured' ||
+      !Array.isArray(source.structuredData)
     )
-    .filter(
-      (row): row is Record<string, unknown> =>
-        !!row && typeof row === 'object' && !Array.isArray(row),
-    );
-  return regions.every((region) =>
-    metrics.every((metric) =>
-      periods.every((period) =>
-        rows.some((row) => {
-          const start = String(row.startTime ?? row.year ?? row.period ?? '');
-          const end = String(row.endTime ?? start);
-          const value = row.dataValue ?? row.value;
-          return (
-            regionKey(String(row.region ?? row.entity ?? row.country ?? '')) ===
-              region &&
-            [
-              row.indicatorEnglish,
-              row.indicatorChinese,
-              row.indicatorCode,
-              row.indicatorName,
-              row.indicator,
-            ].some(
-              (name) =>
-                typeof name === 'string' &&
-                metricTranslationKey(name) === metric,
-            ) &&
-            start === period &&
-            end === period &&
-            value !== null &&
-            value !== undefined &&
-            value !== ''
+      continue;
+    for (const row of selectScopedRows(source.structuredData, plan)) {
+      const entity = entityFields
+        .map((field) => researchEntityKey(text(row, field)))
+        .find((key) => entities.has(key));
+      if (!entity) continue;
+      seenEntities.add(entity);
+      const start =
+        text(row, 'startTime') ||
+        periodFields.map((field) => text(row, field)).find(Boolean);
+      const end = text(row, 'endTime') || start;
+      if (
+        !start ||
+        start !== end ||
+        !valueFields.some((field) => numeric(row[field]))
+      )
+        continue;
+      for (const field of metricFields) {
+        const metric = metricTranslationKey(text(row, field));
+        if (metrics.has(metric))
+          observed.add(
+            observationKey(entity, metric, start.replace(/年$/, '')),
           );
-        }),
-      ),
-    ),
-  );
+      }
+    }
+  }
+
+  const hasAnnualScope =
+    entities.size > 0 && metrics.size > 0 && periods.length > 0;
+  const gaps: string[] = [];
+  for (const [entityKey, entity] of entities) {
+    if (!hasAnnualScope) {
+      if (!seenEntities.has(entityKey))
+        gaps.push(`${entity}在原问题所需范围内的数据`);
+      continue;
+    }
+    for (const [metricKey, metric] of metrics) {
+      const missing = periods.filter(
+        (period) => !observed.has(observationKey(entityKey, metricKey, period)),
+      );
+      if (!missing.length) continue;
+      const yearRanges: string[] = [];
+      for (let index = 0; index < missing.length; index += 1) {
+        const first = missing[index];
+        let last = first;
+        while (Number(missing[index + 1]) === Number(last) + 1) {
+          index += 1;
+          last = missing[index];
+        }
+        yearRanges.push(first === last ? first : `${first}–${last}`);
+      }
+      gaps.push(`${entity} ${metric} ${yearRanges.join('、')} 年`);
+    }
+  }
+  return {
+    complete:
+      hasAnnualScope &&
+      !gaps.length &&
+      !plan.dimensions?.length &&
+      !plan.entityGroups?.some((group) => !group.sourceUrl),
+    gaps,
+  };
 }

@@ -186,8 +186,9 @@ export class AiQueryService {
     query: string,
     filters: ResearchFilters,
     intent: { optimizedQuery: string; resolution: SemanticResolution },
+    localGaps?: string[],
   ) {
-    return this.planning.prepareSources(query, filters, intent);
+    return this.planning.prepareSources(query, filters, intent, localGaps);
   }
 
   async summarizeBranchAnswers(

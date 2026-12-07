@@ -90,6 +90,7 @@ export class ResearchPlanningGraphService {
       optimizedQuery: string;
       resolution: SemanticResolution;
     },
+    localGaps: string[] = [],
   ) {
     await reportResearchProgress({
       stage: 'searching',
@@ -130,6 +131,13 @@ export class ResearchPlanningGraphService {
       resolution,
       sources,
       filters.sources,
+      localGaps.length
+        ? {
+            gaps: localGaps,
+            reason: '补查本地结构化数据缺失的对象、年份和指标',
+            previousQueries: [],
+          }
+        : undefined,
     );
     this.logger.log(
       `Planning sourceSelection durationMs=${Date.now() - planningStartedAt} sourceCount=${sources.length}`,
@@ -140,6 +148,7 @@ export class ResearchPlanningGraphService {
       resolution,
       sources,
       filters.sources,
+      localGaps,
     );
     const regionalSeries = planChinaRegionalSeries(query, resolution, filters);
     if (!planned)
@@ -176,6 +185,7 @@ export class ResearchPlanningGraphService {
         ...(planned ?? fallback),
         dataNeeds: [
           ...new Set([
+            ...localGaps,
             ...(planned?.dataNeeds ?? fallback.dataNeeds),
             ...(regionalSeries?.needs ?? []),
           ]),
@@ -204,6 +214,7 @@ export class ResearchPlanningGraphService {
     resolution: SemanticResolution,
     sources: Array<{ name: string; websiteUrl: string | null }>,
     selectedSourceNames: string[],
+    localGaps: string[],
   ): ResearchSourcePlan {
     const selected = new Set(
       selectedSourceNames.map((name) => name.trim().toLowerCase()),
@@ -216,7 +227,12 @@ export class ResearchPlanningGraphService {
             ? [{ name: new URL(safeUrl).hostname, websiteUrl: safeUrl }]
             : [];
         });
-    const fallbackQuery = optimizedQuery.trim() || query.trim();
+    const fallbackQuery = [
+      ...localGaps,
+      localGaps.length
+        ? query.trim()
+        : optimizedQuery.trim() || query.trim(),
+    ].join(' ');
     return {
       status: 'ready',
       intentSummary: `检索${query.trim().slice(0, 80)}`,

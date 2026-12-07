@@ -17,12 +17,13 @@ import {
   toResearchSourceResponse,
 } from '../../research/query-evidence-sources.mapper';
 import { sortResearchSources } from '../../research/research-source-priority';
-import { scopeStructuredSource, structuredCoverageComplete } from '../../research/structured-coverage';
+import { checkStructuredCoverage, scopeStructuredSource } from '../../research/structured-coverage';
 import {
   normalizeFilters,
   normalizeQuery,
 } from '../search/search-normalization';
 import { timeRangeLabelsForPlan } from '../../common/utils/recent-years';
+import { inferQueryCountries } from '../../common/utils/query-countries';
 
 /**
  * 用户端数据分析检索：关系型数据 + 知识库，范围限定为公共库 + 本人库。
@@ -68,7 +69,7 @@ export class DataAnalysisService {
         plan: ResearchQueryPlan;
       };
       skipBranchAnswer?: boolean;
-      onLocalCoverageChecked?: (complete: boolean) => void;
+      onLocalCoverageChecked?: (complete: boolean, gaps: string[]) => void;
     } = {},
   ): Promise<ResearchSearchResponse & { localCoverageComplete: boolean }> {
     const persistHistory = options.persistHistory ?? true;
@@ -108,11 +109,11 @@ export class DataAnalysisService {
           sources: normalizedFilters.sources,
         })).flatMap((source) => scopeStructuredSource(source, prepared.plan)),
       );
-      const localCoverageComplete = structuredCoverageComplete(
+      const { complete: localCoverageComplete, gaps } = checkStructuredCoverage(
         cachedSources,
         prepared.plan,
       );
-      options.onLocalCoverageChecked?.(localCoverageComplete);
+      options.onLocalCoverageChecked?.(localCoverageComplete, gaps);
       const knowledgeResult = await this.aiQuery.execute(
         normalizedQuery,
         normalizedFilters,
@@ -232,6 +233,7 @@ export class DataAnalysisService {
     fallback: ResearchSearchResponse['plan'],
   ): ResearchSearchResponse['plan'] {
     const countries = uniqueStrings([
+      ...inferQueryCountries(originalQuery),
       ...resolution.dimensions
         .filter((d) => d.type === 'country_region')
         .map((d) => d.name),
