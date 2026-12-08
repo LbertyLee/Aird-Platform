@@ -514,6 +514,22 @@
   line-height: 1.9;
   color: #334155;
 }
+.visual-ranking-table table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  line-height: 1.25;
+}
+.visual-ranking-table th,
+.visual-ranking-table td {
+  padding: 4px 10px;
+  border-bottom: 1px solid #e2e8f0;
+  text-align: right;
+  white-space: nowrap;
+}
+.visual-ranking-table th:nth-child(2) {
+  text-align: left;
+}
 .visual-report-selection {
   margin-top: 10px;
   accent-color: #2563eb;

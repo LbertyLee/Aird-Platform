@@ -255,6 +255,7 @@ export interface AnalysisVisualReport {
   title: string;
   createdAt: string;
   presentation: AnalysisPresentation;
+  sourceCoverage?: { candidateSources: number; usedSources: number; status: 'ready' | 'partial' };
   metrics: Array<{ label: string; value: string }>;
   sections: Array<{ title: string; paragraphs: string[] }>;
   edits?: Array<{ datasetId: string; entity: string; period: string; value: number | null }>;

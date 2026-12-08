@@ -142,12 +142,20 @@ describe('buildVisualReport', () => {
       '3 条观测的原始单位无法自动换算，已保留原始数值并标记。',
     ]);
     const quality = report.sections.find(
-      (section) => section.title === '方法与数据质量说明',
+      (section) => section.title === '数据来源与可信度',
     );
 
-    expect(quality?.paragraphs[0]).toContain('甲国最高');
-    expect(quality?.paragraphs[0]).toContain('乙国最低');
-    expect(quality?.paragraphs[1]).toContain('另有 2 个来源未形成可核验数值');
+    expect(
+      report.sections
+        .find((section) => section.title === '关键发现')
+        ?.paragraphs.join(' '),
+    ).toContain('最高值为 30');
+    expect(
+      report.sections
+        .find((section) => section.title === '关键发现')
+        ?.paragraphs.join(' '),
+    ).toContain('最低值为 10');
+    expect(quality?.paragraphs[0]).toContain('2 个候选来源');
     expect(quality?.paragraphs).not.toContain(
       '「来源 A」已完成逐篇指标抽取，但正文中未发现明确数值。',
     );
@@ -155,7 +163,93 @@ describe('buildVisualReport', () => {
       '已按研究问题填充筛选维度：实体甲国；年份2025；数值以来源抽取为准。',
     );
     expect(quality?.paragraphs).toContain(
-      '3 条观测的原始单位无法自动换算，已保留原始数值并标记。',
+      '有 3 条数据的单位无法统一，原始数值已保留但未纳入统计。',
     );
+  });
+
+  it('builds a query-led complete ranking and exposes inconsistent source coverage', () => {
+    const names = [
+      '美国',
+      '中国',
+      '德国',
+      '日本',
+      '英国',
+      '印度',
+      '法国',
+      '俄罗斯',
+      '意大利',
+      '加拿大',
+      '巴西',
+      '西班牙',
+      '韩国',
+      '墨西哥',
+      '澳大利亚',
+    ];
+    const gdpValues = [
+      30.77, 19.5, 5.05, 4.44, 4, 3.96, 3.37, 2.5613, 2.5516, 2.32, 2.28,
+      1.91, 1.87, 1.83, 1.8,
+    ];
+    const dataset: AnalysisVisualDataset = {
+      id: 'gdp',
+      name: 'GDP',
+      unit: '万亿美元',
+      definition: '现价美元 GDP',
+      periods: ['2025'],
+      entities: names,
+      sources: [{ id: 'wb', title: '世界银行' }],
+      points: names.map((entity, index) => ({
+        entity,
+        period: '2025',
+        value: gdpValues[index]!,
+        conflict: false,
+        sourceIds: ['wb'],
+      })),
+    };
+    const presentation: AnalysisPresentation = {
+      datasetId: 'gdp',
+      entities: names,
+      startPeriod: '2025',
+      endPeriod: '2025',
+      currentPeriod: '2025',
+      view: 'table',
+      reportViews: [],
+    };
+    const report = buildVisualReport(dataset, presentation, [], undefined, {
+      query: '主要经济体 2025 年 GDP 排名',
+      sources: [
+        { id: 'wb', title: '世界银行', observationCount: 15 },
+        { id: 'failed', title: '未抽取来源', observationCount: 0 },
+      ],
+    });
+    const ranking = report.sections.find(
+      (section) => section.title === '完整排名',
+    );
+
+    expect(report.title).toBe('主要经济体 2025 年 GDP 排名');
+    expect(report.sourceCoverage).toEqual({
+      candidateSources: 2,
+      usedSources: 1,
+      status: 'partial',
+    });
+    expect(ranking?.paragraphs).toHaveLength(15);
+    expect(ranking?.paragraphs[0]).toContain('美国');
+    expect(
+      report.sections.find((section) => section.title === '关键发现')?.paragraphs.join(' '),
+    ).toContain('57');
+    expect(
+      report.sections.find((section) => section.title === '关键发现')?.paragraphs.join(' '),
+    ).toContain('1.58');
+    expect(report.sections.map((section) => section.title)).not.toContain(
+      '逐经济体解读',
+    );
+    expect(report.sections.map((section) => section.title)).not.toContain(
+      '分年度趋势解读',
+    );
+    expect(
+      report.sections.flatMap((section) => section.paragraphs).join(' '),
+    ).not.toContain('工作台确认');
+    expect(
+      report.sections.flatMap((section) => section.paragraphs).join(' '),
+    ).not.toContain('有效观测值');
   });
 });

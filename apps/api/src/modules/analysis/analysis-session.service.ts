@@ -473,6 +473,13 @@ export class AnalysisSessionService {
         scopedDatasets.find(
           (item) => item.id === presentation.comparisonDatasetIds?.[0],
         ),
+        {
+          query: session.query,
+          status: session.status,
+          sources: (session.sources ?? [])
+            .filter((source) => !presentation.sourceIds || presentation.sourceIds.includes(source.id))
+            .map((source) => ({ id: source.id, title: source.title, observationCount: source.observationCount })),
+        },
       );
     }
     const {

@@ -123,6 +123,8 @@ export default function AnalysisResults({
   }
   const reportDataset = applyEdits(originalReportDataset);
   const reportComparison = applyEdits(originalReportComparison);
+  const isRankingReport = /排名|排行|榜单|top\s*\d*|rank(?:ing)?/i.test(report?.title ?? '');
+  const reportConclusion = report?.sections.find((section) => section.title === '一句话结论');
   async function saveReportEdits() {
     if (!session || !report || busy) return;
     setBusy(true); setError('');
@@ -545,6 +547,22 @@ export default function AnalysisResults({
                   {report.presentation.entities.length} 个国家/地区
                 </div>
               </header>
+              {report.sourceCoverage && (report.sourceCoverage.status === 'partial' || report.sourceCoverage.usedSources < report.sourceCoverage.candidateSources) && (
+                <p className="visual-message" role="status">
+                  {report.sourceCoverage.usedSources < report.sourceCoverage.candidateSources
+                    ? `部分来源未取得可核验数据：采用 ${report.sourceCoverage.usedSources} 个来源，共 ${report.sourceCoverage.candidateSources} 个候选来源。`
+                    : `本次报告为部分结果：采用 ${report.sourceCoverage.usedSources} 个来源，共 ${report.sourceCoverage.candidateSources} 个候选来源；请结合数据说明查看缺口。`}
+                </p>
+              )}
+              {reportConclusion && (
+                <section className="visual-report-section visual-report-conclusion">
+                  <h3>{reportConclusion.title}</h3>
+                  {reportConclusion.paragraphs.map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+                </section>
+              )}
+              {isRankingReport && reportDataset && (
+                <RankingReportTable dataset={reportDataset} presentation={report.presentation} />
+              )}
               {JSON.stringify(report.presentation) !==
                 JSON.stringify(presentation) && (
                 <p className="visual-message">
@@ -562,7 +580,7 @@ export default function AnalysisResults({
               {report.sections
                 .filter(
                   (section) =>
-                    !['方法与数据质量说明', '数据来源', '风险与展望'].includes(
+                    !['一句话结论', '完整排名', '方法与数据质量说明', '数据来源', '风险与展望'].includes(
                       section.title,
                     ),
                 )
@@ -635,6 +653,34 @@ export default function AnalysisResults({
           )}
         </div>
       )}
+    </section>
+  );
+}
+
+function RankingReportTable({ dataset, presentation }: { dataset: AnalysisVisualDataset; presentation: AnalysisPresentation }) {
+  const { periods, rows } = selectVisualData(dataset, presentation);
+  const periodIndex = periods.indexOf(presentation.currentPeriod);
+  const china = rows.find((row) => /^(中国|China|CHN)$/i.test(row.entity));
+  const ranked = [...rows].sort((left, right) => {
+    const leftValue = periodIndex < 0 ? null : left.values[periodIndex];
+    const rightValue = periodIndex < 0 ? null : right.values[periodIndex];
+    return (rightValue ?? -Infinity) - (leftValue ?? -Infinity);
+  });
+  const referenceEntity = china ?? ranked[0];
+  const referenceValue = periodIndex >= 0 ? referenceEntity?.values[periodIndex] : null;
+  return (
+    <section className="visual-report-section visual-ranking-table">
+      <h3>{presentation.currentPeriod} 年完整排名（{ranked.filter((row) => periodIndex >= 0 && row.values[periodIndex] !== null).length} 个经济体）</h3>
+      <div style={{ overflowX: 'auto' }}>
+        <table>
+          <thead><tr><th>排名</th><th>经济体</th><th>{dataset.name}（{dataset.unit || '—'}）</th><th>{china ? '相对中国' : '相对第 1 名'}</th></tr></thead>
+          <tbody>{ranked.map((row, index) => {
+            const value = periodIndex < 0 ? null : row.values[periodIndex];
+            const rank = ranked.slice(0, index).filter((item) => periodIndex >= 0 && item.values[periodIndex] !== null).length + 1;
+            return <tr key={row.entity}><td>{value === null ? '—' : rank}</td><th>{row.entity}</th><td>{value === null ? '暂无数据' : formatVisualValue(value)}</td><td>{value === null || referenceValue == null || referenceValue === 0 ? '—' : `${(value / referenceValue).toFixed(2)} 倍`}</td></tr>;
+          })}</tbody>
+        </table>
+      </div>
     </section>
   );
 }

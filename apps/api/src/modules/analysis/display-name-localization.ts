@@ -24,6 +24,31 @@ const LABEL_FIELDS = new Set([
   '指标名称',
 ]);
 const LABEL_ARRAYS = new Set(['entities', 'indicatorNames']);
+const STANDARD_DISPLAY_NAMES: Record<string, string> = {
+  'United States': '美国',
+  'United States of America': '美国',
+  USA: '美国',
+  China: '中国',
+  'China, PRC': '中国',
+  'China, Rep.': '中国',
+  Japan: '日本',
+  Germany: '德国',
+  'Korea, Rep.': '韩国',
+  'Republic of Korea': '韩国',
+  Korea: '韩国',
+  Italy: '意大利',
+  Spain: '西班牙',
+  'Russian Federation': '俄罗斯',
+  Russia: '俄罗斯',
+  Canada: '加拿大',
+  Brazil: '巴西',
+  India: '印度',
+  France: '法国',
+  'United Kingdom': '英国',
+  'United Kingdom of Great Britain and Northern Ireland': '英国',
+  Mexico: '墨西哥',
+  Australia: '澳大利亚',
+};
 
 export function collectDisplayNames(value: unknown): string[] {
   const names = new Set<string>();
@@ -39,9 +64,9 @@ export function localizeDisplayNames<T>(
   translations: Record<string, string>,
 ): T {
   return visit(value, (text) =>
-    Object.prototype.hasOwnProperty.call(translations, text)
+    translations[text] && translations[text] !== text
       ? translations[text]
-      : text,
+      : (STANDARD_DISPLAY_NAMES[text] ?? translations[text] ?? text),
   ) as T;
 }
 
