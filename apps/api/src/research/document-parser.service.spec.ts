@@ -852,6 +852,39 @@ it('continues through a different route when the first evaluation fails', async 
 });
 
 describe('DocumentParserService upload formats', () => {
+  it('extracts content from each supported format through the shared parser', async () => {
+    const pdfText = {
+      extract: jest.fn().mockResolvedValue({
+        text: 'pdf marker',
+        pages: 1,
+        method: 'text-layer',
+      }),
+    };
+    const parser = new DocumentParserService(pdfText as unknown as PdfTextExtractor);
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.aoa_to_sheet([['country', 'GDP'], ['China', '100']]),
+      'data',
+    );
+    const xls = XLSX.write(workbook, { type: 'buffer', bookType: 'xls' }) as Buffer;
+    const xlsx = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }) as Buffer;
+    const cases: Array<[string, string, Buffer, string]> = [
+      ['sample.pdf', 'application/pdf', Buffer.from('%PDF-1.7'), 'pdf marker'],
+      ['sample.csv', 'text/csv', Buffer.from('country,GDP\nChina,100'), 'China'],
+      ['sample.xls', 'application/vnd.ms-excel', xls, 'China'],
+      ['sample.xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', xlsx, 'China'],
+      ['sample.txt', 'text/plain', Buffer.from('plain marker'), 'plain marker'],
+      ['sample.md', 'text/markdown', Buffer.from('# markdown marker'), 'markdown marker'],
+      ['sample.html', 'text/html', Buffer.from('<p>html marker</p>'), 'html marker'],
+      ['sample.json', 'application/json', Buffer.from('{"marker":"json marker"}'), 'json marker'],
+    ];
+    for (const [filename, mimeType, buffer, expected] of cases) {
+      const parsed = await parser.parseBuffer(filename, mimeType, buffer);
+      expect(parsed.textContent).toContain(expected);
+    }
+  });
+
   it.each(['upload', 'exa'] as const)(
     'uses an annual table from %s without catalog mappings',
     async (origin) => {

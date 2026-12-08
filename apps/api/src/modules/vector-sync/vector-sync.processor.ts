@@ -6,12 +6,8 @@ import {
   VectorSyncStatus,
 } from '@prisma/client';
 import { Job } from 'bullmq';
-import ExcelJS from 'exceljs';
-import * as mammoth from 'mammoth';
-import { extname } from 'node:path';
-import { Readable } from 'node:stream';
 import { EmbeddingService } from '../../infrastructure/ai/embedding.service';
-import { PdfTextExtractor } from '../../research/pdf-text.extractor';
+import { DocumentParserService } from '../../research/document-parser.service';
 import { MinioService } from '../../infrastructure/minio/minio.service';
 import {
   COL_DICTIONARIES,
@@ -48,31 +44,20 @@ function isExtractable(
   mimeType?: string | null,
 ): boolean {
   const lower = (fileName || '').toLowerCase();
-  if (/\.(txt|md|csv|json|docx|xlsx|pdf)$/.test(lower)) return true;
+  if (
+    /\.(pdf|csv|xls|xlsx|doc|docx|txt|md|markdown|html|htm|json)$/.test(lower)
+  )
+    return true;
   const mime = (mimeType || '').toLowerCase();
   return (
     mime.startsWith('text/') ||
     mime.includes('json') ||
     mime.includes('csv') ||
     mime.includes('pdf') ||
-    mime.includes('wordprocessingml') ||
-    mime.includes('spreadsheetml')
+    mime.includes('word') ||
+    mime.includes('excel') ||
+    mime.includes('spreadsheet')
   );
-}
-
-function formatCellValue(value: ExcelJS.CellValue): string {
-  if (value === null || value === undefined) return '';
-  if (value instanceof Date) return value.toISOString();
-  if (typeof value !== 'object') return String(value);
-  if ('result' in value && value.result !== undefined) {
-    return formatCellValue(value.result);
-  }
-  if ('richText' in value) {
-    return value.richText.map((item) => item.text).join('');
-  }
-  if ('text' in value) return value.text;
-  if ('error' in value) return value.error;
-  return '';
 }
 
 /**
@@ -94,7 +79,7 @@ export class VectorSyncProcessor extends WorkerHost {
     private readonly embedding: EmbeddingService,
     private readonly milvus: MilvusService,
     private readonly minio: MinioService,
-    private readonly pdfText: PdfTextExtractor,
+    private readonly documentParser: DocumentParserService,
     private readonly ingestion: IngestionService,
   ) {
     super();
@@ -247,18 +232,14 @@ export class VectorSyncProcessor extends WorkerHost {
     ];
 
     if (row.fileKey && isExtractable(row.fileName, row.mimeType)) {
-      try {
-        const buf = await this.minio.getObject(row.fileKey);
-        const extracted = await this.extractFileText(
-          buf,
-          row.fileName,
-          row.mimeType,
-        );
-        if (extracted) {
-          parts.push(extracted.slice(0, MAX_EXTRACT_CHARS));
-        }
-      } catch (err) {
-        this.logger.warn(`knowledge ${id} file extract failed: ${String(err)}`);
+      const buf = await this.minio.getObject(row.fileKey);
+      const extracted = await this.extractFileText(
+        buf,
+        row.fileName,
+        row.mimeType,
+      );
+      if (extracted) {
+        parts.push(extracted.slice(0, MAX_EXTRACT_CHARS));
       }
     }
 
@@ -311,50 +292,12 @@ export class VectorSyncProcessor extends WorkerHost {
     fileName?: string | null,
     mimeType?: string | null,
   ): Promise<string> {
-    const extension = extname(fileName || '').toLowerCase();
-    const mime = (mimeType || '').toLowerCase();
-    if (
-      extension === '.pdf' ||
-      mime === 'application/pdf' ||
-      mime.includes('pdf')
-    ) {
-      const parsed = await this.pdfText.extract(buf);
-      return parsed.text;
-    }
-    if (extension === '.docx') {
-      const result = await mammoth.extractRawText({ buffer: buf });
-      return result.value.trim();
-    }
-    if (extension === '.csv' || extension === '.xlsx') {
-      return this.extractSpreadsheetText(buf, extension);
-    }
-    return buf.toString('utf-8').trim();
-  }
-
-  private async extractSpreadsheetText(
-    buf: Buffer,
-    extension: '.csv' | '.xlsx',
-  ): Promise<string> {
-    const workbook = new ExcelJS.Workbook();
-    if (extension === '.csv') {
-      await workbook.csv.read(Readable.from(buf));
-    } else {
-      const excelBuffer = buf as unknown as Parameters<
-        typeof workbook.xlsx.load
-      >[0];
-      await workbook.xlsx.load(excelBuffer);
-    }
-    const lines: string[] = [];
-    for (const worksheet of workbook.worksheets) {
-      worksheet.eachRow((row) => {
-        const values = Array.isArray(row.values) ? row.values.slice(1) : [];
-        const cells = values
-          .map((value) => formatCellValue(value as ExcelJS.CellValue).trim())
-          .filter(Boolean);
-        if (cells.length) lines.push(cells.join('\t'));
-      });
-    }
-    return lines.join('\n').trim();
+    const parsed = await this.documentParser.parseBuffer(
+      fileName || 'knowledge-file',
+      mimeType || '',
+      buf,
+    );
+    return parsed.textContent.trim();
   }
 
   private async markFailed(
