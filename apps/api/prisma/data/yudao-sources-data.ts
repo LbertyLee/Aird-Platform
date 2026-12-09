@@ -11,7 +11,9 @@ export interface DataSourceItem {
   status: string
 }
 
-export const dataSources: DataSourceItem[] = [
+import { deduplicateSourceCatalog } from '../../src/modules/dataset/source-catalog';
+
+export const rawDataSources: DataSourceItem[] = [
   { id: 'DS0001', name: "联合国数据门户", en: "UN Data", category: '国际组织', region: "国际", site: "https://data.un.org/", note: "综合统计（22个数据库，4400万+数据点）", status: '启用' },
   { id: 'DS0002', name: "联合国统计司", en: "UNSD", category: '国际组织', region: "国际", site: "https://unstats.un.org/", note: "核心数据源：联合国（UN）；人口、贸易、能源、环境", status: '启用' },
   { id: 'DS0003', name: "联合国商品贸易统计数据库", en: "UN Comtrade", category: '国际组织', region: "国际", site: "https://comtrade.un.org/", note: "国际贸易（13.9亿+记录）", status: '启用' },
@@ -659,5 +661,8 @@ export const dataSources: DataSourceItem[] = [
   { id: 'DS0645', name: "云南省永仁县莲池镇人民政府", category: '中国政府机构', region: "乡镇级", site: "通过永仁县政府网站访问", note: "无独立官网", status: '启用' },
   { id: 'DS0646', name: "Maddison Project Database（Our World in Data）", en: "Maddison Project Database via Our World in Data", category: '国际组织', region: "国际", site: "https://ourworldindata.org/grapher/gdp-per-capita-maddison-project-database", note: "结构化数据：历史人均 GDP；Maddison Project Database 2023，经 Our World in Data 处理；单位为 2011 年国际元", status: '启用' },
 ]
+
+export const { sources: dataSources, duplicates: duplicateDataSources } =
+  deduplicateSourceCatalog(rawDataSources);
 
 export const sourceCategories = ['国际组织', '各国统计局', '中国政府机构']

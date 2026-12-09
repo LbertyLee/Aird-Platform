@@ -67,6 +67,9 @@ const CHINA_REGION_NAMES = {
   'Hong Kong': '香港特别行政区', Macau: '澳门特别行政区',
 };
 
+// Keep the reviewed Chinese snapshot when refreshing upstream region data.
+const regionNames = JSON.parse(await fs.readFile(new URL('../resources/dictionaries/world-region-names.zh-CN.json', import.meta.url), 'utf8'));
+
 const only = process.env.DICTIONARY_ONLY
   ? new Set(process.env.DICTIONARY_ONLY.split(',').map((value) => value.trim()))
   : null;
@@ -152,7 +155,7 @@ function toRegionDictionary(countries) {
         .replace(/^-|-$/g, '') || `REGION-${index + 1}`;
       const suffix = (shortCode || fallbackCode).replace(/[^A-Z0-9]+/g, '-');
       const code = `${countryCode}-${suffix}`;
-      const localizedTerm = countryCode === 'CN' ? CHINA_REGION_NAMES[term] : undefined;
+      const localizedTerm = regionNames[code] || (countryCode === 'CN' ? CHINA_REGION_NAMES[term] : undefined);
       return [{
         term: localizedTerm || term,
         aliases: localizedTerm ? [term] : [],

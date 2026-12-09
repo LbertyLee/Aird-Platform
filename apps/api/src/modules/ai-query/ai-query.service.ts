@@ -201,7 +201,7 @@ export class AiQueryService {
       externalAnswer ? `[Exa 联网分支]\n${externalAnswer}` : '',
     ].filter(Boolean);
     const fallback = evidence.length
-      ? evidence.join('\n\n')
+      ? '已检索到相关资料，但暂未完成答案合成。请先查看来源原文，或稍后重试生成回答。'
       : '暂无足够内部或外部证据回答该问题。';
     return this.chat.answerFromEvidence(query, evidence, fallback);
   }
@@ -364,6 +364,7 @@ export class AiQueryService {
             key: 'database',
             label: 'PostgreSQL 结构化查询',
             status: 'skipped',
+            reasonCode: sqlResult ? 'NO_RESULTS' : 'NO_MAPPING',
             detail: sqlResult
               ? 'SQL 已执行但未命中有效数值（字段名/年份列可能不匹配）。'
               : '未找到可用指标字段映射或 READY 版本数据集。',
@@ -406,6 +407,7 @@ export class AiQueryService {
             key: 'vector',
             label: 'Milvus 语义检索',
             status: 'skipped',
+            reasonCode: 'NO_RESULTS',
             detail: '内部知识库未检索到满足问题指标和对象的相关证据。',
           });
         }
@@ -439,10 +441,10 @@ export class AiQueryService {
       }
 
       const fallback = evidenceBlocks.length
-        ? evidenceBlocks.join('\n\n')
+        ? '已检索到相关资料，但暂未完成答案合成。请先查看来源原文，或稍后重试生成回答。'
         : '暂无足够内部或外部证据回答该问题；检索规划未能获得可核验的证据。';
       const answer = options?.skipBranchAnswer
-        ? fallback.slice(0, 12_000)
+        ? evidenceBlocks.join('\n\n').slice(0, 12_000)
         : await this.chat.answerFromEvidence(
             normalized,
             evidenceBlocks,
@@ -554,6 +556,7 @@ export class AiQueryService {
           key: 'exa',
           label: '外部搜索补充',
           status: 'skipped',
+          reasonCode: 'NO_MAPPING',
           detail:
             '未找到已发布且配置了网站地址的外部数据源，外部来源检索未执行。',
         });
@@ -602,6 +605,7 @@ export class AiQueryService {
           key: 'exa',
           label: '外部搜索补充',
           status: 'skipped',
+          reasonCode: 'PROVIDER_UNAVAILABLE',
           detail: `规划来源无法通过当前配置的搜索服务访问，且无需查询世界银行官方 API。`,
         });
         return { stages, evidenceBlocks, evidenceCount };
@@ -615,6 +619,7 @@ export class AiQueryService {
           key: 'exa',
           label: '外部搜索补充',
           status: 'skipped',
+          reasonCode: 'NO_MAPPING',
           detail: `研究目的：${sourcePlan.intentSummary}；规划未找到符合当前来源限制的网站，未执行外部检索。`,
         });
         return { stages, evidenceBlocks, evidenceCount };
@@ -1099,6 +1104,7 @@ export class AiQueryService {
           key: 'exa',
           label: '外部搜索补充',
           status: 'completed',
+          reasonCode: 'NO_RESULTS',
           detail:
             discoveryNote +
             this.exaStageDetail(
@@ -1132,6 +1138,7 @@ export class AiQueryService {
         key: 'exa',
         label: '外部搜索补充',
         status: 'failed',
+        reasonCode: 'RETRIEVAL_FAILED',
         detail: err instanceof Error ? err.message : String(err),
       });
     }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Select as AntdSelect } from 'antd';
+import { groupLocationOptions } from '../location-options';
 import {
   AlertCircle,
   BookOpen,
@@ -478,10 +479,13 @@ export default function ResearchPage({
                 <MultiSelect
                   label="国家 / 地区"
                   value={[...filters.countries, ...filters.regions]}
-                  options={[
-                    ...(catalog?.countries ?? []),
-                    ...(catalog?.regions ?? []),
-                  ]}
+                  options={groupLocationOptions(
+                    [
+                      ...(catalog?.countries ?? []),
+                      ...(catalog?.regions ?? []),
+                    ],
+                    [...filters.countries, ...filters.regions],
+                  )}
                   onChange={(values) =>
                     setFilters((current) => ({
                       ...current,
@@ -717,6 +721,11 @@ function Select({
         value={value || undefined}
         showSearch
         optionFilterProp="label"
+        filterOption={(input, option) =>
+          `${option?.label ?? ''} ${option && 'value' in option ? option.value : ''}`
+            .toLocaleLowerCase()
+            .includes(input.toLocaleLowerCase())
+        }
         placeholder={`请选择${label}`}
         options={options}
         allowClear
@@ -735,7 +744,10 @@ function MultiSelect({
 }: {
   label: string;
   value: string[];
-  options: Array<{ value: string; label: string }>;
+  options: Array<
+    | { value: string; label: string }
+    | { label: string; options: Array<{ value: string; label: string }> }
+  >;
   onChange: (value: string[]) => void;
 }) {
   return (
@@ -747,8 +759,14 @@ function MultiSelect({
         value={value}
         showSearch
         optionFilterProp="label"
+        filterOption={(input, option) =>
+          `${option?.label ?? ''} ${option && 'value' in option ? option.value : ''}`
+            .toLocaleLowerCase()
+            .includes(input.toLocaleLowerCase())
+        }
         placeholder={`请选择${label}`}
         options={options}
+        popupMatchSelectWidth={360}
         maxTagCount="responsive"
         allowClear
         suffixIcon={<ChevronDown size={15} />}

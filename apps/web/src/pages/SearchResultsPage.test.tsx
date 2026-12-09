@@ -377,6 +377,8 @@ it('新检索自动分析系统找到的来源，完成后留在结果页', asyn
       expect.any(AbortSignal),
     ),
   );
+  expect(screen.queryByText(run.answer)).toBeNull();
+  expect(screen.getByText('正在处理所选文档，完成后将展示初步检索结果…')).toBeTruthy();
   await act(async () =>
     analysis.resolve(savedSession('automatic-analysis', run, ['kept', 'unchecked'])),
   );

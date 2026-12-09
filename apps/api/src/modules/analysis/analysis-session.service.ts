@@ -1683,21 +1683,24 @@ export class AnalysisSessionService {
     const officialWppOnly =
       wppRows.length > 0 &&
       extractionCatalog.every((indicator) => wppCodes.has(indicator.code));
-    const llmSummary = officialWppOnly
-      ? `已从联合国 WPP 2024 中方案官方年度文件读取 ${normalizedObservations.length} 条观测，覆盖 ${[...new Set(normalizedObservations.map((item) => item.entity))].join('、')}；人口总量为7月1日人口，出生人数与净迁移人数为年度人数，具体年份、单位及缺失情况见明细与提示。`
-      : await this.chat.summarizeAnalysis(
-          query,
-          normalizedObservations.map((item) => ({
-            source: item.source,
-            indicatorCode: item.indicatorCode,
-            indicatorName: item.indicatorName,
-            value: item.normalizedValue ?? item.value,
-            unit: item.unit,
-            originalUnit: item.originalUnit,
-            period: item.period,
-            entity: item.entity,
-          })),
-        );
+    const llmSummary =
+      normalizedObservations.length === 0
+        ? undefined
+        : officialWppOnly
+          ? `已从联合国 WPP 2024 中方案官方年度文件读取 ${normalizedObservations.length} 条观测，覆盖 ${[...new Set(normalizedObservations.map((item) => item.entity))].join('、')}；人口总量为7月1日人口，出生人数与净迁移人数为年度人数，具体年份、单位及缺失情况见明细与提示。`
+          : await this.chat.summarizeAnalysis(
+              query,
+              normalizedObservations.map((item) => ({
+                source: item.source,
+                indicatorCode: item.indicatorCode,
+                indicatorName: item.indicatorName,
+                value: item.normalizedValue ?? item.value,
+                unit: item.unit,
+                originalUnit: item.originalUnit,
+                period: item.period,
+                entity: item.entity,
+              })),
+            );
     logPrepareStage(
       'summarize',
       `stageMs=${Date.now() - summaryStartedAt} observations=${normalizedObservations.length}`,

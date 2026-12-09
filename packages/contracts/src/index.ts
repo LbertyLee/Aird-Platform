@@ -1,6 +1,10 @@
 import { z } from 'zod';
 export * from './number-format.js';
-import { annualRequirementsSchema, annualCoverageSchema, retrievalTraceSchema } from './research-annual.js';
+import {
+  annualRequirementsSchema,
+  annualCoverageSchema,
+  retrievalTraceSchema,
+} from './research-annual.js';
 export * from './research-annual.js';
 
 /**
@@ -60,6 +64,7 @@ export const researchFilterOptionSchema = z.object({
   value: z.string(),
   label: z.string(),
   kind: z.enum(['organization', 'dataset']).optional(),
+  group: z.string().optional(),
 });
 
 export const researchFilterCatalogSchema = z.object({
@@ -79,12 +84,16 @@ export const researchQueryPlanSchema = z.object({
   /** Semantic catalog and discovery dimensions; absent in historical plans. */
   dimensions: z.array(z.string()).optional(),
   /** Collective scopes may carry a source for their member list. */
-  entityGroups: z.array(z.object({
-    name: z.string(),
-    basis: z.string(),
-    members: z.array(z.string()),
-    sourceUrl: z.string().url().optional(),
-  })).optional(),
+  entityGroups: z
+    .array(
+      z.object({
+        name: z.string(),
+        basis: z.string(),
+        members: z.array(z.string()),
+        sourceUrl: z.string().url().optional(),
+      }),
+    )
+    .optional(),
   timeRanges: z.array(z.string()),
   sources: z.array(z.string()),
   intent: z.enum(['comparison', 'trend', 'lookup', 'policy', 'general']),
@@ -120,6 +129,14 @@ export const researchStageSchema = z.object({
   label: z.string(),
   status: z.enum(['completed', 'skipped', 'failed']),
   detail: z.string(),
+  reasonCode: z
+    .enum([
+      'NO_RESULTS',
+      'NO_MAPPING',
+      'PROVIDER_UNAVAILABLE',
+      'RETRIEVAL_FAILED',
+    ])
+    .optional(),
 });
 
 export const uploadResponseSchema = z.object({
@@ -255,10 +272,19 @@ export interface AnalysisVisualReport {
   title: string;
   createdAt: string;
   presentation: AnalysisPresentation;
-  sourceCoverage?: { candidateSources: number; usedSources: number; status: 'ready' | 'partial' };
+  sourceCoverage?: {
+    candidateSources: number;
+    usedSources: number;
+    status: 'ready' | 'partial';
+  };
   metrics: Array<{ label: string; value: string }>;
   sections: Array<{ title: string; paragraphs: string[] }>;
-  edits?: Array<{ datasetId: string; entity: string; period: string; value: number | null }>;
+  edits?: Array<{
+    datasetId: string;
+    entity: string;
+    period: string;
+    value: number | null;
+  }>;
 }
 
 export { buildVisualDatasets } from './analysis-datasets.js';

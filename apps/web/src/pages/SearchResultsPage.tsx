@@ -108,16 +108,21 @@ function TableMappingForm({
   const [wideYears, setWideYears] = useState(false);
   const rows = (
     Array.isArray(source.structuredData) ? source.structuredData : []
-  )
-    .filter(
-      (row): row is Record<string, unknown> =>
-        Boolean(row) && typeof row === 'object' && !Array.isArray(row),
-    );
-  const sheets = [...new Set(rows.flatMap((row) =>
-    typeof row.__sheet === 'string' ? [row.__sheet] : [],
-  ))];
+  ).filter(
+    (row): row is Record<string, unknown> =>
+      Boolean(row) && typeof row === 'object' && !Array.isArray(row),
+  );
+  const sheets = [
+    ...new Set(
+      rows.flatMap((row) =>
+        typeof row.__sheet === 'string' ? [row.__sheet] : [],
+      ),
+    ),
+  ];
   const sheet = activeSheet || sheets[0];
-  const sample = (sheet ? rows.filter((row) => row.__sheet === sheet) : rows).slice(0, 5);
+  const sample = (
+    sheet ? rows.filter((row) => row.__sheet === sheet) : rows
+  ).slice(0, 5);
   const columns = [
     ...new Set(sample.flatMap((row) => Object.keys(row))),
   ].filter((key) => !key.startsWith('__'));
@@ -125,11 +130,15 @@ function TableMappingForm({
     ...mapping,
     sheet,
     entityField: mapping.entityField || undefined,
-    ...(wideYears ? {
-      yearField: undefined,
-      valueField: undefined,
-      yearColumns: columns.filter((key) => /^(?:19|20|21)\d{2}年?$/.test(key)),
-    } : {}),
+    ...(wideYears
+      ? {
+          yearField: undefined,
+          valueField: undefined,
+          yearColumns: columns.filter((key) =>
+            /^(?:19|20|21)\d{2}年?$/.test(key),
+          ),
+        }
+      : {}),
   });
   if (columns.length < 2) return null;
   return (
@@ -138,12 +147,22 @@ function TableMappingForm({
       {sheets.length > 1 && (
         <label>
           工作表{' '}
-          <select value={sheet} onChange={(event) => {
-            setActiveSheet(event.target.value);
-            setWideYears(false);
-            setMapping({ ...mapping, entityField: '', yearField: '', valueField: '' });
-          }}>
-            {sheets.map((name) => <option key={name}>{name}</option>)}
+          <select
+            value={sheet}
+            onChange={(event) => {
+              setActiveSheet(event.target.value);
+              setWideYears(false);
+              setMapping({
+                ...mapping,
+                entityField: '',
+                yearField: '',
+                valueField: '',
+              });
+            }}
+          >
+            {sheets.map((name) => (
+              <option key={name}>{name}</option>
+            ))}
           </select>
         </label>
       )}
@@ -170,7 +189,11 @@ function TableMappingForm({
       <div className="research-table-mapping">
         {columns.some((key) => /^(?:19|20|21)\d{2}年?$/.test(key)) && (
           <label>
-            <input type="checkbox" checked={wideYears} onChange={(event) => setWideYears(event.target.checked)} />
+            <input
+              type="checkbox"
+              checked={wideYears}
+              onChange={(event) => setWideYears(event.target.checked)}
+            />
             年份横向排列
           </label>
         )}
@@ -180,22 +203,24 @@ function TableMappingForm({
             ['yearField', '年份列'],
             ['valueField', '数值列'],
           ] as const
-        ).filter(([key]) => !wideYears || key === 'entityField').map(([key, label]) => (
-          <label key={key}>
-            {label}
-            <select
-              value={mapping[key]}
-              onChange={(event) =>
-                setMapping({ ...mapping, [key]: event.target.value })
-              }
-            >
-              <option value="">请选择</option>
-              {columns.map((column) => (
-                <option key={column}>{column}</option>
-              ))}
-            </select>
-          </label>
-        ))}
+        )
+          .filter(([key]) => !wideYears || key === 'entityField')
+          .map(([key, label]) => (
+            <label key={key}>
+              {label}
+              <select
+                value={mapping[key]}
+                onChange={(event) =>
+                  setMapping({ ...mapping, [key]: event.target.value })
+                }
+              >
+                <option value="">请选择</option>
+                {columns.map((column) => (
+                  <option key={column}>{column}</option>
+                ))}
+              </select>
+            </label>
+          ))}
         <label>
           指标名称
           <input
@@ -372,7 +397,10 @@ export default function SearchResultsPage({
             (item) =>
               item.runId === result.runId &&
               (!automatic ||
-                sameSourceSelection(item.selectedSourceIds, automatic.sourceIds)),
+                sameSourceSelection(
+                  item.selectedSourceIds,
+                  automatic.sourceIds,
+                )),
           );
           setSavedAnalysis(saved);
           if (saved) {
@@ -1045,12 +1073,17 @@ export default function SearchResultsPage({
                 已核验 {result.coverage.verified} / {result.coverage.expected}{' '}
                 项
               </p>
-              {result.answer.split('\n\n').slice(1).map((paragraph) => (
-                <p key={paragraph}>{paragraph}</p>
-              ))}
+              {result.answer
+                .split('\n\n')
+                .slice(1)
+                .map((paragraph) => (
+                  <p key={paragraph}>{paragraph}</p>
+                ))}
               {annualSourceLinks.length > 0 && (
                 <details open={annualSourceLinks.length <= 3}>
-                  <summary>已核验原始数据链接（{annualSourceLinks.length}）</summary>
+                  <summary>
+                    已核验原始数据链接（{annualSourceLinks.length}）
+                  </summary>
                   <ul>
                     {annualSourceLinks.map(([url, labels]) => (
                       <li key={url}>
@@ -1312,7 +1345,16 @@ export default function SearchResultsPage({
             </section>
           ) : null}
 
-          {reanalyzing ? null : running ? (
+          {reanalyzing || creatingAnalysis ? (
+            <div className="empty-source-preview">
+              <LoaderCircle className="spin" size={28} />
+              <p>
+                {creatingAnalysis
+                  ? '正在处理所选文档，完成后将展示初步检索结果…'
+                  : '正在检索与整理来源，请稍候…'}
+              </p>
+            </div>
+          ) : running ? (
             <div className="empty-source-preview">
               <LoaderCircle className="spin" size={28} />
               <p>正在检索与整理来源，请稍候…</p>

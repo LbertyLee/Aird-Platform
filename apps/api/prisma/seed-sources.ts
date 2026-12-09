@@ -10,8 +10,15 @@ import {
   DatasetVisibility,
   PrismaClient,
 } from '@prisma/client';
-import { SYSTEM_DICT_CODES, SOURCE_CATEGORY_SEEDS } from '../src/modules/dictionary/dictionary-type.constants';
-import { dataSources } from './data/yudao-sources-data';
+import {
+  SYSTEM_DICT_CODES,
+  SOURCE_CATEGORY_SEEDS,
+} from '../src/modules/dictionary/dictionary-type.constants';
+import {
+  dataSources,
+  duplicateDataSources,
+  rawDataSources,
+} from './data/yudao-sources-data';
 
 const prisma = new PrismaClient();
 
@@ -80,7 +87,8 @@ async function ensureSourceCategories() {
 }
 
 async function retireStaleSourceCodes() {
-  const activeCodes = dataSources.map((item) => item.id);
+  // Duplicate codes are reconciled separately so their links are preserved.
+  const activeCodes = rawDataSources.map((item) => item.id);
   const retired = await prisma.dataset.updateMany({
     where: {
       AND: [
@@ -105,7 +113,9 @@ async function retireStaleSourceCodes() {
     },
   });
   if (retired.count > 0) {
-    console.log(`已下线过期来源编码 ${retired.count} 条（DS* 且不在当前字典中）`);
+    console.log(
+      `已下线过期来源编码 ${retired.count} 条（DS* 且不在当前字典中）`,
+    );
   }
 }
 
@@ -166,8 +176,76 @@ async function main() {
     }
   }
 
+  await reconcileDuplicateSources();
   console.log(
     `来源初始化完成：新增 ${created}，更新 ${updated}，跳过 ${skipped}，合计 ${dataSources.length}`,
+  );
+}
+
+async function reconcileDuplicateSources() {
+  for (const { source, canonical } of duplicateDataSources) {
+    await prisma.$transaction(async (tx) => {
+      const target = await tx.dataset.findFirst({
+        where: { code: canonical.id, deletedAt: null },
+      });
+      const redundant = await tx.dataset.findMany({
+        where: { code: source.id, name: source.name, deletedAt: null },
+        include: {
+          indicators: true,
+          dictionaries: true,
+          dismissals: true,
+          _count: { select: { versions: true } },
+        },
+      });
+      if (!target) return;
+      for (const row of redundant) {
+        if (row.fileKey || row.createdBy || row._count.versions) {
+          console.warn(
+            `保留含文件、版本或用户归属的重复来源 ${row.code}，需人工合并`,
+          );
+          continue;
+        }
+        if (row.indicators.length)
+          await tx.datasetIndicator.createMany({
+            data: row.indicators.map(({ indicatorId, source }) => ({
+              datasetId: target.id,
+              indicatorId,
+              source,
+            })),
+            skipDuplicates: true,
+          });
+        if (row.dictionaries.length)
+          await tx.datasetDictionaryItem.createMany({
+            data: row.dictionaries.map(({ dictionaryItemId, source }) => ({
+              datasetId: target.id,
+              dictionaryItemId,
+              source,
+            })),
+            skipDuplicates: true,
+          });
+        if (row.dismissals.length)
+          await tx.datasetLinkDismissal.createMany({
+            data: row.dismissals.map(({ targetType, targetId }) => ({
+              datasetId: target.id,
+              targetType,
+              targetId,
+            })),
+            skipDuplicates: true,
+          });
+        await tx.dataset.update({
+          where: { id: row.id },
+          data: {
+            deletedAt: new Date(),
+            status: CommonStatus.disabled,
+            publishStatus: DatasetPublishStatus.unpublished,
+            visibility: DatasetVisibility.private,
+          },
+        });
+      }
+    });
+  }
+  console.log(
+    `来源字典去重：原始 ${rawDataSources.length} 条，机构 ${dataSources.length} 个，冗余 ${duplicateDataSources.length} 条`,
   );
 }
 

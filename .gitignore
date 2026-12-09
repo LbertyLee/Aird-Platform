@@ -61,3 +61,6 @@ apps/api/prisma/*.db
 storage/
 
 packages/contracts/dist-cjs/
+
+!apps/api/src/research/research-catalog.service.spec.ts
+!apps/web/src/location-options.test.ts

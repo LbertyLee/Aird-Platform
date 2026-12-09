@@ -49,6 +49,7 @@ for (const country of worldCountryEntries) {
 
 const commonCountryAliases = [
   ['CHN', '中国', 'China'],
+  ['TWN', '中国台湾', '台湾', '台灣'],
   ['USA', '美国', 'United States', 'USA', 'US', '美利坚'],
   ['FRA', '法国', 'France'],
   ['GBR', '英国', 'United Kingdom', 'UK'],
@@ -105,6 +106,12 @@ export function mapCountryCode(entity: string): string | undefined {
 }
 
 export function mapCountryDisplayName(code: string): string {
+  const chineseRegions: Record<string, string> = {
+    TWN: '中国台湾',
+    HKG: '中国香港',
+    MAC: '中国澳门',
+  };
+  if (chineseRegions[code]) return chineseRegions[code];
   const country = worldCountryByCode.get(code);
   return country?.name_zh || country?.name_en || code;
 }
@@ -129,9 +136,7 @@ export const visualViews = [
   { value: 'line', label: '线路' },
 ] as const;
 export const formatVisualValue = (value: number | null | undefined) =>
-  value == null
-    ? '—'
-    : formatResearchNumber(value);
+  value == null ? '—' : formatResearchNumber(value);
 
 export function defaultPresentation(
   dataset: AnalysisVisualDataset,

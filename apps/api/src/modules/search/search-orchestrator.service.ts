@@ -896,10 +896,7 @@ export class SearchOrchestratorService {
         external,
       );
     } catch {
-      return (
-        [knowledge, external].filter(Boolean).join('\n\n') ||
-        '暂无足够内部或外部证据回答该问题。'
-      );
+      return '已检索到相关资料，但暂未完成答案合成。请先查看来源原文，或稍后重试生成回答。';
     }
   }
 
@@ -915,6 +912,7 @@ export class SearchOrchestratorService {
       key: branch === 'exa' ? 'exa' : 'vector',
       label: branch === 'exa' ? '外部搜索补充' : '知识库检索',
       status: 'failed',
+      reasonCode: 'RETRIEVAL_FAILED',
       detail: message,
     };
   }
@@ -1088,7 +1086,7 @@ export class SearchOrchestratorService {
     key: string,
   ): Promise<ResearchSearchResponse | null> {
     try {
-      const raw = await this.redis.get(`search:result:v9:${key}`);
+      const raw = await this.redis.get(`search:result:v10:${key}`);
       return raw ? (JSON.parse(raw) as ResearchSearchResponse) : null;
     } catch {
       return null;
@@ -1101,7 +1099,7 @@ export class SearchOrchestratorService {
   ): Promise<void> {
     try {
       await this.redis.set(
-        `search:result:v9:${key}`,
+        `search:result:v10:${key}`,
         JSON.stringify(result),
         this.retrievalCacheTtlSeconds,
       );

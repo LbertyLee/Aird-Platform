@@ -31,8 +31,15 @@ export default function ResearchReport({
   const candidateAnswer = result.answerSourceIds?.length
     ? result.answer
     : analysis?.llmSummary || result.answer;
-  const answer = isStructuredDump(candidateAnswer) ? '' : candidateAnswer;
-  const observedSummary = summary.filter((item) => item.value != null);
+  // Do not show a deterministic answer when document extraction produced no
+  // usable observations. This prevents a ranking claim beside “有效观测 0”.
+  const hasUsableData = Boolean(analysis && observations.length > 0);
+  const answer =
+    hasUsableData && !isStructuredDump(candidateAnswer) ? candidateAnswer : '';
+  const observedSummary = hasUsableData
+    ? summary.filter((item) => item.value != null)
+    : [];
+  if (busy) return null;
   return (
     <article className="research-report" aria-label="研究报告">
       <header>
@@ -89,7 +96,9 @@ export default function ResearchReport({
           <p>
             {busy
               ? '正在提取来源中的数据，完成标准化、清洗和交叉验证后整理研究结论。'
-              : '本次来源暂未提供可用的研究结论，请查看原始来源及数据处理提示。'}
+              : analysis && !hasUsableData
+                ? '数据解析未产生有效观测，暂不生成确定性研究结论。请检查来源内容、指标口径或重新处理文档。'
+                : '本次来源暂未提供可用的研究结论，请查看原始来源及数据处理提示。'}
           </p>
         )}
       </section>
@@ -97,7 +106,7 @@ export default function ResearchReport({
         <h2>
           <b>2</b> 关键数据解读
         </h2>
-        {summary.length ? (
+        {hasUsableData && summary.length ? (
           <ul>
             {summary.slice(0, 8).map((item) => (
               <li key={item.key}>
@@ -140,10 +149,12 @@ export default function ResearchReport({
         </h2>
         <p>
           {analysis
-            ? `已提取 ${observations.length} 条观测，覆盖 ${entities.size} 个实体、${periods.length} 个时间点和 ${analysis.availableIndicators.length} 个指标。${conflicts.length ? `其中 ${conflicts.length} 组存在来源冲突，请结合来源口径核验。` : '当前提取结果未标记数值冲突；单一来源的数值仍需补充独立证据。'}`
+            ? observations.length === 0
+              ? '数据解析未产生有效观测，无法进行趋势、差异或排名分析。'
+              : `已提取 ${observations.length} 条观测，覆盖 ${entities.size} 个实体、${periods.length} 个时间点和 ${analysis.availableIndicators.length} 个指标。${conflicts.length ? `其中 ${conflicts.length} 组存在来源冲突，请结合来源口径核验。` : '当前提取结果未标记数值冲突；单一来源的数值仍需补充独立证据。'}`
             : '数据处理完成后展示覆盖范围、差异与可视化。'}
         </p>
-        {dataset && (
+        {hasUsableData && dataset && (
           <div className="research-inline-chart">
             <AnalysisVisual
               dataset={dataset}

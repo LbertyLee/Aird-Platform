@@ -11,6 +11,7 @@ import {
   defaultPresentation,
 } from '../utils/analysis-visualization';
 import './RecentSearchCharts.css';
+import { searchEmptyState } from '../utils/search-empty-state';
 
 export default function RecentSearchCharts({
   history,
@@ -86,6 +87,7 @@ function SearchChart({
   const [selection, setSelection] = useState<AnalysisPresentation | undefined>(
     item.analysis?.presentation,
   );
+  const emptyState = searchEmptyState(item.result);
   const dataset =
     datasets.find((entry) => entry.id === selection?.datasetId) ?? datasets[0];
   const presentation = dataset
@@ -166,7 +168,8 @@ function SearchChart({
       ) : (
         <div className="recent-search-no-data">
           <LineChart size={26} />
-          <span>该搜索暂无可绘图的结构化数据</span>
+          <span>{emptyState.title}</span>
+          <small>{emptyState.detail}</small>
           <small>{item.result.sources.length} 条搜索结果</small>
         </div>
       )}

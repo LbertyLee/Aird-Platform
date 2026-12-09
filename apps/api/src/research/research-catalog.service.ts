@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { locationDisplay } from '../common/utils/location-display';
 import {
   CommonStatus,
   DatasetPublishStatus,
@@ -65,6 +66,14 @@ export class ResearchCatalogService {
     const industries = dictionaryItems.filter(
       (item) => item.type === SYSTEM_DICT_CODES.industry,
     );
+    const countryNames = new Map(
+      locations
+        .filter((item) => !item.code.includes('-'))
+        .map((item) => [
+          item.code,
+          locationDisplay(item.code, item.name).label,
+        ]),
+    );
     const entries: ResearchCatalog['entries'] = {
       countries: this.entries(
         locations.filter((item) => item.locationKind === LocationKind.country),
@@ -93,12 +102,29 @@ export class ResearchCatalogService {
       ],
     };
 
+    for (const key of ['countries', 'regions'] as const) {
+      entries[key] = entries[key].map((entry) => {
+        const code = entry.aliases[0];
+        const display = locationDisplay(code, entry.label, countryNames);
+        return {
+          ...entry,
+          ...display,
+          aliases: [...new Set([...entry.aliases, display.label])],
+        };
+      });
+    }
+
     return {
       entries,
       filters: Object.fromEntries(
         Object.entries(entries).map(([key, values]) => [
           key,
-          values.map(({ value, label, kind }) => ({ value, label, kind })),
+          values.map(({ value, label, kind, group }) => ({
+            value,
+            label,
+            kind,
+            group,
+          })),
         ]),
       ) as ResearchFilterCatalog,
     };
