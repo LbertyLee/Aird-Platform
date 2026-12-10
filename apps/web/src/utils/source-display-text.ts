@@ -15,7 +15,18 @@ export function sourceDisplayText(value: string | null | undefined): string {
     node.after(' ');
   });
   const text = (template.content.textContent || '').replace(/\s+/g, ' ').trim();
-  return readableJsonText(text) ?? text;
+  const json = readableJsonText(text);
+  if (json !== null) return json;
+  // Search providers may serialize a table row using LaTeX separators.
+  if ((text.match(/\b\d+(?:\.\d+)?\b/g)?.length ?? 0) >= 5 && /[&\\|]/.test(text)) {
+    return text
+      .replace(/\^\{\(?\d+\)?\}/g, '')
+      .replace(/\\{2,}/g, ' ')
+      .replace(/\s*[&|]\s*/g, ' · ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+  return text;
 }
 
 /** Replace search-provider titles that are clearly copied from a data-table row. */
@@ -29,7 +40,7 @@ export function sourceCardTitle(
   const numericTokens = title.match(/\b\d+(?:\.\d+)?\b/g) ?? [];
   const looksLikeTableRow =
     years.length >= 3 ||
-    (numericTokens.length >= 5 && /[&\\|]/.test(title));
+    (numericTokens.length >= 5 && /[&\\|·]/.test(title));
   if (!looksLikeTableRow) return title;
   return sourceSiteLabel(sourceUrl) || '数据来源';
 }
@@ -47,7 +58,15 @@ function sourceSiteLabel(sourceUrl: string | null | undefined): string {
 
 function looksLikeJson(value: string | null | undefined): boolean {
   if (!value) return false;
-  return /^\s*(?:\{\s*"[^"\n]+"\s*:|\[\s*\{\s*"[^"\n]+"\s*:|\[\s*[\["\d])/.test(value);
+  const trimmed = value.trim();
+  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return false;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return Boolean(parsed && typeof parsed === 'object');
+  } catch {
+    return /^\{\s*"[^"\n]+"\s*:/.test(trimmed) ||
+      /^\[\s*(?:\{\s*"[^"\n]+"\s*:|"|\[)/.test(trimmed);
+  }
 }
 
 function readableJsonText(value: string): string | null {

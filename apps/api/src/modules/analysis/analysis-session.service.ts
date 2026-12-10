@@ -253,7 +253,7 @@ export class AnalysisSessionService {
     });
     if (!mapping && existing?.resultJson && typeof existing.resultJson === 'object') {
       const result = existing.resultJson as unknown as AnalysisResult;
-      if (!result.tableMapping && result.pipelineVersion === 13 && result.status === 'ready')
+      if (!result.tableMapping && result.pipelineVersion === 14 && result.status === 'ready')
         return {
           id: existing.id,
           createdAt: existing.createdAt.toISOString(),
@@ -390,7 +390,7 @@ export class AnalysisSessionService {
       status: verified === coverage.expected ? 'complete' : verified ? 'partial' : 'unavailable',
     };
     return {
-      pipelineVersion: 13, query, status: selectedCoverage.status === 'complete' ? 'ready' : 'partial',
+      pipelineVersion: 14, query, status: selectedCoverage.status === 'complete' ? 'ready' : 'partial',
       coverage: selectedCoverage, selectedSourceIds: sources.map((source) => source.id),
       preferredIndicatorIds: [...indicators.keys()],
       queryDimensions: { entities: scope.entities.map((item) => item.name), periods: scope.years.map(String), preferredIndicatorCodes: scope.metrics },
@@ -1842,7 +1842,7 @@ export class AnalysisSessionService {
       `totalMs=${Date.now() - prepareStartedAt} observations=${normalizedObservations.length}`,
     );
     return {
-      pipelineVersion: 13,
+      pipelineVersion: 14,
       query,
       status:
         usableCount &&

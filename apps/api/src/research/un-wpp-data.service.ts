@@ -47,7 +47,7 @@ export function isWppSource(source: SourceEntity): boolean {
       ![
         ...(source.title + ' ' + url.pathname).matchAll(/wpp\s*(20\d{2})/gi),
       ].some((match) => match[1] !== '2024') &&
-      /^\/wpp(?:\/|$)/i.test(url.pathname)
+      /^\/(?:wpp|dataportal)(?:\/|$)/i.test(url.pathname)
     );
   } catch {
     return false;
@@ -181,7 +181,13 @@ export class UnWppDataService {
     const countryCodes = [
       ...new Set(countries.map((country) => country.code)),
     ].sort();
-    const selectedYears = [...new Set(years)].sort((a, b) => a - b);
+    // A generic historical lookup must not gain projected births merely because
+    // search returned a UN portal page. WPP 2024 estimates end in 2023.
+    const allowsProjection = /wpp|世界人口展望|world\s+population\s+prospects|预测|projection|forecast/i.test(query);
+    const selectedYears = [...new Set(years)]
+      .filter((year) => allowsProjection || year <= 2023)
+      .sort((a, b) => a - b);
+    if (!selectedYears.length) return sources;
     const hasOfficialSnapshot = (source: SourceEntity) =>
       !source.metadata?.tableMapping &&
       source.metadata?.analysisProvider === 'un-wpp-2024' &&

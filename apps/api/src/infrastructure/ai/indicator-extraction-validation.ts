@@ -36,6 +36,7 @@ function metricTerms(indicator: IndicatorCatalogForExtraction): string[] {
     .match(/^(gdp|cpi|ppi|pmi)(?:_|$)/i)?.[1]
     ?.toLowerCase();
   const families: Record<string, string[]> = {
+    births: ['出生人数', '出生人口', '出生数量', '新生人口', 'births', 'number of births'],
     gdp: ['GDP', '国内生产总值', '地区生产总值', 'gross domestic product'],
     cpi: ['CPI', '居民消费价格指数', '消费者价格指数', 'consumer price index'],
     ppi: ['PPI', '工业生产者出厂价格指数', 'producer price index'],
@@ -45,7 +46,7 @@ function metricTerms(indicator: IndicatorCatalogForExtraction): string[] {
     indicator.name,
     indicator.code,
     ...(indicator.aliases ?? []),
-    ...(families[family ?? ''] ?? []),
+    ...(families[indicator.code === 'births' ? 'births' : family ?? ''] ?? []),
   ].filter(Boolean);
 }
 

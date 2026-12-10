@@ -23,7 +23,7 @@ export const WPP_METRICS = [
     column: 'Births',
     factor: 1000,
     unit: '人',
-    pattern: /新生人口|出生人[口数]|新生儿|\bbirths\b|newborn/i,
+    pattern: /新生人口|新生儿|出生(?:人数|人口|数量|数)|\bbirths\b|number\s+of\s+births|newborn/i,
   },
   {
     code: 'net_migration',

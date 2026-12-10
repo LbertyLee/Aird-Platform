@@ -1,5 +1,24 @@
 import type { SourceEntity } from '../../research/research.types';
 import { AnalysisSessionService } from './analysis-session.service';
+import { normalizeObservationUnits } from './unit-normalize';
+
+describe('population observation unit conversion', () => {
+  it('converts national births reported in 万人 to 人', () => {
+    expect(
+      normalizeObservationUnits({
+        value: 956,
+        originalUnit: '万人',
+        targetUnit: '人',
+        period: '2022',
+      }),
+    ).toEqual({
+      originalUnit: '万人',
+      normalizedValue: 9_560_000,
+      value: 9_560_000,
+      normalizationStatus: 'converted',
+    });
+  });
+});
 
 describe('AnalysisSessionService country coverage', () => {
   it('reports countries without observations and refreshes a prior ready analysis', async () => {

@@ -18,6 +18,7 @@ import type {
   ResearchSource,
 } from '@agent/contracts';
 import SearchResultsPage from './SearchResultsPage';
+import { sourceBodyText, sourceCardTitle, sourceDisplayText } from '../utils/source-display-text';
 import DataAnalysisWorkspace from '../DataAnalysisWorkspace';
 import {
   searchDataAnalysisAsync,
@@ -28,6 +29,7 @@ import {
   getRecentAnalysisSessions,
   type AnalysisSession,
 } from '../api/data-analysis';
+
 import type { PendingSearchJob } from '../search-progress';
 import { carryResearchSources, generateResearchReport } from '../api/research';
 import {
@@ -35,6 +37,18 @@ import {
   mapCountryCode,
   unmappedMapEntities,
 } from '../utils/analysis-visualization';
+
+it('来源展示将接口 JSON 和表格行转换为可读名称与摘要', () => {
+  const payload = '{"data":{"types":[{"name":"年度数据","code":"3"}],"items":[{"explain":"出生率指标"}]}}';
+  expect(sourceCardTitle(payload, 'https://data.stats.gov.cn/query')).toBe('国家数据');
+  expect(sourceDisplayText(payload)).toBe('年度数据 · 出生率指标');
+  expect(sourceBodyText('{"broken":')).toContain('片段不完整');
+  expect(sourceCardTitle('人口 2000 2005 2006 2007 2008', 'https://data.stats.gov.cn/table')).toBe('国家数据');
+  expect(sourceCardTitle('中国人口出生率统计数据', 'https://data.stats.gov.cn/table')).toBe('中国人口出生率统计数据');
+  expect(sourceDisplayText('人口预期寿命(%)^{(1)} & 71.1 & 75.2 & 75.3 & 75.6 & 75.7'))
+    .toBe('人口预期寿命(%) · 71.1 · 75.2 · 75.3 · 75.6 · 75.7');
+  expect(sourceDisplayText('[1] 国家统计局数据')).toBe('[1] 国家统计局数据');
+});
 
 vi.mock('lottie-web/build/player/lottie_svg', () => ({
   default: { loadAnimation: vi.fn() },

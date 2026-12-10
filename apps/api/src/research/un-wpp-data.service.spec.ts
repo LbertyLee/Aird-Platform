@@ -1,6 +1,7 @@
 import {
   UnWppDataService,
   WPP_2024_URL,
+  isWppSource,
   wpp2024QueryScope,
 } from './un-wpp-data.service';
 import type { SourceEntity } from './research.types';
@@ -29,6 +30,37 @@ describe('UnWppDataService', () => {
       'tfr',
     ]);
     expect(wpp2024QueryScope(`${query}，高方案`)).toBeUndefined();
+  });
+
+  it('recognizes UN population portal results and hydrates recent births from WPP', async () => {
+    const portal: SourceEntity = {
+      id: 'un-population-portal',
+      title: 'Time-Plot | Matrix | Data Portal',
+      origin: 'exa',
+      storageType: 'knowledge',
+      sourceUrl: 'https://population.un.org/dataportal/indicators/births',
+      mimeType: 'text/html',
+      excerpt: '',
+      textContent: 'United Nations Population Division Data Portal',
+      recordCount: 0,
+      createdAt: new Date().toISOString(),
+    };
+    expect(isWppSource(portal)).toBe(true);
+    const years = Array.from({ length: 10 }, (_, index) => String(2016 + index));
+    const [hydrated] = await service.hydrateSources(
+      [portal],
+      '中国近10年人口出生数量',
+      ['中国'],
+      years,
+      ['births'],
+    );
+    const rows = hydrated.structuredData as Array<Record<string, unknown>>;
+    expect(hydrated.metadata?.analysisProvider).toBe('un-wpp-2024');
+    expect(rows).toHaveLength(8);
+    expect(rows.map((row) => row.year)).toEqual(years.slice(0, 8).map(Number));
+    expect(rows.every((row) => typeof row.value === 'number' && row.indicatorCode === 'births')).toBe(true);
+    expect(rows.find((row) => row.year === 2023)?.estimateType).toBe('estimate');
+    expect(rows.some((row) => row.estimateType === 'projection')).toBe(false);
   });
 
   it('returns all 1208 verified observations from the bundled official workbook', async () => {
@@ -101,7 +133,7 @@ describe('UnWppDataService', () => {
       },
     };
     const request =
-      '比较澳大利亚、新西兰、加拿大 2023 至 2024 年人口总量、总和生育率';
+      '使用联合国 WPP 2024 预测数据比较澳大利亚、新西兰、加拿大 2023 至 2024 年人口总量、总和生育率';
     const fetchSpy = jest
       .spyOn(global, 'fetch')
       .mockRejectedValue(new Error('network access disabled in this test'));

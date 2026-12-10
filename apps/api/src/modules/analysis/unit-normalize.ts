@@ -128,6 +128,8 @@ export function unitFactor(unit: string): number | null {
     十亿美元: 1e9,
     亿美元: 1e8,
     万亿美元: 1e12,
+    人: 1,
+    千人: 1e3,
     万人: 1e4,
     万人次: 1e4,
     百万人: 1e6,

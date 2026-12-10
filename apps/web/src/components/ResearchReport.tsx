@@ -21,10 +21,13 @@ export default function ResearchReport({
   onCitation?: (source: ResearchSource) => void;
 }) {
   const observations = analysis?.observations ?? [];
+  const usableObservations = observations.filter(
+    (item) => item.value != null && item.normalizationStatus !== 'unknown',
+  );
   const summary = analysis?.summary ?? [];
-  const entities = new Set(observations.map((x) => x.entity).filter(Boolean));
+  const entities = new Set(usableObservations.map((x) => x.entity).filter(Boolean));
   const periods = [
-    ...new Set(observations.map((x) => x.period).filter(Boolean)),
+    ...new Set(usableObservations.map((x) => x.period).filter(Boolean)),
   ].sort();
   const conflicts = summary.filter((x) => x.conflict);
   const local = result.sources.filter((x) => x.origin !== 'exa');
@@ -34,7 +37,7 @@ export default function ResearchReport({
     : analysis?.llmSummary || result.answer;
   // Do not show a deterministic answer when document extraction produced no
   // usable observations. This prevents a ranking claim beside “有效观测 0”.
-  const hasUsableData = Boolean(analysis && observations.length > 0);
+  const hasUsableData = Boolean(analysis && usableObservations.length > 0);
   const answer =
     hasUsableData && !isStructuredDump(candidateAnswer) ? candidateAnswer : '';
   const observedSummary = hasUsableData
@@ -150,9 +153,9 @@ export default function ResearchReport({
         </h2>
         <p>
           {analysis
-            ? observations.length === 0
+            ? usableObservations.length === 0
               ? '数据解析未产生有效观测，无法进行趋势、差异或排名分析。'
-              : `已提取 ${observations.length} 条观测，覆盖 ${entities.size} 个实体、${periods.length} 个时间点和 ${analysis.availableIndicators.length} 个指标。${conflicts.length ? `其中 ${conflicts.length} 组存在来源冲突，请结合来源口径核验。` : '当前提取结果未标记数值冲突；单一来源的数值仍需补充独立证据。'}`
+              : `已提取 ${usableObservations.length} 条有效观测（共 ${observations.length} 条记录），覆盖 ${entities.size} 个实体、${periods.length} 个时间点和 ${analysis.availableIndicators.length} 个指标。${conflicts.length ? `其中 ${conflicts.length} 组存在来源冲突，请结合来源口径核验。` : '当前提取结果未标记数值冲突；单一来源的数值仍需补充独立证据。'}`
             : '数据处理完成后展示覆盖范围、差异与可视化。'}
         </p>
         {hasUsableData && dataset && (
@@ -189,7 +192,7 @@ export default function ResearchReport({
       <div className="research-report-kpis">
         {[
           ['检索来源', result.sources.length],
-          ['有效观测', observations.length],
+          ['有效观测', usableObservations.length],
           ['覆盖实体', entities.size],
           ['分析指标', analysis?.availableIndicators.length ?? 0],
         ].map(([label, value]) => (
@@ -204,7 +207,7 @@ export default function ResearchReport({
           <h3>数据标准化与清洗</h3>
           <p>
             {analysis
-              ? `已检查 ${observations.length} 条观测：自动换算 ${observations.filter((x) => x.normalizationStatus === 'converted').length} 条，单位一致 ${observations.filter((x) => x.normalizationStatus === 'same').length} 条，待核验 ${observations.filter((x) => x.normalizationStatus === 'unknown').length} 条。`
+              ? `已检查 ${observations.length} 条观测：有效 ${usableObservations.length} 条，自动换算 ${observations.filter((x) => x.normalizationStatus === 'converted').length} 条，单位一致 ${observations.filter((x) => x.normalizationStatus === 'same').length} 条，待核验 ${observations.filter((x) => x.normalizationStatus === 'unknown').length} 条。`
               : '等待数据处理结果。'}
           </p>
         </section>

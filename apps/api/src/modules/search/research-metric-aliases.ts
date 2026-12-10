@@ -1,7 +1,7 @@
 /** Complete indicator names only: qualifiers such as per-capita and growth stay distinct. */
 export const RESEARCH_METRIC_ALIASES: readonly (readonly string[])[] = [
   ['人口总量', '总人口', '人口总数', 'total population'],
-  ['出生人口', '新生人口', '出生人数', 'births', 'number of births'],
+  ['出生人口', '新生人口', '出生人数', '出生数量', 'births', 'number of births'],
   ['移民人口', 'net migration'],
   ['总和生育率', '合计生育率', 'total fertility rate', 'tfr'],
   [
