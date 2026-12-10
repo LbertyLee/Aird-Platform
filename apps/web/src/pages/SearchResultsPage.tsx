@@ -32,6 +32,7 @@ import ResearchReport from '../components/ResearchReport';
 import ReanalysisProgress from '../components/ReanalysisProgress';
 import DepositKnowledgeModal from '../components/DepositKnowledgeModal';
 import { knowledgeSourceAttribution } from '../utils/knowledge-source';
+import { sourceCardTitle, sourceDisplayText } from '../utils/source-display-text';
 import ConfirmDialog from '../components/ConfirmDialog';
 import ResearchLayout from '../layouts/ResearchLayout';
 import {
@@ -143,7 +144,7 @@ function TableMappingForm({
   if (columns.length < 2) return null;
   return (
     <details className="result-query-card">
-      <summary>确认表格字段 · {source.title}</summary>
+      <summary>确认表格字段 · {sourceCardTitle(source.title, source.sourceUrl)}</summary>
       {sheets.length > 1 && (
         <label>
           工作表{' '}
@@ -1813,6 +1814,13 @@ function SourceCard({
   onActivate: () => void;
   onSelect: () => void;
 }) {
+  const title = sourceCardTitle(
+    source.title,
+    source.origin === 'exa' ? source.sourceUrl : undefined,
+  ) || '未命名来源';
+  const excerpt = sourceDisplayText(
+    source.excerpt || (source as ResearchSource & { content?: string }).content,
+  ) || '暂无摘要';
   return (
     <article
       id={`research-source-${source.id}`}
@@ -1839,19 +1847,16 @@ function SourceCard({
             rel="noreferrer"
             onClick={(event) => event.stopPropagation()}
           >
-            {source.title} <ExternalLink size={12} />
+            <span className="source-title-text" title={title}>{title}</span>
+            <ExternalLink size={12} />
           </a>
         ) : (
           <div className="source-title">
-            {source.title}{' '}
+            <span className="source-title-text" title={title}>{title}</span>
             {source.origin === 'exa' ? <ExternalLink size={12} /> : null}
           </div>
         )}
-        <p>
-          {source.excerpt ||
-            (source as ResearchSource & { content?: string }).content ||
-            '暂无摘要'}
-        </p>
+        <p>{excerpt}</p>
         <small>
           {source.userAdded
             ? source.origin === 'upload'
@@ -1970,7 +1975,7 @@ function ExaSourcePreview({
     return (
       <div className="file-preview exa-source-preview">
         <Globe2 size={30} />
-        <h3>{source.title}</h3>
+        <h3>{sourceCardTitle(source.title, source.sourceUrl)}</h3>
         <p>该来源没有可打开的网页链接。</p>
       </div>
     );
@@ -1980,7 +1985,7 @@ function ExaSourcePreview({
     return (
       <div className="file-preview exa-source-preview">
         <Globe2 size={30} />
-        <h3>{source.title}</h3>
+        <h3>{sourceCardTitle(source.title, source.sourceUrl)}</h3>
         {host ? <small className="exa-source-host">{host}</small> : null}
         <p>正在获取网页正文预览…</p>
       </div>
@@ -1991,7 +1996,7 @@ function ExaSourcePreview({
     return (
       <div className="file-preview exa-source-preview">
         <Globe2 size={30} />
-        <h3>{source.title}</h3>
+        <h3>{sourceCardTitle(source.title, source.sourceUrl)}</h3>
         {host ? <small className="exa-source-host">{host}</small> : null}
         <p className="exa-source-hint">
           未能在应用内加载该网页正文。请使用下方链接在新窗口查看原文。
@@ -2057,7 +2062,7 @@ function KnowledgePreview({
     return (
       <div className="file-preview">
         <FileText size={30} />
-        <h3>{source.title}</h3>
+        <h3>{sourceCardTitle(source.title, source.sourceUrl)}</h3>
         <p>
           {failed ? '文件预览加载失败，请稍后重试。' : '正在获取文件预览。'}
         </p>
@@ -2113,7 +2118,7 @@ function KnowledgePreview({
     return (
       <>
         <iframe
-          title={source.title}
+          title={sourceCardTitle(source.title, source.sourceUrl)}
           srcDoc={preview.html}
           sandbox=""
           referrerPolicy="no-referrer"
@@ -2159,8 +2164,8 @@ function StructuredSourcePreview({ source }: { source: ResearchSource }) {
     return (
       <div className="file-preview">
         <FileText size={30} />
-        <h3>{source.title}</h3>
-        <p>{source.excerpt || '该结构化来源暂未包含可展示的记录。'}</p>
+        <h3>{sourceCardTitle(source.title, source.sourceUrl)}</h3>
+        <p>{sourceDisplayText(source.excerpt) || '该结构化来源暂未包含可展示的记录。'}</p>
       </div>
     );
   }

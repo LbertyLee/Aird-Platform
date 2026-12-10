@@ -154,3 +154,25 @@
   display: grid;
   gap: 4px;
 }
+
+.source-title {
+  align-items: flex-start;
+}
+.source-title-text {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  max-height: 3em;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.source-title > svg {
+  flex: none;
+  margin-top: 3px;
+}
+.source-card-body p {
+  overflow-wrap: anywhere;
+  max-height: 4.5em;
+}

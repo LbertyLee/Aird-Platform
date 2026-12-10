@@ -1,4 +1,5 @@
 import { Annotation, END, START, StateGraph } from '@langchain/langgraph';
+import { Logger } from '@nestjs/common';
 import { reportResearchProgress } from './research-progress';
 import type { ExaSourceSearchSummary } from '../../research/exa-search.service';
 import type {
@@ -33,6 +34,7 @@ export async function runResearchRetrievalGraph(input: {
   maxRounds?: number;
 }) {
   const maxRounds = Math.min(5, Math.max(1, Math.floor(input.maxRounds || 3)));
+  const logger = new Logger('ResearchRetrievalGraph');
   const State = Annotation.Root({
     summary: Annotation<ExaSourceSearchSummary>,
     plan: Annotation<ResearchSourcePlan>,
@@ -53,6 +55,7 @@ export async function runResearchRetrievalGraph(input: {
             : '证据尚不充分，正在规划补充查询',
       });
       let proposed: ResearchSourcePlan | null;
+      const startedAt = Date.now();
       try {
         proposed =
           state.round === 0
@@ -60,6 +63,8 @@ export async function runResearchRetrievalGraph(input: {
             : await input.replan(state.evaluation, state.previousQueries);
       } catch {
         proposed = null;
+      } finally {
+        logger.log(`Research planner round=${state.round + 1} durationMs=${Date.now() - startedAt}`);
       }
       if (!proposed || proposed.status !== 'ready')
         return { stopReason: 'planning_unavailable' };
@@ -115,6 +120,7 @@ export async function runResearchRetrievalGraph(input: {
       });
       let extra: ExaSourceSearchSummary;
       let error: string | undefined;
+      const startedAt = Date.now();
       try {
         extra = await input.retrieve(state.plan);
       } catch {
@@ -126,6 +132,8 @@ export async function runResearchRetrievalGraph(input: {
           skipped: 0,
         };
         error = '本轮检索失败';
+      } finally {
+        logger.log(`Research searcher round=${state.round + 1} durationMs=${Date.now() - startedAt}`);
       }
       const previous = state.summary;
       return {
@@ -170,10 +178,13 @@ export async function runResearchRetrievalGraph(input: {
         message: '正在评估证据是否足以回答问题',
       });
       let evaluation: ResearchEvaluation | null = null;
+      const startedAt = Date.now();
       try {
         evaluation = await input.evaluate(state.summary);
       } catch {
         /* Fail closed. */
+      } finally {
+        logger.log(`Research evaluator round=${state.round} durationMs=${Date.now() - startedAt}`);
       }
       const evaluationUnavailable = !evaluation;
       if (!evaluation)

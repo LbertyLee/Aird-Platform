@@ -71,30 +71,41 @@ export class SiteDataDiscoveryService {
     const visited = new Set<string>();
     const candidates = new Map<string, CrawlLink>();
     let pages = 0;
-    while (queue.length && pages < this.maxPages) {
-      const current = queue.shift()!;
-      const normalized = this.normalizeUrl(current.url);
-      if (visited.has(normalized)) continue;
-      visited.add(normalized);
-      if (!this.sameHost(normalized, hostname) || options.allowUrl?.(normalized) === false) continue;
-      if (isStructuredUrl(normalized)) {
-        candidates.set(normalized, current);
-        continue;
-      }
-      const response = await this.fetchBytes(normalized, 'text/html,application/xhtml+xml', deadline, options.allowUrl);
-      pages += 1;
-      if (!response) continue;
-      const contentType = response.headers.get('content-type') ?? '';
-      if (!isHtml(contentType)) continue;
-      const html = decodeExternalHtml(new Uint8Array(response.buffer).buffer, contentType);
-      for (const link of extractLinks(html, normalized)) {
-        if (!this.sameHost(link.url, hostname) || options.allowUrl?.(link.url) === false) continue;
-        const item = { ...link, depth: current.depth + 1 };
-        if (isStructuredUrl(link.url)) {
-          candidates.set(link.url, item);
+    while (queue.length && pages < this.maxPages && Date.now() < deadline) {
+      // Reserve the page budget before starting requests. Process responses in
+      // queue order so network timing cannot change breadth-first prioritization.
+      const batch: CrawlLink[] = [];
+      while (queue.length && batch.length < 3 && pages + batch.length < this.maxPages) {
+        const current = queue.shift()!;
+        const normalized = this.normalizeUrl(current.url);
+        if (visited.has(normalized)) continue;
+        visited.add(normalized);
+        if (!this.sameHost(normalized, hostname) || options.allowUrl?.(normalized) === false) continue;
+        if (isStructuredUrl(normalized)) {
+          candidates.set(normalized, current);
           continue;
         }
-        if (item.depth <= this.maxDepth && isNavigationLink(item.label, link.url)) queue.push(item);
+        batch.push({ ...current, url: normalized });
+      }
+      pages += batch.length;
+      const responses = await Promise.all(batch.map((current) =>
+        this.fetchBytes(current.url, 'text/html,application/xhtml+xml', deadline, options.allowUrl),
+      ));
+      for (const [index, response] of responses.entries()) {
+        if (!response) continue;
+        const contentType = response.headers.get('content-type') ?? '';
+        if (!isHtml(contentType)) continue;
+        const current = batch[index];
+        const html = decodeExternalHtml(new Uint8Array(response.buffer).buffer, contentType);
+        for (const link of extractLinks(html, current.url)) {
+          if (!this.sameHost(link.url, hostname) || options.allowUrl?.(link.url) === false) continue;
+          const item = { ...link, depth: current.depth + 1 };
+          if (isStructuredUrl(link.url)) {
+            candidates.set(link.url, item);
+            continue;
+          }
+          if (item.depth <= this.maxDepth && isNavigationLink(item.label, link.url)) queue.push(item);
+        }
       }
     }
     const ordered = [...candidates.values()].sort((a, b) => linkScore(b) - linkScore(a)).slice(0, 6);

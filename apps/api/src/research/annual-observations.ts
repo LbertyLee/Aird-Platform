@@ -74,6 +74,7 @@ export type AnnualExchangeRate = {
 };
 
 const tableMetricLabels = new Map<string, AnnualMetric>([
+  ['粗出生率', 'crude_birth_rate'],
   ['地区生产总值', 'regional_gdp_current_cny'],
   ['地区生产总值(现价)', 'regional_gdp_current_cny'],
   ['年底常住人口', 'regional_resident_population'],

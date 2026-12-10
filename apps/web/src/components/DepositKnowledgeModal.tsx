@@ -12,6 +12,7 @@ import {
 } from '../api/knowledge';
 import CreateLibraryModal from './CreateLibraryModal';
 import { knowledgeSourceAttribution } from '../utils/knowledge-source';
+import { sourceCardTitle, sourceDisplayText } from '../utils/source-display-text';
 
 function hostOf(url?: string | null) {
   if (!url) return '';
@@ -265,7 +266,7 @@ export default function DepositKnowledgeModal({
                     {sources.map((source) => (
                       <li key={source.id}>
                         <div className="deposit-source-top">
-                          <strong title={source.title}>{source.title}</strong>
+                          <strong title={sourceCardTitle(source.title, source.sourceUrl)}>{sourceCardTitle(source.title, source.sourceUrl)}</strong>
                           <div className="deposit-source-actions">
                             <em>{originLabel(source)}</em>
                             <button
@@ -283,9 +284,9 @@ export default function DepositKnowledgeModal({
                           <small>{hostOf(source.sourceUrl)}</small>
                         ) : null}
                         <p>
-                          {source.excerpt ||
+                          {sourceDisplayText(source.excerpt) ||
                             (source as ResearchSource & { content?: string })
-                              .content ||
+                              .content && sourceDisplayText((source as ResearchSource & { content?: string }).content) ||
                             '暂无摘要'}
                         </p>
                       </li>

@@ -150,7 +150,7 @@ export const annualMetricLabels: Record<AnnualMetric, string> = {
   gdp_real_growth: '国内生产总值实际增长率',
   population_total: '总人口',
   population_growth: '人口增长率',
-  crude_birth_rate: '粗出生率',
+  crude_birth_rate: '出生率',
   unemployment_rate: '失业率（ILO 模型估计）',
   cpi_inflation: '居民消费价格年度涨幅',
   regional_gdp_current_cny: '地区生产总值（现价人民币）',
