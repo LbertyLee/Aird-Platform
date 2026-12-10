@@ -4,6 +4,7 @@ import { renderMarkdown } from '../utils/markdown';
 import AnalysisVisual from './AnalysisVisual';
 import { defaultPresentation } from '../utils/analysis-visualization';
 import { formatResearchNumber } from '@agent/contracts';
+import { sourceCardTitle } from '../utils/source-display-text';
 
 /** Initial evidence report. The final, user-configured analysis is generated in the workbench. */
 export default function ResearchReport({
@@ -126,7 +127,7 @@ export default function ResearchReport({
                       onClick={() =>
                         (onCitation ?? onSource)(result.sources[index])
                       }
-                      title={result.sources[index].title}
+                      title={sourceCardTitle(result.sources[index].title, result.sources[index].sourceUrl)}
                     >
                       [{index + 1}]
                     </button>
@@ -181,7 +182,7 @@ export default function ResearchReport({
           ?.filter((s) => s.message)
           .map((s) => (
             <p key={s.id} className="research-source-note">
-              {s.title}：{s.message}
+              {sourceCardTitle(s.title)}：{s.message}
             </p>
           ))}
       </section>

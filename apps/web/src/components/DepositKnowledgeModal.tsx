@@ -263,16 +263,21 @@ export default function DepositKnowledgeModal({
                   <p className="deposit-muted">已无可存入的来源，请返回重新勾选。</p>
                 ) : (
                   <ul>
-                    {sources.map((source) => (
+                    {sources.map((source) => {
+                      const title = sourceCardTitle(source.title, source.sourceUrl);
+                      const excerpt = sourceDisplayText(source.excerpt) || sourceDisplayText(
+                        (source as ResearchSource & { content?: string }).content,
+                      ) || '暂无摘要';
+                      return (
                       <li key={source.id}>
                         <div className="deposit-source-top">
-                          <strong title={sourceCardTitle(source.title, source.sourceUrl)}>{sourceCardTitle(source.title, source.sourceUrl)}</strong>
+                          <strong title={title}>{title}</strong>
                           <div className="deposit-source-actions">
                             <em>{originLabel(source)}</em>
                             <button
                               type="button"
                               className="deposit-source-remove"
-                              aria-label={`移除 ${source.title}`}
+                              aria-label={`移除 ${title}`}
                               disabled={submitting}
                               onClick={() => onRemoveSource(source.id)}
                             >
@@ -284,13 +289,11 @@ export default function DepositKnowledgeModal({
                           <small>{hostOf(source.sourceUrl)}</small>
                         ) : null}
                         <p>
-                          {sourceDisplayText(source.excerpt) ||
-                            (source as ResearchSource & { content?: string })
-                              .content && sourceDisplayText((source as ResearchSource & { content?: string }).content) ||
-                            '暂无摘要'}
+                          {excerpt}
                         </p>
                       </li>
-                    ))}
+                      );
+                    })}
                   </ul>
                 )}
               </section>

@@ -32,7 +32,7 @@ import ResearchReport from '../components/ResearchReport';
 import ReanalysisProgress from '../components/ReanalysisProgress';
 import DepositKnowledgeModal from '../components/DepositKnowledgeModal';
 import { knowledgeSourceAttribution } from '../utils/knowledge-source';
-import { sourceCardTitle, sourceDisplayText } from '../utils/source-display-text';
+import { sourceBodyText, sourceCardTitle, sourceDisplayText } from '../utils/source-display-text';
 import ConfirmDialog from '../components/ConfirmDialog';
 import ResearchLayout from '../layouts/ResearchLayout';
 import {
@@ -1966,10 +1966,11 @@ function ExaSourcePreview({
       ? browsableExternalUrl(preview.sourceUrl)
       : '';
   const host = url ? sourceWebsiteHost(url) : '';
-  const text =
+  const text = sourceBodyText(
     preview?.kind === 'document'
       ? preview.text
-      : source.content || source.excerpt || '';
+      : source.content || source.excerpt,
+  );
 
   if (!url && !text.trim()) {
     return (
@@ -2082,7 +2083,7 @@ function KnowledgePreview({
   if (preview.kind === 'pdf') {
     return (
       <>
-        <iframe title={source.title} src={preview.sourceUrl} />
+        <iframe title={sourceCardTitle(source.title, source.sourceUrl)} src={preview.sourceUrl} />
         <div className="preview-link">
           <a href={preview.sourceUrl} target="_blank" rel="noreferrer">
             在新窗口打开 PDF
@@ -2096,7 +2097,7 @@ function KnowledgePreview({
       <div className="document-preview">
         <article className="markdown-preview">
           {preview.text.trim() ? (
-            renderMarkdown(preview.text)
+            renderMarkdown(sourceBodyText(preview.text))
           ) : (
             <p>暂无可预览内容</p>
           )}
@@ -2110,7 +2111,7 @@ function KnowledgePreview({
       return (
         <div className="file-preview">
           <FileText size={30} />
-          <h3>{source.title}</h3>
+          <h3>{sourceCardTitle(source.title, source.sourceUrl)}</h3>
           <p>该 HTML 文件没有可展示的内容。</p>
         </div>
       );

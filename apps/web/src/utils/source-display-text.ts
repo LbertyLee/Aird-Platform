@@ -14,20 +14,20 @@ export function sourceDisplayText(value: string | null | undefined): string {
     node.before(' ');
     node.after(' ');
   });
-  return (template.content.textContent || '').replace(/\s+/g, ' ').trim();
+  const text = (template.content.textContent || '').replace(/\s+/g, ' ').trim();
+  return readableJsonText(text) ?? text;
 }
 
 /** Replace search-provider titles that are clearly copied from a data-table row. */
 export function sourceCardTitle(
   value: string | null | undefined,
-  sourceUrl: string | null | undefined,
+  sourceUrl?: string | null,
 ): string {
-  if (isJsonObject(value)) return sourceSiteLabel(sourceUrl) || '数据来源';
   const title = sourceDisplayText(value);
+  if (looksLikeJson(value) || looksLikeJson(title)) return sourceSiteLabel(sourceUrl) || '数据来源';
   const years = title.match(/\b(?:19|20)\d{2}\b/g) ?? [];
   const numericTokens = title.match(/\b\d+(?:\.\d+)?\b/g) ?? [];
   const looksLikeTableRow =
-    title.length > 72 ||
     years.length >= 3 ||
     (numericTokens.length >= 5 && /[&\\|]/.test(title));
   if (!looksLikeTableRow) return title;
@@ -45,24 +45,16 @@ function sourceSiteLabel(sourceUrl: string | null | undefined): string {
   }
 }
 
-function isJsonObject(value: string | null | undefined): boolean {
+function looksLikeJson(value: string | null | undefined): boolean {
   if (!value) return false;
-  const trimmed = value.trim();
-  if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return false;
-  try {
-    const parsed: unknown = JSON.parse(trimmed);
-    return Boolean(parsed && typeof parsed === 'object');
-  } catch {
-    return false;
-  }
+  return /^\s*(?:\{\s*"[^"\n]+"\s*:|\[\s*\{\s*"[^"\n]+"\s*:|\[\s*[\["\d])/.test(value);
 }
 
 function readableJsonText(value: string): string | null {
-  if (!isJsonObject(value)) return null;
+  if (!looksLikeJson(value)) return null;
   try {
     const parsed = JSON.parse(value) as unknown;
     const preferred: string[] = [];
-    const fallback: string[] = [];
     const visit = (item: unknown, key = ''): void => {
       if (Array.isArray(item)) {
         item.forEach((child) => visit(child, key));
@@ -71,16 +63,21 @@ function readableJsonText(value: string): string | null {
       } else if (typeof item === 'string') {
         const text = item.replace(/\s+/g, ' ').trim();
         if (!text || /^https?:\/\//i.test(text)) return;
-        fallback.push(text);
         if (/^(?:name|label|title|explain|description|indicatorName)$/i.test(key)) {
           preferred.push(text);
         }
       }
     };
     visit(parsed);
-    const values = [...new Set(preferred.length ? preferred : fallback)];
+    const values = [...new Set(preferred)];
     return values.slice(0, 4).join(' · ') || '结构化数据接口返回内容';
   } catch {
-    return null;
+    return '结构化数据接口返回内容（片段不完整，请查看原始来源）';
   }
+}
+
+/** Make raw JSON API payloads readable while preserving normal article markup. */
+export function sourceBodyText(value: string | null | undefined): string {
+  if (!value) return '';
+  return readableJsonText(value) ?? value;
 }

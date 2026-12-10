@@ -12,6 +12,7 @@ import {
 } from '../utils/analysis-visualization';
 import './RecentSearchCharts.css';
 import { searchEmptyState } from '../utils/search-empty-state';
+import { sourceCardTitle } from '../utils/source-display-text';
 
 export default function RecentSearchCharts({
   history,
@@ -162,7 +163,7 @@ function SearchChart({
             {item.analysis ? '分析结果' : '搜索数据预览'} ·{' '}
             {presentation.startPeriod} - {presentation.endPeriod}
             <br />
-            数据来源：{dataset.sources.map((source) => source.title).join('、')}
+            数据来源：{dataset.sources.map((source) => sourceCardTitle(source.title)).join('、')}
           </p>
         </>
       ) : (

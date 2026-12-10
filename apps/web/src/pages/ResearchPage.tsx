@@ -43,6 +43,7 @@ import {
 import RecentSearchCharts from '../components/RecentSearchCharts';
 import ConfirmDialog from '../components/ConfirmDialog';
 import { emptyResearchFilters } from '../filter-config';
+import { sourceCardTitle } from '../utils/source-display-text';
 import {
   fetchDepositableLibraries,
   type UserKnowledgeLibrary,
@@ -627,7 +628,7 @@ export default function ResearchPage({
                       <BookOpen size={18} />
                     )}
                     <div>
-                      <strong>{upload.source.title}</strong>
+                      <strong>{sourceCardTitle(upload.source.title, upload.source.sourceUrl)}</strong>
                       <span>{upload.message}</span>
                     </div>
                     <span className={`type-badge ${upload.source.storageType}`}>

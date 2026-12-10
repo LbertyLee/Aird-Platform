@@ -33,6 +33,7 @@ import {
   type AnalysisSession,
 } from './api/data-analysis';
 import './DataAnalysisWorkspace.css';
+import { sourceBodyText, sourceCardTitle, sourceDisplayText } from './utils/source-display-text';
 
 type AnalysisTab = 'matrix' | 'charts' | 'report';
 type DataRow = Record<string, unknown> & {
@@ -217,8 +218,8 @@ export function SearchResultsPanel({
                 </span>
               </label>
               <span className="selection-main">
-                <strong>{source.title}</strong>
-                <small>{source.excerpt || '已完成结构化解析'}</small>
+                <strong>{sourceCardTitle(source.title, source.sourceUrl)}</strong>
+                <small>{sourceDisplayText(source.excerpt) || '已完成结构化解析'}</small>
               </span>
               <span className="selection-meta">
                 <strong>
@@ -283,7 +284,7 @@ export function SearchResultsPanel({
                       ? 'Exa 联网检索结果'
                       : '知识资料预览'}
                 </span>
-                <h2 id="data-preview-title">{previewSource.title}</h2>
+                <h2 id="data-preview-title">{sourceCardTitle(previewSource.title, previewSource.sourceUrl)}</h2>
                 <p>
                   {previewSource.storageType === 'structured'
                     ? `${previewRows.length} 条数据记录`
@@ -302,8 +303,10 @@ export function SearchResultsPanel({
             {previewSource.storageType !== 'structured' ? (
               <div className="source-content-preview">
                 <p>
-                  {(previewSource as ResearchSource & { content?: string })
-                    .content || previewSource.excerpt}
+                  {sourceBodyText(
+                    (previewSource as ResearchSource & { content?: string })
+                      .content || previewSource.excerpt,
+                  )}
                 </p>
                 {previewSource.sourceUrl && (
                   <a
@@ -1050,6 +1053,12 @@ export default function DataAnalysisWorkspace({
                     items={selectedSources.map((source) => source.title)}
                     selected={selectedMatrixSources}
                     onChange={setSelectedMatrixSources}
+                    displayLabels={Object.fromEntries(
+                      selectedSources.map((source) => [
+                        source.title,
+                        sourceCardTitle(source.title, source.sourceUrl),
+                      ]),
+                    )}
                   />
                   <div className="prototype-source-note">
                     <Database size={14} />
@@ -1271,7 +1280,7 @@ export default function DataAnalysisWorkspace({
                   </div>
                   <div className="prototype-matrix-source">
                     <b>数据来源：</b>
-                    {selectedSources.map((source) => source.title).join('、') ||
+                    {selectedSources.map((source) => sourceCardTitle(source.title, source.sourceUrl)).join('、') ||
                       '当前分析会话'}
                     <span>
                       {' '}
@@ -1388,7 +1397,7 @@ export default function DataAnalysisWorkspace({
                   <header>
                     <div>
                       <span>数据记录详情</span>
-                      <h2 id="data-record-title">{activeRow.__source}</h2>
+                      <h2 id="data-record-title">{sourceCardTitle(activeRow.__source)}</h2>
                       <p>完整字段内容</p>
                     </div>
                     <button
@@ -1617,12 +1626,14 @@ function SelectableFilterGroup({
   selected,
   onChange,
   singleSelect = false,
+  displayLabels,
 }: {
   title: string;
   items: string[];
   selected: string[];
   onChange: (items: string[]) => void;
   singleSelect?: boolean;
+  displayLabels?: Record<string, string>;
 }) {
   function toggle(item: string) {
     if (singleSelect) {
@@ -1670,7 +1681,7 @@ function SelectableFilterGroup({
                 }
                 onChange={() => toggle(item)}
               />
-              <span>{item}</span>
+              <span>{displayLabels?.[item] ?? item}</span>
             </label>
           ))
         )}

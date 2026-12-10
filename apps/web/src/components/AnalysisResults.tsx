@@ -7,6 +7,7 @@ import {
   Save,
 } from 'lucide-react';
 import { buildVisualDatasets } from '@agent/contracts';
+import { sourceCardTitle } from '../utils/source-display-text';
 import type {
   AnalysisPresentation,
   AnalysisVisualDataset,
@@ -398,7 +399,7 @@ export default function AnalysisResults({
             {comparisonDataset && <p className="visual-definition">折线图使用左右两个纵轴分别表示两个指标；缺失或冲突数据不连线。表格、地图和分析报告展示主指标。</p>}
             <div className="visual-source">
               数据来源：
-              {dataset.sources.map((source) => source.title).join('、')} ·
+              {dataset.sources.map((source) => sourceCardTitle(source.title)).join('、')} ·
               单位：{dataset.unit || '未标注'} · 缺失及冲突值不参与排名与统计。
             </div>
             <TimeControls
