@@ -110,7 +110,8 @@ export function apiErrorMessage(error: unknown): string {
     if (Array.isArray(data?.message)) return data.message.join('；');
     if (typeof data?.message === 'string' && data.message) return data.message;
     if (error.code === 'ECONNABORTED') return '请求超时，请稍后重试。';
-    if (!error.response) return '无法连接数据服务，请确认 API 已启动。';
+    if (!error.response)
+      return '无法连接 API 服务，请检查服务是否启动，以及当前环境的 API 地址或代理配置。';
   }
   return error instanceof Error ? error.message : '请求失败，请稍后重试。';
 }

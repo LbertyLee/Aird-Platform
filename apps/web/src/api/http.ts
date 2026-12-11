@@ -5,7 +5,7 @@ import axios, {
 import type { LoginResponse } from '@agent/contracts';
 
 const baseURL =
-  import.meta.env.VITE_API_BASE_URL || 'http://localhost:3000/api/v1';
+  import.meta.env.VITE_API_BASE_URL || '/api/v1';
 
 const SESSION_KEY = 'aird-user-session';
 export const SESSION_UPDATED_EVENT = 'aird:session-updated';
