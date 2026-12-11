@@ -441,45 +441,50 @@ export class ResearchRepository {
     sources: SourceEntity[],
   ) {
     return this.withStorage(
-      async () => {
-        const run = await this.prisma.researchRun.findFirst({
-          where: { id: runId, userId, status: ResearchRunStatus.COMPLETED },
-          select: { sourceIds: true, resultJson: true },
-        });
-        if (!run) return false;
-        const ids = [
-          ...new Set([
-            ...this.stringArray(run.sourceIds),
-            ...sources.map((source) => source.id),
-          ]),
-        ];
-        const result =
-          run.resultJson &&
-          typeof run.resultJson === 'object' &&
-          !Array.isArray(run.resultJson)
-            ? (run.resultJson as Record<string, unknown>)
-            : {};
-        const existing = Array.isArray(result.sources)
-          ? (result.sources as Array<Record<string, unknown>>)
-          : [];
-        const sourceViews = this.sourceViews(sources);
-        await this.prisma.researchRun.update({
-          where: { id: runId },
-          data: {
-            sourceIds: ids,
-            resultJson: {
-              ...result,
-              sources: [
-                ...existing.filter(
-                  (item) => !sourceViews.some((added) => added.id === item.id),
-                ),
-                ...sourceViews,
-              ],
-            } as Prisma.InputJsonValue,
-          },
-        });
-        return true;
-      },
+      async () =>
+        this.prisma.$transaction(async (tx) => {
+          // Multiple files can finish parsing together. Lock the run before
+          // reading its JSON fields so each append sees the previous commit.
+          await tx.$queryRaw`SELECT id FROM "ResearchRun" WHERE id = ${runId} FOR UPDATE`;
+          const run = await tx.researchRun.findFirst({
+            where: { id: runId, userId, status: ResearchRunStatus.COMPLETED },
+            select: { sourceIds: true, resultJson: true },
+          });
+          if (!run) return false;
+          const ids = [
+            ...new Set([
+              ...this.stringArray(run.sourceIds),
+              ...sources.map((source) => source.id),
+            ]),
+          ];
+          const result =
+            run.resultJson &&
+            typeof run.resultJson === 'object' &&
+            !Array.isArray(run.resultJson)
+              ? (run.resultJson as Record<string, unknown>)
+              : {};
+          const existing = Array.isArray(result.sources)
+            ? (result.sources as Array<Record<string, unknown>>)
+            : [];
+          const sourceViews = this.sourceViews(sources);
+          await tx.researchRun.update({
+            where: { id: runId },
+            data: {
+              sourceIds: ids,
+              resultJson: {
+                ...result,
+                sources: [
+                  ...existing.filter(
+                    (item) =>
+                      !sourceViews.some((added) => added.id === item.id),
+                  ),
+                  ...sourceViews,
+                ],
+              } as Prisma.InputJsonValue,
+            },
+          });
+          return true;
+        }),
       () => {
         const run = this.memoryRuns.get(runId);
         if (

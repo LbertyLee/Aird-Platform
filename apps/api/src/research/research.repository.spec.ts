@@ -1,8 +1,69 @@
 import type { ConfigService } from '@nestjs/config';
 import type { PrismaService } from '../infrastructure/prisma/prisma.service';
+import type { SourceEntity } from './research.types';
 import { ResearchRepository } from './research.repository';
 
 describe('ResearchRepository supplemental sources', () => {
+  it('locks the run before merging concurrent supplemental source updates', async () => {
+    const queryRaw = jest.fn().mockResolvedValue([]);
+    const update = jest.fn().mockResolvedValue({});
+    const transaction = jest.fn(async (callback) =>
+      callback({
+        $queryRaw: queryRaw,
+        researchRun: {
+          findFirst: jest.fn().mockResolvedValue({
+            sourceIds: ['original'],
+            resultJson: { sources: [{ id: 'original', title: 'Original' }] },
+          }),
+          update,
+        },
+      } as never),
+    );
+    const prisma = { $transaction: transaction } as unknown as PrismaService;
+    const config = {
+      get: jest.fn((key: string) =>
+        key === 'STORAGE_DRIVER' ? 'postgres' : undefined,
+      ),
+    } as unknown as ConfigService;
+    const repository = new ResearchRepository(prisma, config);
+    const supplemental = ['supplement-a', 'supplement-b'].map(
+      (id) =>
+        ({
+          id,
+          title: id,
+          origin: 'upload',
+          storageType: 'structured',
+          sourceUrl: null,
+          mimeType: 'text/csv',
+          excerpt: id,
+          recordCount: 1,
+          createdAt: new Date().toISOString(),
+          textContent: id,
+        }) as SourceEntity,
+    );
+
+    await expect(
+      repository.appendSourcesToRun('run-1', 'owner', supplemental),
+    ).resolves.toBe(true);
+
+    expect(queryRaw).toHaveBeenCalledTimes(1);
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          sourceIds: ['original', 'supplement-a', 'supplement-b'],
+          resultJson: {
+            sources: [
+              { id: 'original', title: 'Original' },
+              expect.objectContaining({ id: 'supplement-a' }),
+              expect.objectContaining({ id: 'supplement-b' }),
+            ],
+          },
+        }),
+      }),
+    );
+  });
+
   it('persists new sources in the completed task history for its owner', async () => {
     const config = { get: jest.fn(() => 'memory') } as unknown as ConfigService;
     const repository = new ResearchRepository({} as PrismaService, config);
