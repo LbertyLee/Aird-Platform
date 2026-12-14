@@ -6,6 +6,8 @@ export type DataDiscoveryContext = {
   intent?: string;
   /** Equivalent terms already produced by research planning. */
   terms?: string[];
+  metricCodes?: Array<{ code: string; label: string; unit?: string }>;
+  entityCodes?: Array<{ code: string; name: string }>;
 };
 
 /** Detect requests for observations using task structure, not a list of subjects. */

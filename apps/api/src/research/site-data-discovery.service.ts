@@ -1,4 +1,5 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
+import { getDomain } from 'tldts';
 import { ConfigService } from '@nestjs/config';
 import { DocumentParserService } from './document-parser.service';
 import { decodeExternalHtml } from '../common/utils/external-text-quality';
@@ -12,10 +13,12 @@ import {
 } from './portal-data-links';
 import { discoveryRelevance, needsStructuredDiscovery, type DataDiscoveryContext } from './data-discovery-intent';
 import { portalHtmlRows } from './portal-html-tables';
+import { htmlDataDocument } from './adaptive-data-document';
+import { AdaptiveDataExtractionService, type AdaptiveBudget, type AdaptiveExtraction } from './adaptive-data-extraction.service';
 export { needsStructuredDiscovery } from './data-discovery-intent';
 
-type CrawlLink = { url: string; label: string; depth: number };
-type DiscoveryOptions = { deadline?: number; allowUrl?: (url: string) => boolean; structuredIntent?: boolean; context?: DataDiscoveryContext };
+type CrawlLink = { url: string; label: string; depth: number; modelSelected?: boolean };
+type DiscoveryOptions = { deadline?: number; allowUrl?: (url: string) => boolean; structuredIntent?: boolean; context?: DataDiscoveryContext; adaptiveBudget?: AdaptiveBudget; navigationBudget?: AdaptiveBudget };
 
 /**
  * Finds structured downloads hidden behind a site's catalogue pages. Search
@@ -36,6 +39,7 @@ export class SiteDataDiscoveryService {
   constructor(
     private readonly parser: DocumentParserService,
     config: ConfigService,
+    @Optional() private readonly adaptive?: AdaptiveDataExtractionService,
   ) {
     this.maxPages = Math.max(1, config.get<number>('SITE_DISCOVERY_MAX_PAGES') ?? 8);
     this.maxDepth = Math.max(0, config.get<number>('SITE_DISCOVERY_MAX_DEPTH') ?? 2);
@@ -43,7 +47,9 @@ export class SiteDataDiscoveryService {
     this.rootBudgetMs = Math.max(5_000, config.get<number>('SITE_DISCOVERY_ROOT_BUDGET_MS') ?? 20_000);
     this.maxBytes = Math.max(256_000, config.get<number>('SITE_DISCOVERY_MAX_BYTES') ?? 8_000_000);
     this.populationApiToken = config.get<string>('UN_POPULATION_API_TOKEN')?.trim() ?? '';
+    this.adaptiveEnabled = config.get('SITE_DISCOVERY_MODEL_ENABLED') !== 'false';
   }
+  private readonly adaptiveEnabled: boolean;
 
   async discover(
     sources: Array<Pick<SourceEntity, 'sourceUrl'>>,
@@ -57,11 +63,15 @@ export class SiteDataDiscoveryService {
         .filter((url): url is string => !!url && (options.allowUrl?.(url) ?? true))
         .map((url) => [this.normalizeUrl(url), url]),
     ).values()];
+    const adaptiveBudget = options.adaptiveBudget ?? { calls: 8 };
+    // Reserve model capacity for downloaded workbooks, rather than spending all
+    // calls interpreting directory pages before a file can be examined.
+    const navigationBudget = { calls: Math.min(4, Math.max(0, adaptiveBudget.calls - 1)) };
     const results = (await Promise.all(roots.slice(0, 4).map(async (root) => {
       const cacheKey = `${root}|${query.trim().toLowerCase()}|${JSON.stringify(options.context ?? {})}`;
       const cached = this.cache.get(cacheKey);
       if (!options.allowUrl && cached && cached.expiresAt > Date.now()) return cached.inputs;
-      const inputs = await this.discoverRoot(root, query, options);
+      const inputs = await this.discoverRoot(root, query, { ...options, adaptiveBudget, navigationBudget });
       if (!options.allowUrl && inputs.length && inputs.every((input) => input.metadata?.paginationComplete !== false))
         this.cache.set(cacheKey, { expiresAt: Date.now() + 60 * 60_000, inputs });
       return inputs;
@@ -83,6 +93,7 @@ export class SiteDataDiscoveryService {
     const visited = new Set<string>();
     const candidates = new Map<string, CrawlLink>();
     const scripts = new Map<string, string>();
+    const titles = new Map<string, string>();
     const inlineSources: CreateSourceInput[] = [];
     const apiEndpoint = populationPortalEndpoint(root);
     if (apiEndpoint && options.allowUrl?.(apiEndpoint) !== false)
@@ -90,6 +101,7 @@ export class SiteDataDiscoveryService {
     let pages = 0;
     while (queue.length && pages < this.maxPages && Date.now() < navigationDeadline) {
       queue.sort((a, b) => a.depth - b.depth ||
+        Number(Boolean(b.modelSelected)) - Number(Boolean(a.modelSelected)) ||
         discoveryRelevance(query, b.label, b.url, options.context) - discoveryRelevance(query, a.label, a.url, options.context));
       // Reserve the page budget before starting requests. Process responses in
       // queue order so network timing cannot change breadth-first prioritization.
@@ -99,7 +111,7 @@ export class SiteDataDiscoveryService {
         const normalized = this.normalizeUrl(current.url);
         if (visited.has(normalized)) continue;
         visited.add(normalized);
-        if (!this.sameHost(normalized, hostname) || options.allowUrl?.(normalized) === false) continue;
+        if (!this.relatedHost(normalized, hostname) || options.allowUrl?.(normalized) === false) continue;
         if (isStructuredUrl(normalized) || isPortalEndpoint(normalized)) {
           candidates.set(normalized, current);
           continue;
@@ -121,30 +133,48 @@ export class SiteDataDiscoveryService {
         }
         if (!isHtml(contentType)) continue;
         const html = decodeExternalHtml(new Uint8Array(response.buffer).buffer, contentType);
-        const tableRows = portalHtmlRows(html);
+        const title = stripHtml(html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1] ?? '网页数据表');
+        let modeled: AdaptiveExtraction | undefined;
+        if (this.adaptiveEnabled && this.adaptive?.configured && options.adaptiveBudget!.calls > 0 && options.navigationBudget!.calls > 0 && Date.now() < deadline) {
+          options.navigationBudget!.calls--;
+          modeled = await this.adaptive.fromBuffer(Buffer.from(html), 'page.html', 'text/html', current.url,
+            query, options.context ?? {}, deadline, options.adaptiveBudget!).catch(() => undefined);
+        }
+        const tableRows = modeled?.rows.length ? modeled.rows : portalHtmlRows(html);
         if (tableRows.length) {
           const content = JSON.stringify(tableRows);
           inlineSources.push({
-            title: stripHtml(html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1] ?? '网页数据表'),
+            title,
             origin: 'exa', storageType: 'structured', sourceUrl: current.url,
             mimeType: 'application/json', textContent: content, searchText: content,
             structuredData: tableRows, recordCount: tableRows.length,
             metadata: { provider: 'site-html-table', format: 'json', contentMode: 'structured',
-              discoveredFrom: root, discoveryQuery: query, discoveryPageUrls: [current.url] },
+              discoveredFrom: root, discoveryQuery: query, discoveryPageUrls: [current.url],
+              ...(modeled ? { adaptiveExtraction: modeled.diagnostic } : {}) },
           });
+        } else if (modeled && !modeled.links.length) {
+          inlineSources.push({ title, origin: 'exa', storageType: 'knowledge', sourceUrl: current.url,
+            mimeType: 'text/html', textContent: stripHtml(html).slice(0, 30_000), searchText: title,
+            recordCount: 0, metadata: { provider: 'model-layout-review', annualReview: true,
+              adaptiveExtraction: modeled.diagnostic, discoveredFrom: root, discoveryQuery: query } });
         }
         for (const script of portalScriptLinks(html, current.url)) {
           if (scripts.size >= 3) break;
           if (options.allowUrl?.(script) !== false) scripts.set(script, current.url);
         }
-        for (const link of [...extractLinks(html, current.url), ...portalDataLinks(html, current.url)]) {
-          if (!this.sameHost(link.url, hostname) || options.allowUrl?.(link.url) === false) continue;
-          const item = { ...link, depth: current.depth + 1 };
+        const modelLinks = new Set(modeled?.links.map((link) => link.url));
+        for (const link of [...(modeled?.links ?? []), ...extractLinks(html, current.url), ...portalDataLinks(html, current.url)]) {
+          if (!this.relatedHost(link.url, hostname) || options.allowUrl?.(link.url) === false) continue;
+          // Cross-subdomain navigation must be explicitly selected from real links by
+          // the model; generic heuristic crawling stays on the original host.
+          if (!this.sameHost(link.url, hostname) && !modelLinks.has(link.url)) continue;
+          titles.set(link.url, title);
+          const item = { ...link, depth: current.depth + 1, modelSelected: modelLinks.has(link.url) };
           if (isStructuredUrl(link.url) || isPortalEndpoint(link.url) || /portal data/.test(link.label)) {
-            if (!candidates.has(link.url)) candidates.set(link.url, item);
+            if (!candidates.has(link.url) || item.modelSelected) candidates.set(link.url, item);
             continue;
           }
-          if (item.depth <= this.maxDepth && (isNavigationLink(item.label, link.url) ||
+          if (item.depth <= this.maxDepth && (modelLinks.has(link.url) || isNavigationLink(item.label, link.url) ||
               discoveryRelevance(query, item.label, link.url, options.context) > 0)) queue.push(item);
         }
       }
@@ -167,12 +197,14 @@ export class SiteDataDiscoveryService {
     }
     const ordered = [...candidates.values()].sort((a, b) => linkScore(b, query, options.context) - linkScore(a, query, options.context)).slice(0, 6);
     const inputs = (await Promise.all(
-      ordered.map((candidate) => this.download(candidate.url, query, root, deadline, options.allowUrl, candidate.label)),
+      ordered.map((candidate) => this.download(candidate.url, query, root, deadline, options.allowUrl, candidate.label,
+        options.context, options.adaptiveBudget, titles.get(candidate.url))),
     )).filter((input): input is CreateSourceInput => Boolean(input));
     return [...inlineSources, ...inputs];
   }
 
-  private async download(url: string, query: string, discoveredFrom: string, deadline: number, allowUrl?: (url: string) => boolean, label?: string): Promise<CreateSourceInput | undefined> {
+  private async download(url: string, query: string, discoveredFrom: string, deadline: number, allowUrl?: (url: string) => boolean, label?: string,
+    context?: DataDiscoveryContext, budget?: AdaptiveBudget, sourceTitle?: string): Promise<CreateSourceInput | undefined> {
     const response = await this.fetchBytes(url, 'application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel', deadline, allowUrl);
     if (!response) return undefined;
     try {
@@ -213,7 +245,13 @@ export class SiteDataDiscoveryService {
         if (!next && portalHasMoreRecords(payload, rows.length)) paginationComplete = false;
         buffer = Buffer.from(JSON.stringify(rows));
       }
-      const parsed = await this.parser.parseBuffer(
+      const modeled = this.adaptiveEnabled && budget && this.adaptive?.configured
+        ? await this.adaptive.fromBuffer(buffer, filename, mimeType, url, query, context ?? {}, deadline, budget, sourceTitle)
+          .catch(() => undefined) : undefined;
+      const parsed = modeled?.rows.length ? {
+        storageType: 'structured' as const, structuredData: modeled.rows, recordCount: modeled.rows.length,
+        textContent: JSON.stringify(modeled.rows), metadata: { format: 'model-layout' },
+      } : await this.parser.parseBuffer(
         filename,
         mimeType,
         buffer,
@@ -238,6 +276,7 @@ export class SiteDataDiscoveryService {
           discoveryPageUrls: pageUrls,
           paginationComplete,
           discoveryLabel: label,
+          ...(modeled ? { adaptiveExtraction: modeled.diagnostic } : {}),
         },
         recordCount: parsed.recordCount,
       };
@@ -275,7 +314,10 @@ export class SiteDataDiscoveryService {
         const location = next.headers.get('location');
         if (!location || redirectCount === 3) return undefined;
         const redirected = new URL(location, currentUrl);
-        if (redirected.hostname.toLowerCase() !== safe.hostname.toLowerCase()) return undefined;
+        if (!this.relatedHost(redirected.href, safe.hostname.toLowerCase()) ||
+            (safe.protocol === 'https:' && redirected.protocol !== 'https:') ||
+            (this.populationApiToken && safe.origin === 'https://population.un.org' &&
+              safe.pathname.startsWith('/dataportalapi/api/v1/') && redirected.origin !== safe.origin)) return undefined;
         currentUrl = redirected.toString();
       }
       if (!response) return undefined;
@@ -336,6 +378,14 @@ export class SiteDataDiscoveryService {
     return Boolean(url && url.hostname.toLowerCase() === hostname);
   }
 
+  private relatedHost(value: string, hostname: string) {
+    const url = this.safeUrl(value);
+    if (!url) return false;
+    if (url.hostname.toLowerCase() === hostname.toLowerCase()) return true;
+    const domain = getDomain(hostname, { allowPrivateDomains: true });
+    return Boolean(domain && domain === getDomain(url.hostname, { allowPrivateDomains: true }));
+  }
+
   private normalizeUrl(value: string) {
     try {
       const url = new URL(value);
@@ -377,6 +427,9 @@ function extractLinks(html: string, baseUrl: string): Array<{ url: string; label
       // Ignore malformed frame URLs.
     }
   }
+  // Standards-compliant HTML parsing also covers unquoted hrefs and entities.
+  for (const link of htmlDataDocument(html, baseUrl).links)
+    if (!links.some((existing) => existing.url === link.url)) links.push(link);
   return links;
 }
 
@@ -391,7 +444,7 @@ function isStructuredUrl(url: string) {
 function linkScore(link: CrawlLink, query: string, context?: DataDiscoveryContext) {
   const relevance = discoveryRelevance(query, link.label, link.url, context);
   const dataLink = isStructuredUrl(link.url) || isPortalEndpoint(link.url) || /portal data/.test(link.label);
-  return (dataLink ? 100 : 0) + (/download|data|dataset|indicator|excel|csv|下载|数据|指标/i.test(`${link.label} ${link.url}`) ? 30 : 0) + relevance - link.depth;
+  return (link.modelSelected ? 1000 : 0) + (dataLink ? 100 : 0) + (/download|data|dataset|indicator|excel|csv|下载|数据|指标/i.test(`${link.label} ${link.url}`) ? 30 : 0) + relevance - link.depth;
 }
 
 function isHtml(contentType: string) {

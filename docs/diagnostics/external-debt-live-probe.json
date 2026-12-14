@@ -1,0 +1,430 @@
+{
+  "measuredAt": "2026-12-14T02:46:16.155Z",
+  "query": "美国、澳大利亚 external debt 2015-2025",
+  "scope": {
+    "version": 1,
+    "entities": [
+      {
+        "kind": "country",
+        "code": "USA",
+        "name": "美国"
+      },
+      {
+        "kind": "country",
+        "code": "AUS",
+        "name": "澳大利亚"
+      }
+    ],
+    "years": [
+      2015,
+      2016,
+      2017,
+      2018,
+      2019,
+      2020,
+      2021,
+      2022,
+      2023,
+      2024,
+      2025
+    ],
+    "metrics": [
+      "external_debt_stocks_usd"
+    ],
+    "sources": [],
+    "sourcePolicy": "prefer"
+  },
+  "requestFailures": [
+    {
+      "url": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2024q4.html",
+      "attempt": 1,
+      "error": "fetch failed"
+    },
+    {
+      "url": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2025q4.html",
+      "attempt": 1,
+      "error": "fetch failed"
+    },
+    {
+      "url": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2025q4.html",
+      "attempt": 2,
+      "error": "fetch failed"
+    }
+  ],
+  "searchProviderTest": "Not executed: this probe tests public official sources and the real parser, not the deployed search provider or user session.",
+  "worldbank": {
+    "url": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD?format=json&date=2015%3A2025&per_page=100",
+    "status": 200,
+    "records": 22,
+    "nonNull": 0
+  },
+  "usa": {
+    "catalog": "https://home.treasury.gov/data/treasury-international-capital-tic-system-home-page/tic-forms-instructions/us-gross-external-debt",
+    "catalogStatus": 200,
+    "actualCatalogLinks": 11,
+    "observations": [
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2025q4.html",
+        "error": "fetch failed"
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2024q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2024q4.html",
+        "status": 200,
+        "period": "as of December 31, 2024",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 27629576,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2023q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2023q4.html",
+        "status": 200,
+        "period": "as of December 31, 2023",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 25984649,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2022q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2022q4.html",
+        "status": 200,
+        "period": "as of December 31, 2022",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 24544393,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2021q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2021q4.html",
+        "status": 200,
+        "period": "as of December 31, 2021",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 23370708,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2020q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2020q4.html",
+        "status": 200,
+        "period": "as of December 31, 2020",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 21358343,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2019q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2019q4.html",
+        "status": 200,
+        "period": "as of December 31, 2019",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 20412714,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2018q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2018q4.html",
+        "status": 200,
+        "period": "as of December 31, 2018",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 19765887,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2017q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2017q4.html",
+        "status": 200,
+        "period": "as of December 31, 2017",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 19019303,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2016q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2016q4.html",
+        "status": 200,
+        "period": "as of December 31, 2016",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 18325489,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      },
+      {
+        "linkedUrl": "https://treasury.gov//resource-center/data-chart-center/tic/Documents/debta2015q4.html",
+        "finalUrl": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2015q4.html",
+        "status": 200,
+        "period": "as of December 31, 2015",
+        "unit": "U.S. Dollars in Millions",
+        "totalMillionsUsd": 17564382,
+        "currentHtmlParserRows": 0,
+        "currentAnnualVerified": 0
+      }
+    ],
+    "catalogDiscoveryFiles": 0,
+    "directOfficialHostCheck": {
+      "url": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2025q4.html",
+      "status": 200,
+      "period": "as of December 31, 2025",
+      "unit": "U.S. Dollars in Millions",
+      "total": "29,448,233",
+      "note": "Separate direct check of the final official host observed in an earlier redirect; catalogue URL failures remain recorded."
+    }
+  },
+  "australia": {
+    "catalog": "https://www.abs.gov.au/statistics/economy/international-trade/balance-payments-and-international-investment-position-australia/latest-release",
+    "files": [
+      {
+        "url": "https://www.abs.gov.au/statistics/economy/international-trade/balance-payments-and-international-investment-position-australia/latest-release",
+        "records": 9,
+        "annualVerified": 0
+      },
+      {
+        "url": "https://www.abs.gov.au/statistics/economy/international-trade/balance-payments-and-international-investment-position-australia/dec-2025",
+        "records": 9,
+        "annualVerified": 0
+      },
+      {
+        "url": "https://www.abs.gov.au/statistics/economy/international-trade/balance-payments-and-international-investment-position-australia/sep-2026/5302017.xlsx",
+        "records": 190,
+        "annualVerified": 0,
+        "sheets": [
+          {
+            "name": "Index",
+            "headerRow": 6,
+            "recordCount": 47
+          },
+          {
+            "name": "Data1",
+            "headerRow": 24,
+            "recordCount": 139
+          },
+          {
+            "name": "Enquiries",
+            "headerRow": 6,
+            "recordCount": 4
+          }
+        ]
+      },
+      {
+        "url": "https://www.abs.gov.au/statistics/economy/international-trade/balance-payments-and-international-investment-position-australia/dec-2025/5302017.xlsx",
+        "records": 187,
+        "annualVerified": 0,
+        "sheets": [
+          {
+            "name": "Index",
+            "headerRow": 6,
+            "recordCount": 47
+          },
+          {
+            "name": "Data1",
+            "headerRow": 24,
+            "recordCount": 136
+          },
+          {
+            "name": "Enquiries",
+            "headerRow": 6,
+            "recordCount": 4
+          }
+        ]
+      },
+      {
+        "url": "https://www.abs.gov.au/statistics/economy/international-trade/balance-payments-and-international-investment-position-australia/sep-2026/530202.xlsx",
+        "records": 187,
+        "annualVerified": 0,
+        "sheets": [
+          {
+            "name": "Index",
+            "headerRow": 6,
+            "recordCount": 21
+          },
+          {
+            "name": "Data1",
+            "headerRow": 1,
+            "recordCount": 162
+          },
+          {
+            "name": "Enquiries",
+            "headerRow": 6,
+            "recordCount": 4
+          }
+        ]
+      },
+      {
+        "url": "https://www.abs.gov.au/statistics/economy/international-trade/balance-payments-and-international-investment-position-australia/sep-2026/530203.xlsx",
+        "records": 180,
+        "annualVerified": 0,
+        "sheets": [
+          {
+            "name": "Index",
+            "headerRow": 6,
+            "recordCount": 39
+          },
+          {
+            "name": "Data1",
+            "headerRow": 26,
+            "recordCount": 137
+          },
+          {
+            "name": "Enquiries",
+            "headerRow": 6,
+            "recordCount": 4
+          }
+        ]
+      },
+      {
+        "url": "https://www.abs.gov.au/statistics/economy/international-trade/balance-payments-and-international-investment-position-australia/sep-2026/5302016.xlsx",
+        "records": 288,
+        "annualVerified": 0,
+        "sheets": [
+          {
+            "name": "Index",
+            "headerRow": 6,
+            "recordCount": 132
+          },
+          {
+            "name": "Data1",
+            "headerRow": 11,
+            "recordCount": 152
+          },
+          {
+            "name": "Enquiries",
+            "headerRow": 6,
+            "recordCount": 4
+          }
+        ]
+      },
+      {
+        "url": "https://www.abs.gov.au/statistics/economy/international-trade/balance-payments-and-international-investment-position-australia/sep-2026/5302018.xlsx",
+        "records": 272,
+        "annualVerified": 0,
+        "sheets": [
+          {
+            "name": "Index",
+            "headerRow": 42,
+            "recordCount": 150
+          },
+          {
+            "name": "Data1",
+            "headerRow": 13,
+            "recordCount": 118
+          },
+          {
+            "name": "Enquiries",
+            "headerRow": 6,
+            "recordCount": 4
+          }
+        ]
+      }
+    ],
+    "rawSeries": [
+      {
+        "periodLabel": "2015-12-01",
+        "rawValue": 1955133,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2016-12-01",
+        "rawValue": 1965233,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2017-12-01",
+        "rawValue": 2013053,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2018-12-01",
+        "rawValue": 2148645,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2019-12-01",
+        "rawValue": 2206349,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2020-12-01",
+        "rawValue": 2179262,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2021-12-01",
+        "rawValue": 2268036,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2022-12-01",
+        "rawValue": 2270065,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2023-12-01",
+        "rawValue": 2345486,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2024-12-01",
+        "rawValue": 2675265,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      },
+      {
+        "periodLabel": "2025-12-01",
+        "rawValue": 2759440,
+        "note": "Raw ABS quarterly series; no annualization or AUD/USD conversion performed."
+      }
+    ],
+    "rawSeriesHeader": {
+      "sheet": "Data1",
+      "headerRow": 1,
+      "column": 43,
+      "label": "GROSS EXTERNAL DEBT ;",
+      "unit": "$ Millions",
+      "metadataRows": [
+        [
+          "Unit",
+          "$ Millions"
+        ],
+        [
+          "Series Type",
+          "Original"
+        ],
+        [
+          "Data Type",
+          "STOCK_CLOSE"
+        ],
+        [
+          "Frequency",
+          "Quarter"
+        ],
+        [
+          "Collection Month",
+          3
+        ],
+        [
+          "Series Start",
+          "1988-09-01T00:00:00.000Z"
+        ],
+        [
+          "Series End",
+          "2026-09-01T00:00:00.000Z"
+        ],
+        [
+          "No. Obs",
+          153
+        ],
+        [
+          "Series ID",
+          "A3484150X"
+        ]
+      ]
+    }
+  }
+}

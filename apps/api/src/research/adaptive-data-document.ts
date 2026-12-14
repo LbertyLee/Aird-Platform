@@ -1,0 +1,141 @@
+import { parse, type DefaultTreeAdapterMap } from 'parse5';
+import type ExcelJS from 'exceljs';
+
+type Node = DefaultTreeAdapterMap['node'];
+export type DataGrid = { id: string; rows: string[][] };
+export type DataDocument = {
+  grids: DataGrid[];
+  text: Record<string, string>;
+  links: Array<{ id: string; url: string; label: string }>;
+  truncated: boolean;
+};
+function children(node: Node): Node[] { return 'childNodes' in node ? node.childNodes : []; }
+function tag(node: Node): string { return 'tagName' in node ? node.tagName : ''; }
+function attr(node: Node, name: string): string | undefined {
+  return 'attrs' in node ? node.attrs.find((a) => a.name === name)?.value : undefined;
+}
+function text(node: Node): string {
+  if (['script', 'style', 'noscript', 'svg'].includes(tag(node))) return '';
+  return 'value' in node ? node.value : children(node).map(text).join(' ');
+}
+function descendants(node: Node, name: string): Node[] {
+  return children(node).flatMap((child) => tag(child) === name ? [child] : descendants(child, name));
+}
+export function htmlDataDocument(html: string, base: string): DataDocument {
+  const root = parse(html);
+  const document: DataDocument = { grids: [], text: {}, links: [], truncated: false };
+  let cells = 0;
+  const walk = (node: Node, inTable = false) => {
+    const name = tag(node);
+    if (['script', 'style', 'noscript', 'svg'].includes(name)) return;
+    if (name === 'a' && document.links.length < 500) {
+      try {
+        const url = new URL(attr(node, 'href') ?? '', base);
+        if (attr(node, 'href') && url.href.length <= 2048 && /^https?:$/.test(url.protocol) && !url.username && !url.password)
+          document.links.push({ id: `link:${document.links.length}`, url: url.href, label: text(node).trim().slice(0, 400) });
+      } catch { /* Malformed links are evidence, never executable instructions. */ }
+    }
+    if (name === 'table' && document.grids.length < 16) {
+      // Read physical cells, including irregular/layout rows. The model interprets
+      // their meaning; no inferred header names or guessed numeric values.
+      const rows = descendants(node, 'tr').slice(0, 2000).map((row) =>
+        children(row).filter((cell) => ['td', 'th'].includes(tag(cell)))
+          .slice(0, 200).map((cell) => { cells++; return text(cell).trim().slice(0, 2000); }));
+      if (cells <= 100_000) document.grids.push({ id: `table:${document.grids.length}`, rows });
+      else document.truncated = true;
+    }
+    if (!inTable && /^(title|h[1-6]|p|caption)$/.test(name) && Object.keys(document.text).length < 80)
+      document.text[`text:${Object.keys(document.text).length}`] = text(node).trim().slice(0, 2000);
+    for (const child of children(node)) walk(child, inTable || name === 'table');
+  };
+  const main = descendants(root, 'main')[0];
+  if (main) {
+    descendants(root, 'title').forEach((node) => walk(node));
+    walk(main);
+  } else walk(root);
+  return document;
+}
+export function workbookDataDocument(workbook: ExcelJS.Workbook): DataDocument {
+  const document: DataDocument = { grids: [], text: {}, links: [], truncated: false };
+  let count = 0;
+  for (const sheet of workbook.worksheets.slice(0, 16)) {
+    const rows: string[][] = [];
+    for (let r = 1; r <= Math.min(sheet.rowCount, 5000); r++) {
+      const row: string[] = [];
+      for (let c = 1; c <= Math.min(sheet.columnCount, 200); c++) {
+        if (++count > 100_000) { document.truncated = true; break; }
+        const cell = sheet.getRow(r).getCell(c);
+        row.push(cell.value instanceof Date ? cell.value.toISOString().slice(0, 10) : cell.text.slice(0, 2000));
+      }
+      if (count > 100_000) break;
+      rows.push(row);
+    }
+    document.grids.push({ id: `sheet:${document.grids.length}`, rows });
+    document.text[`sheet-name:${document.grids.length - 1}`] = sheet.name;
+    if (sheet.rowCount > rows.length || sheet.columnCount > 200) document.truncated = true;
+    if (count > 100_000) break;
+  }
+  return document;
+}
+export function cellReference(grid: string, row: number, column: number): string {
+  return `${grid}:r${row}:c${column}`;
+}
+export function documentEvidence(document: DataDocument): Map<string, string> {
+  const evidence = new Map(Object.entries(document.text));
+  for (const grid of document.grids) grid.rows.forEach((row, r) => row.forEach((value, c) => {
+    if (value.trim()) evidence.set(cellReference(grid.id, r + 1, c + 1), value);
+  }));
+  return evidence;
+}
+/** Bounded structural samples. Execution always reads the complete retained grid. */
+export function documentPlanningPacket(document: DataDocument, periods: string[] = []) {
+  let remaining = 40_000;
+  const grids = document.grids.map((grid) => {
+    let gridBudget = Math.min(12_000, remaining);
+    const samples: Array<{ row: number; cells: Array<{ ref: string; text: string }> }> = [];
+    for (const index of [...new Set([...Array.from({ length: Math.min(12, grid.rows.length) }, (_, i) => i), grid.rows.length - 1])]) {
+      if (index < 0 || remaining <= 0 || gridBudget <= 0) continue;
+      const cells = grid.rows[index].flatMap((value, c) => {
+        if (!value.trim() || remaining <= 0 || gridBudget <= 0) return [];
+        const content = value.slice(0, Math.min(500, remaining, gridBudget));
+        remaining -= content.length + 30;
+        gridBudget -= content.length + 30;
+        return [{ ref: cellReference(grid.id, index + 1, c + 1), text: content }];
+      });
+      samples.push({ row: index + 1, cells });
+    }
+    const rowLabels = grid.rows.flatMap((row, r) => {
+      if (remaining <= 0 || gridBudget <= 0) return [];
+      const labels = row.map((value, c) => ({ value, c }))
+        .filter(({ value }) => value.trim() && !/^[\d\s,./:%+-]+$/.test(value)).slice(0, 2).flatMap(({ value, c }) => {
+        if (remaining <= 0 || gridBudget <= 0) return [];
+        const content = value.slice(0, Math.min(180, remaining, gridBudget));
+        remaining -= content.length + 30;
+        gridBudget -= content.length + 30;
+        return [{ ref: cellReference(grid.id, r + 1, c + 1), text: content }];
+      });
+      return labels.length ? [{ row: r + 1, labels }] : [];
+    });
+    return { id: grid.id, rowCount: grid.rows.length, columnCount: Math.max(0, ...grid.rows.map((r) => r.length)), samples, rowLabels };
+  });
+  const text = Object.fromEntries(Object.entries(document.text).slice(0, 30).map(([ref, value]) => [ref, value.slice(0, 300)]));
+  let linkBudget = 32_000;
+  const years = new Set(periods.flatMap((period) => period.match(/(?:19|20|21)\d{2}/g) ?? []));
+  const occurrences = new Map<string, number>();
+  const ranked = document.links.map((link, order) => {
+    const year = (link.url.match(/(?:19|20|21)\d{2}/g) ?? []).find((item) => years.has(item));
+    const rank = year ? occurrences.get(year) ?? 0 : Infinity;
+    if (year) occurrences.set(year, rank + 1);
+    return { link, rank, order };
+  });
+  // Balance structural samples across requested years so a long latest-release
+  // catalogue cannot hide older years from the model's bounded context.
+  const links = ranked.sort((a, b) => a.rank - b.rank || a.order - b.order).map(({ link }) => link)
+    .slice(0, 250).flatMap((link) => {
+    const cost = link.url.length + link.label.length + 40;
+    if (cost > linkBudget) return [];
+    linkBudget -= cost;
+    return [{ ...link, label: link.label.slice(0, 120) }];
+  });
+  return { grids, text, links, truncated: document.truncated || remaining <= 0 || document.links.length > links.length };
+}

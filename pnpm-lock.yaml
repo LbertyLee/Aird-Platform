@@ -189,6 +189,9 @@ importers:
       openai:
         specifier: ^5.20.0
         version: 5.23.2(ws@8.21.2)(zod@3.25.76)
+      parse5:
+        specifier: 7.3.0
+        version: 7.3.0
       passport:
         specifier: ^0.7.0
         version: 0.7.0
@@ -213,6 +216,9 @@ importers:
       tencentcloud-sdk-nodejs:
         specifier: ^4.1.69
         version: 4.1.325
+      tldts:
+        specifier: 6.1.86
+        version: 6.1.86
       word-extractor:
         specifier: ^1.0.4
         version: 1.0.4

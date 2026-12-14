@@ -92,6 +92,9 @@ export function readAnnualTableRows(
   return data.flatMap((value, rowIndex) => {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
     const row = value as Record<string, unknown>;
+    // A model may understand a date, but it may not silently turn a quarterly or
+    // point-in-time series into an annual observation to close a coverage gap.
+    if (row.extractionMethod === 'model_layout' && (row.frequency !== 'annual' || row.unitAmbiguous === true)) return [];
     const entityName = String(
       row.entity ??
         row.region ??
@@ -146,7 +149,7 @@ export function readAnnualTableRows(
         row[field],
         unit,
         sourceUrl,
-        { rowIndex, field },
+        { rowIndex, field, ...(row.citation && typeof row.citation === 'object' ? { evidence: row.citation } : {}) },
       );
       return observation ? [observation] : [];
     };

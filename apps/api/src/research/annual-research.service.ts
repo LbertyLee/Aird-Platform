@@ -760,6 +760,7 @@ export class AnnualResearchService {
     const supplementLimit = Math.min(5, Math.max(1, Number.isFinite(configuredRounds) ? Math.floor(configuredRounds) : 3));
     const visitedSupplementUrls = new Set(sources.map((source) => source.sourceUrl).filter(Boolean));
     const metricAttempts = new Map<string, number>();
+    const adaptiveBudget = { calls: 8 };
     let supplementalPlan: ResearchSourcePlan | undefined;
     for (let supplementRound = 0; supplementRound < supplementLimit &&
         status().coverage.status !== 'complete' && Date.now() < deadline; supplementRound++) {
@@ -822,8 +823,11 @@ export class AnnualResearchService {
         const files = urls.size && Date.now() < deadline ? await this.discovery.discover(
           downloadUrls.map((sourceUrl) => ({ sourceUrl })),
           queries[0]?.query ?? 'annual data table download',
-          { deadline, allowUrl: (url) => annualSourceAllowed(scope, url), structuredIntent: true,
-            context: { metrics: missingMetrics.map((metric) => worldBankAnnualIndicator(metric)?.label ?? annualMetricLabels[metric]), periods: scope.years.map(String), intent: 'metric_query' } },
+          { deadline, adaptiveBudget, allowUrl: (url) => annualSourceAllowed(scope, url), structuredIntent: true,
+            context: { metrics: missingMetrics.map((metric) => worldBankAnnualIndicator(metric)?.label ?? annualMetricLabels[metric]),
+              metricCodes: missingMetrics.map((metric) => ({ code: metric, label: annualMetricLabels[metric], unit: worldBankAnnualIndicator(metric)?.unit })),
+              entityCodes: scope.entities.map((entity) => ({ code: entity.code, name: entity.name })),
+              periods: scope.years.map(String), intent: 'metric_query' } },
         ).catch((): CreateSourceInput[] => []) : [];
         for (const file of files) {
           if (!file.sourceUrl || !annualSourceAllowed(scope, file.sourceUrl)) continue;
@@ -838,7 +842,9 @@ export class AnnualResearchService {
           } }));
           actions.push({ kind: 'download', target: file.sourceUrl, status: verified.length
             ? `已核验 ${verified.length} 条年度数值`
-            : '已取得原始表格，年度、单位或指标口径待核验；未计入有效观测' });
+            : file.metadata?.adaptiveExtraction && typeof file.metadata.adaptiveExtraction === 'object'
+              ? `已取得来源；模型提取 ${(file.metadata.adaptiveExtraction as { accepted?: number }).accepted ?? 0} 条原始观测，年度/单位/指标口径未通过核验。${String((file.metadata.adaptiveExtraction as { reason?: string }).reason ?? '').slice(0, 300)}`
+              : '已取得原始表格，年度、单位或指标口径待核验；未计入有效观测' });
         }
       } else {
         actions.push({ kind: 'search', target: '年度数据跨来源补查', status: '未配置可用联网搜索服务，未执行网站补查' });
