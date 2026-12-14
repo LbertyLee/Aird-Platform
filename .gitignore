@@ -12,6 +12,8 @@ coverage/
 *.test.*
 !apps/api/src/research/un-wpp-data.service.spec.ts
 !apps/api/src/research/site-data-discovery.service.spec.ts
+!apps/api/src/research/annual-research.service.spec.ts
+!apps/api/src/modules/search/research-retrieval-graph.spec.ts
 !apps/api/src/modules/search/search-orchestrator.service.spec.ts
 !apps/api/src/modules/analysis/analysis-visualization.spec.ts
 !apps/api/src/modules/analysis/analysis-session.service.spec.ts

@@ -35,6 +35,8 @@ import { ExaSearchService } from './exa-search.service';
 import type { ExaSourceSearchSummary } from './exa-search.service';
 import type { ResearchSourcePlan } from '../modules/semantic/semantic.types';
 import { chinaStatisticsSites } from '../modules/search/china-regional-series-plan';
+import { publicResearchWebsite } from '../common/utils/external-search-domain';
+import { countryEnglishName } from '../common/utils/query-countries';
 
 @Injectable()
 export class AnnualResearchService {
@@ -751,6 +753,99 @@ export class AnnualResearchService {
           },
         ],
       });
+    }
+    // Supplement every annual metric/entity combination by remaining coverage,
+    // including cases where a source returned pages but no valid observations.
+    const configuredRounds = Number(this.config.get('RESEARCH_MAX_ROUNDS') ?? 3);
+    const supplementLimit = Math.min(5, Math.max(1, Number.isFinite(configuredRounds) ? Math.floor(configuredRounds) : 3));
+    const visitedSupplementUrls = new Set(sources.map((source) => source.sourceUrl).filter(Boolean));
+    const metricAttempts = new Map<string, number>();
+    let supplementalPlan: ResearchSourcePlan | undefined;
+    for (let supplementRound = 0; supplementRound < supplementLimit &&
+        status().coverage.status !== 'complete' && Date.now() < deadline; supplementRound++) {
+      const provider = this.exa.configured ? 'exa' : this.exa.isConfigured?.('deepseek') ? 'deepseek' : undefined;
+      const actions: RetrievalAction[] = [];
+      const queries: RetrievalTrace['rounds'][number]['queries'] = [];
+      let attempted = 0;
+      let failed = 0;
+      let hits = 0;
+      if (provider) {
+        if (!supplementRound) {
+          const planningStarted = Date.now();
+          supplementalPlan = await planSupplementalSources?.().catch(() => undefined);
+          deadline += Date.now() - planningStarted;
+        }
+        const planned = supplementalPlan?.sources ?? [];
+        const gaps = status().coverage.cells.filter((cell) => cell.status !== 'verified');
+        const missingMetrics = scope.metrics.filter((metric) => gaps.some((cell) => cell.metric === metric));
+        // Prioritize least-attempted metrics, including when earlier gaps close.
+        const batchSize = Math.max(3, Math.ceil(scope.metrics.length / supplementLimit));
+        const batchMetrics = [...missingMetrics].sort((a, b) =>
+          (metricAttempts.get(a) ?? 0) - (metricAttempts.get(b) ?? 0)).slice(0, batchSize);
+        const tasks = batchMetrics.map((metric) => {
+          metricAttempts.set(metric, (metricAttempts.get(metric) ?? 0) + 1);
+          const metricGaps = gaps.filter((cell) => cell.metric === metric);
+          const gapEntities = scope.entities.filter((entity) => metricGaps.some((cell) => cell.entity === entity.name));
+          const gapYears = [...new Set(metricGaps.map((cell) => cell.year))];
+          const query = [gapEntities.map((entity) => entity.kind === 'country' ? countryEnglishName(entity.code) : entity.name).join(' '),
+            worldBankAnnualIndicator(metric)?.label ?? annualMetricLabels[metric],
+            gapYears.join(' '), supplementRound === 0 ? 'annual data table download'
+              : supplementRound === 1 ? 'official national statistics historical series csv excel'
+                : 'statistical yearbook alternative sources annual observations'].join(' ');
+          const sites = [...new Set([...scope.sources, ...planned.map((source) => source.websiteUrl)])]
+            .filter((url) => publicResearchWebsite(url) && annualSourceAllowed(scope, url));
+          // A preferred site returning an irrelevant page must not keep all
+          // later attempts bound to that site. Only explicit restrictions persist.
+          const targets = scope.sourcePolicy === 'only' || !supplementRound ? sites : [];
+          queries.push(...(targets.length ? targets : ['']).map((websiteUrl) => ({ websiteUrl, query })));
+          return scope.sourcePolicy === 'only'
+            ? this.exa.searchSources(query, targets.map((websiteUrl) => ({ id: websiteUrl, name: '', websiteUrl })), provider)
+            : this.exa.discoverSources(query, targets, provider);
+        });
+        const settled = await Promise.allSettled(tasks);
+        const urls = new Set<string>();
+        for (const item of settled) {
+          if (item.status === 'rejected') { attempted++; failed++; continue; }
+          attempted += item.value.attempted;
+          failed += item.value.failed;
+          const candidates = item.value.results.flatMap((group) => group.results)
+            .filter((candidate) => publicResearchWebsite(candidate.url) && annualSourceAllowed(scope, candidate.url));
+          hits += candidates.length;
+          candidates.filter((candidate) => !visitedSupplementUrls.has(candidate.url)).forEach((candidate) => urls.add(candidate.url));
+        }
+        actions.push({ kind: 'search', target: '年度数据跨来源补查', status: urls.size
+          ? `取得 ${urls.size} 个候选页面；继续下载并核对统计口径`
+          : failed ? '网站补查请求未成功，未取得可用于下载的页面'
+            : '本轮网站补查未找到候选页面' });
+        const downloadUrls = [...urls].slice(0, 4);
+        downloadUrls.forEach((url) => visitedSupplementUrls.add(url));
+        const files = urls.size && Date.now() < deadline ? await this.discovery.discover(
+          downloadUrls.map((sourceUrl) => ({ sourceUrl })),
+          queries[0]?.query ?? 'annual data table download',
+          { deadline, allowUrl: (url) => annualSourceAllowed(scope, url), structuredIntent: true,
+            context: { metrics: missingMetrics.map((metric) => worldBankAnnualIndicator(metric)?.label ?? annualMetricLabels[metric]), periods: scope.years.map(String), intent: 'metric_query' } },
+        ).catch((): CreateSourceInput[] => []) : [];
+        for (const file of files) {
+          if (!file.sourceUrl || !annualSourceAllowed(scope, file.sourceUrl)) continue;
+          if (sources.some((source) => source.sourceUrl === file.sourceUrl)) continue;
+          const verified = readAnnualTableRows(scope, file.structuredData, file.sourceUrl);
+          rows.push(...verified);
+          // Keep original tables available even when their frequency/currency or
+          // headings do not satisfy the requested annual metric contract.
+          sources.push(await this.repository.createSource({ ...file, metadata: {
+            ...file.metadata, annualReview: true, dataOwner: userId,
+            annualVerifiedRows: verified.length,
+          } }));
+          actions.push({ kind: 'download', target: file.sourceUrl, status: verified.length
+            ? `已核验 ${verified.length} 条年度数值`
+            : '已取得原始表格，年度、单位或指标口径待核验；未计入有效观测' });
+        }
+      } else {
+        actions.push({ kind: 'search', target: '年度数据跨来源补查', status: '未配置可用联网搜索服务，未执行网站补查' });
+      }
+      rounds.push({ round: rounds.length + 1, queries, attempted, failed, hits,
+        verified: status().coverage.verified, gaps: gapLabels(), actions });
+      if (!provider) break;
     }
     const result = status();
     return {

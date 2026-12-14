@@ -666,24 +666,26 @@ export class AiQueryService {
           }
           const gapPlan = officialRequested ? official.gapPlan() : null;
           if (!next) {
-            return gapPlan ?? (sourcePlan.allowDiscovery && !selectedSourceNames.length
+            return sourcePlan.allowDiscovery && !selectedSourceNames.length
               ? {
                   ...sourcePlan,
-                  sources: [],
+                  sources: gapPlan?.sources ?? [],
                   discoveryQueries: {
-                    zh: `${normalized.slice(0, 300)} 年鉴 统计表 原始数据 下载`,
-                    en: `${normalized.slice(0, 300)} official time series data table download`,
+                    zh: `${normalized.slice(0, 300)} ${evaluation.gaps.join(' ').slice(0, 300)} 其他来源 年鉴 统计表 原始数据 下载`,
+                    en: `${normalized.slice(0, 300)} ${evaluation.gaps.join(' ').slice(0, 300)} alternative official sources time series data table download`,
                   },
                 }
-              : null);
+              : gapPlan;
           }
           const seen = new Set<string>();
+          const allowDiscovery = !selectedSourceNames.length && sourcePlan.allowDiscovery;
           return {
             ...next,
-            allowDiscovery:
-              !selectedSourceNames.length &&
-              sourcePlan.allowDiscovery &&
-              next.allowDiscovery,
+            allowDiscovery,
+            ...(allowDiscovery ? { discoveryQueries: {
+              zh: next.discoveryQueries?.zh || `${normalized.slice(0, 300)} ${evaluation.gaps.join(' ').slice(0, 300)} 其他来源 原始数据 下载`,
+              en: next.discoveryQueries?.en || `${normalized.slice(0, 300)} ${evaluation.gaps.join(' ').slice(0, 300)} alternative official sources data table download`,
+            } } : {}),
             sources: [...(gapPlan?.sources ?? []), ...next.sources]
               .flatMap((source) => {
                 const websiteUrl = publicResearchWebsite(source.websiteUrl);

@@ -23,11 +23,7 @@ import type {
   ResearchSearchProgress,
   ResearchTableMapping,
 } from '@agent/contracts';
-import {
-  annualMetricLabels,
-  formatResearchNumber,
-  researchTableMappingSchema,
-} from '@agent/contracts';
+import { researchTableMappingSchema } from '@agent/contracts';
 import ResearchReport from '../components/ResearchReport';
 import ReanalysisProgress from '../components/ReanalysisProgress';
 import DepositKnowledgeModal from '../components/DepositKnowledgeModal';
@@ -74,20 +70,6 @@ type SearchFailureKind = 'client_timeout' | 'cancelled' | 'server' | null;
 const ANALYSIS_RECOVERY_WINDOW_MS = 90_000;
 const ANALYSIS_RECOVERY_POLL_MS = 3_000;
 const MAX_ANALYSIS_SOURCES = 100; // AnalysisSessionService request limit.
-const annualCellStatus = {
-  missing: '缺失',
-  pending_review: '待复核',
-  conflict: '来源数值冲突',
-  insufficient_inputs: '缺少同口径计算输入',
-};
-const annualStopReason: Record<string, string> = {
-  sufficient: '年度数据已齐全',
-  budget_exhausted: '已达到查询预算',
-  review_required: '已找到原表，仍需复核',
-  sources_unavailable: '本次无法从数据来源取得可用结果',
-  no_new_queries: '没有更多符合条件的取数路径',
-};
-
 function TableMappingForm({
   source,
   disabled,
@@ -350,18 +332,6 @@ export default function SearchResultsPage({
     [],
   );
   const displayQuery = pendingSearch?.query || result?.query || '';
-  const annualSourceLinks = useMemo(() => {
-    const links = new Map<string, Set<string>>();
-    for (const cell of result?.coverage?.cells ?? []) {
-      if (cell.status !== 'verified') continue;
-      for (const url of cell.sourceUrls) {
-        const labels = links.get(url) ?? new Set<string>();
-        labels.add(annualMetricLabels[cell.metric]);
-        links.set(url, labels);
-      }
-    }
-    return [...links];
-  }, [result?.coverage]);
   useEffect(() => {
     setQueryDraft(result?.query ?? '');
     setHighlightedSourceId(undefined);
@@ -1066,112 +1036,6 @@ export default function SearchResultsPage({
                   onApply={(mapping) => void enterAnalysis(undefined, mapping)}
                 />
               ))}
-
-          {result?.coverage && !running && (
-            <section className="result-query-card" aria-label="年度数据覆盖">
-              <h2>年度数据覆盖</h2>
-              <p>
-                已核验 {result.coverage.verified} / {result.coverage.expected}{' '}
-                项
-              </p>
-              {result.answer
-                .split('\n\n')
-                .slice(1)
-                .map((paragraph) => (
-                  <p key={paragraph}>{paragraph}</p>
-                ))}
-              {annualSourceLinks.length > 0 && (
-                <details open={annualSourceLinks.length <= 3}>
-                  <summary>
-                    已核验原始数据链接（{annualSourceLinks.length}）
-                  </summary>
-                  <ul>
-                    {annualSourceLinks.map(([url, labels]) => (
-                      <li key={url}>
-                        <a href={url} target="_blank" rel="noreferrer">
-                          {[...labels].join('、')}
-                        </a>
-                      </li>
-                    ))}
-                  </ul>
-                </details>
-              )}
-              <details open={result.coverage.status !== 'complete'}>
-                <summary>逐项查看数值和缺口</summary>
-                <div style={{ maxHeight: '24rem', overflow: 'auto' }}>
-                  <table>
-                    <thead>
-                      <tr>
-                        <th>地区</th>
-                        <th>年份</th>
-                        <th>指标</th>
-                        <th>数值或状态</th>
-                        <th>来源</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {result.coverage.cells.map((cell) => (
-                        <tr
-                          key={JSON.stringify([
-                            cell.entity,
-                            cell.year,
-                            cell.metric,
-                          ])}
-                        >
-                          <td>{cell.entity}</td>
-                          <td>{cell.year}</td>
-                          <td>{annualMetricLabels[cell.metric]}</td>
-                          <td>
-                            {cell.status === 'verified'
-                              ? `${formatResearchNumber(cell.value!)} ${cell.unit ?? ''}`
-                              : annualCellStatus[cell.status]}
-                          </td>
-                          <td>
-                            {cell.sourceUrls.map((url, index) => (
-                              <a
-                                key={url}
-                                href={url}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                原始来源 {index + 1}{' '}
-                              </a>
-                            ))}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </details>
-              {result.retrievalTrace && (
-                <details>
-                  <summary>查询过程</summary>
-                  <p>
-                    {annualStopReason[result.retrievalTrace.stopReason] ??
-                      result.retrievalTrace.stopReason}
-                  </p>
-                  <ol>
-                    {result.retrievalTrace.rounds.map((round) => (
-                      <li key={round.round}>
-                        <p>
-                          第 {round.round} 轮 · {round.hits} 项结果 ·{' '}
-                          {round.failed} 项未成功
-                        </p>
-                        <ul>
-                          {round.actions?.map((action, index) => (
-                            <li key={index}>
-                              {action.target} · {action.status}
-                            </li>
-                          ))}
-                        </ul>
-                      </li>
-                    ))}
-                  </ol>
-                </details>
-              )}
-            </section>
-          )}
 
           {reanalyzing ? (
             <ReanalysisProgress

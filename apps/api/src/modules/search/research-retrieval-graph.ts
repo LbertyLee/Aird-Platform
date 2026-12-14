@@ -95,11 +95,13 @@ export async function runResearchRetrievalGraph(input: {
                   source.query.trim().toLowerCase(),
             ) === index,
         );
-      const batch = (
-        sources.some((source) => source.websiteUrl)
-          ? sources.filter((source) => source.websiteUrl)
-          : sources
-      ).slice(0, 5);
+      // After an insufficient round, reserve capacity for new-site discovery.
+      // A planned site returning pages is not proof that the data gaps are filled.
+      const scoped = sources.filter((source) => source.websiteUrl);
+      const discovery = sources.filter((source) => !source.websiteUrl);
+      const batch = state.round > 0 && discovery.length
+        ? [...scoped.slice(0, 3), ...discovery.slice(0, 2)]
+        : (scoped.length ? scoped : discovery).slice(0, 5);
       if (!batch.length) return { stopReason: 'no_new_queries' };
       return {
         plan: { ...proposed, sources: batch },
