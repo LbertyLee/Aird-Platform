@@ -462,8 +462,13 @@ export class ResearchService {
     if (sources.length !== ids.length) {
       throw new NotFoundException('部分所选来源已失效，请重新检索。');
     }
-    if (sources.some((source) => source.metadata?.annualSnapshot === true &&
-        (!actorId || source.metadata.dataOwner !== actorId))) {
+    if (
+      sources.some(
+        (source) =>
+          source.metadata?.annualSnapshot === true &&
+          (!actorId || source.metadata.dataOwner !== actorId),
+      )
+    ) {
       throw new ForbiddenException('无法访问所选年度数据。');
     }
 
@@ -496,19 +501,32 @@ export class ResearchService {
       const byId = new Map(hydrated.map((source) => [source.id, source]));
       sources = sources.map((source) => byId.get(source.id) ?? source);
     }
-    const annual = sources.some((source) => source.metadata?.annualSnapshot === true || source.metadata?.annualReview === true);
-    const report = annual ? {
-      title: normalizedQuery,
-      markdown: [
-        '## 已核验年度数据',
-        ...sources.filter((source) => source.metadata?.annualSnapshot === true)
-          .flatMap((source) => source.textContent.split('\n').map((line) => `- ${line}`)),
-        ...(sources.some((source) => source.metadata?.annualSnapshot === true) ? [] : ['所选来源中暂无已核验年度数值。']),
-        '请查看检索结果中的年度覆盖、原始来源和缺口。',
-      ].join('\n'),
-      generatedBy: 'template' as const,
-      createdAt: new Date().toISOString(),
-    } : await this.reports.generate(normalizedQuery, sources);
+    const annual = sources.some(
+      (source) =>
+        source.metadata?.annualSnapshot === true ||
+        source.metadata?.annualReview === true,
+    );
+    const report = annual
+      ? {
+          title: normalizedQuery,
+          markdown: [
+            '## 已核验年度数据',
+            ...sources
+              .filter((source) => source.metadata?.annualSnapshot === true)
+              .flatMap((source) =>
+                source.textContent.split('\n').map((line) => `- ${line}`),
+              ),
+            ...(sources.some(
+              (source) => source.metadata?.annualSnapshot === true,
+            )
+              ? []
+              : ['所选来源中暂无已核验年度数值。']),
+            '请查看检索结果中的年度覆盖、原始来源和缺口。',
+          ].join('\n'),
+          generatedBy: 'template' as const,
+          createdAt: new Date().toISOString(),
+        }
+      : await this.reports.generate(normalizedQuery, sources);
     if (runId && actorId) {
       const saved = await this.repository.updateUserRunReport(
         runId,
@@ -520,6 +538,28 @@ export class ResearchService {
       if (!saved) throw new ForbiddenException('所选来源不属于当前检索任务。');
     }
     return report;
+  }
+
+  async attachUploadedSources(
+    runId: string,
+    actorId: string,
+    sourceIds: string[],
+  ) {
+    const ids = [...new Set(sourceIds)];
+    const sources = await this.repository.getSourcesByIds(ids);
+    if (
+      sources.length !== ids.length ||
+      sources.some(
+        (source) =>
+          source.origin !== 'upload' || source.metadata?.dataOwner !== actorId,
+      )
+    ) {
+      throw new ForbiddenException('部分上传来源不存在或无权访问。');
+    }
+    if (!(await this.repository.appendSourcesToRun(runId, actorId, sources))) {
+      throw new NotFoundException('未找到当前用户的已完成检索任务。');
+    }
+    return sources.map(toResearchSourceResponse);
   }
 
   async carryResearchSources(

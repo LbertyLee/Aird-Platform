@@ -64,6 +64,7 @@ export default function ResearchPage({
     mode: 'mixed';
     model?: string;
     startedAt: number;
+    uploadSourceIds?: string[];
   }) => void;
   onHistorySelect: (result: ResearchSearchResponse) => void;
 }) {
@@ -262,6 +263,7 @@ export default function ResearchPage({
       mode: 'mixed',
       model: model || undefined,
       startedAt: Date.now(),
+      uploadSourceIds: uploads.map((upload) => upload.source.id),
     });
     navigate('/results');
   }
@@ -617,7 +619,9 @@ export default function ResearchPage({
                   <UploadCloud size={18} />
                   <h2>最近上传</h2>
                 </div>
-                <span>已写入用户补充数据知识库 · {uploads.length} 个来源</span>
+                <span>
+                  本次搜索将使用以下上传资料 · {uploads.length} 个来源
+                </span>
               </div>
               <div className="upload-list">
                 {uploads.map((upload) => (
@@ -628,7 +632,12 @@ export default function ResearchPage({
                       <BookOpen size={18} />
                     )}
                     <div>
-                      <strong>{sourceCardTitle(upload.source.title, upload.source.sourceUrl)}</strong>
+                      <strong>
+                        {sourceCardTitle(
+                          upload.source.title,
+                          upload.source.sourceUrl,
+                        )}
+                      </strong>
                       <span>{upload.message}</span>
                     </div>
                     <span className={`type-badge ${upload.source.storageType}`}>

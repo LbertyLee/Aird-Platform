@@ -12,6 +12,7 @@ export type PendingSearchJob = {
   model?: string;
   startedAt: number;
   requirements?: AnnualRequirements;
+  uploadSourceIds?: string[];
 };
 
 export const SEARCH_PROGRESS_STEPS = [

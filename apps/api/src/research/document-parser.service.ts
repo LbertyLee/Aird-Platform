@@ -172,12 +172,40 @@ export class DocumentParserService {
         const headerRow = findHeaderRow(worksheet);
         if (!headerRow) continue;
         const headerValues = worksheet.getRow(headerRow).values as unknown[];
+        const precedingText = Array.from(
+          { length: headerRow - 1 },
+          (_, index) =>
+            (worksheet.getRow(index + 1).values as unknown[])
+              .slice(1)
+              .map(cellText)
+              .join(' '),
+        ).join(' ');
+        const titleYears = [
+          ...new Set(
+            [...precedingText.matchAll(/((?:19|20|21)\d{2})年/g)].map(
+              (match) => match[1],
+            ),
+          ),
+        ];
+        const titleYear = titleYears.length === 1 ? titleYears[0] : undefined;
         const used = new Set<string>();
         const allHeaders = Array.from(
           { length: headerValues.length - 1 },
           (_, index) => {
-            const label =
+            let label =
               cellText(headerValues[index + 1]).trim() || `column_${index + 1}`;
+            const parent = Array.from({ length: Math.min(headerRow - 1, 3) }, (_, offset) =>
+              cellText(worksheet.getRow(headerRow - 1 - offset).getCell(index + 1).value),
+            ).join(' ');
+            const unit = parent.match(
+              /[（(]\s*(万元|亿元|元|人|平方公里|个|%|％)\s*[）)]/,
+            )?.[1];
+            if (
+              unit &&
+              !/[（(][^）)]+[）)]/.test(label) &&
+              label !== `column_${index + 1}`
+            )
+              label += `（${unit}）`;
             let header = label;
             for (let suffix = 2; used.has(header); suffix++)
               header = `${label} (${suffix})`;
@@ -207,8 +235,8 @@ export class DocumentParserService {
           ).slice(1);
           if (values.every((value) => cellText(value).trim() === '')) continue;
           if (query && !matchesQueryScope(values, allHeaders, query)) continue;
-          records.push(
-            Object.fromEntries(
+          records.push({
+            ...Object.fromEntries(
               headers.map((header, index) => [
                 header,
                 excelCellText(
@@ -218,7 +246,11 @@ export class DocumentParserService {
                 ),
               ]),
             ),
-          );
+            ...(titleYear &&
+            !allHeaders.some((header) => /^(year|年份|年度)$/i.test(header))
+              ? { 年份: titleYear }
+              : {}),
+          });
         }
         if (records.length)
           sheets.push({ name: worksheet.name, headers, records, headerRow });
@@ -294,8 +326,8 @@ function selectHeaders(headers: string[], query: string): string[] {
   const selected = new Set<number>();
   headers.forEach((header, index) => {
     if (
-      /\byear\b|年份|年度|\bdate\b|国家|country|area|region|location|iso.?3|variant|版本/i.test(
-        header,
+      /\byear\b|年份|年度|\bdate\b|国家|城市|city|country|area|region|location|iso.?3|variant|版本/i.test(
+        header.replace(/\s+/g, ''),
       )
     )
       selected.add(index);
@@ -317,8 +349,9 @@ function selectHeaders(headers: string[], query: string): string[] {
       column: /net number of migrants|net migration|净迁移/i,
     },
     {
-      asked: /gdp|国内生产总值/i,
-      column: /gross domestic product|\bgdp\b|国内生产总值/i,
+      asked: /gdp|国内生产总值|地区生产总值/i,
+      column:
+        /gross domestic product|gross regional product|\bgdp\b|国内生产总值|地区生产总值/i,
     },
     { asked: /失业|unemployment/i, column: /unemployment|失业/i },
   ];
@@ -406,7 +439,7 @@ function findHeaderRow(worksheet: ExcelJS.Worksheet): number | undefined {
       /^(?:19|20|21)\d{2}年?$/.test(cellText(value).trim()),
     ).length;
     const score =
-      Math.min(nonEmpty, 10) * 10 +
+      Math.min(nonEmpty, 30) * 10 +
       semanticHits * 100 +
       (yearHeaders >= 2 ? 300 : 0);
     if (!best || score > best.score)

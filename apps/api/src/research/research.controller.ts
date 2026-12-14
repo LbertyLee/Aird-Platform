@@ -31,6 +31,10 @@ class CarryResearchSourcesDto {
   @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) sourceIds!: string[];
 }
 
+class AttachUploadedSourcesDto {
+  @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) sourceIds!: string[];
+}
+
 class AddSupplementalLinkDto {
   @IsString() @MinLength(1) @MaxLength(256) title!: string;
   @IsString() @MinLength(1) @MaxLength(2048) url!: string;
@@ -76,6 +80,20 @@ export class ResearchController {
     return this.research.carryResearchSources(
       runId,
       body.previousRunId,
+      user.userId,
+      body.sourceIds,
+    );
+  }
+
+  @Post('runs/:runId/sources/attach-uploads')
+  @ApiOperation({ summary: '将本人上传文件关联到当前检索任务' })
+  attachUploads(
+    @Param('runId') runId: string,
+    @Body() body: AttachUploadedSourcesDto,
+    @CurrentUser() user: AuthUserContext,
+  ) {
+    return this.research.attachUploadedSources(
+      runId,
       user.userId,
       body.sourceIds,
     );

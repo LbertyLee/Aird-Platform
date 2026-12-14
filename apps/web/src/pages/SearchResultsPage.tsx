@@ -28,7 +28,11 @@ import ResearchReport from '../components/ResearchReport';
 import ReanalysisProgress from '../components/ReanalysisProgress';
 import DepositKnowledgeModal from '../components/DepositKnowledgeModal';
 import { knowledgeSourceAttribution } from '../utils/knowledge-source';
-import { sourceBodyText, sourceCardTitle, sourceDisplayText } from '../utils/source-display-text';
+import {
+  sourceBodyText,
+  sourceCardTitle,
+  sourceDisplayText,
+} from '../utils/source-display-text';
 import ConfirmDialog from '../components/ConfirmDialog';
 import ResearchLayout from '../layouts/ResearchLayout';
 import {
@@ -46,6 +50,7 @@ import {
 } from '../api/data-analysis';
 import {
   addResearchSourceLink,
+  attachUploadedSources,
   carryResearchSources,
   apiErrorMessage,
   generateResearchReport,
@@ -126,7 +131,9 @@ function TableMappingForm({
   if (columns.length < 2) return null;
   return (
     <details className="result-query-card">
-      <summary>确认表格字段 · {sourceCardTitle(source.title, source.sourceUrl)}</summary>
+      <summary>
+        确认表格字段 · {sourceCardTitle(source.title, source.sourceUrl)}
+      </summary>
       {sheets.length > 1 && (
         <label>
           工作表{' '}
@@ -447,10 +454,27 @@ export default function SearchResultsPage({
           pendingSearch.requirements,
         );
         if (cancelled) return;
+        const uploads = pendingSearch.uploadSourceIds?.length
+          ? await attachUploadedSources(
+              next.runId,
+              pendingSearch.uploadSourceIds,
+              controller.signal,
+            )
+          : [];
+        if (cancelled) return;
+        next.sources = [
+          ...new Map(
+            [...uploads, ...next.sources].map((source) => [source.id, source]),
+          ).values(),
+        ];
         const sourceIds = [
           ...new Set(
             next.sources
-              .filter((source) => !source.userAdded)
+              .filter(
+                (source) =>
+                  !source.userAdded ||
+                  uploads.some((upload) => upload.id === source.id),
+              )
               .map((source) => source.id),
           ),
         ].slice(0, MAX_ANALYSIS_SOURCES);
@@ -1678,13 +1702,16 @@ function SourceCard({
   onActivate: () => void;
   onSelect: () => void;
 }) {
-  const title = sourceCardTitle(
-    source.title,
-    source.origin === 'exa' ? source.sourceUrl : undefined,
-  ) || '未命名来源';
-  const excerpt = sourceDisplayText(
-    source.excerpt || (source as ResearchSource & { content?: string }).content,
-  ) || '暂无摘要';
+  const title =
+    sourceCardTitle(
+      source.title,
+      source.origin === 'exa' ? source.sourceUrl : undefined,
+    ) || '未命名来源';
+  const excerpt =
+    sourceDisplayText(
+      source.excerpt ||
+        (source as ResearchSource & { content?: string }).content,
+    ) || '暂无摘要';
   return (
     <article
       id={`research-source-${source.id}`}
@@ -1711,12 +1738,16 @@ function SourceCard({
             rel="noreferrer"
             onClick={(event) => event.stopPropagation()}
           >
-            <span className="source-title-text" title={title}>{title}</span>
+            <span className="source-title-text" title={title}>
+              {title}
+            </span>
             <ExternalLink size={12} />
           </a>
         ) : (
           <div className="source-title">
-            <span className="source-title-text" title={title}>{title}</span>
+            <span className="source-title-text" title={title}>
+              {title}
+            </span>
             {source.origin === 'exa' ? <ExternalLink size={12} /> : null}
           </div>
         )}
@@ -1947,7 +1978,10 @@ function KnowledgePreview({
   if (preview.kind === 'pdf') {
     return (
       <>
-        <iframe title={sourceCardTitle(source.title, source.sourceUrl)} src={preview.sourceUrl} />
+        <iframe
+          title={sourceCardTitle(source.title, source.sourceUrl)}
+          src={preview.sourceUrl}
+        />
         <div className="preview-link">
           <a href={preview.sourceUrl} target="_blank" rel="noreferrer">
             在新窗口打开 PDF
@@ -2030,7 +2064,10 @@ function StructuredSourcePreview({ source }: { source: ResearchSource }) {
       <div className="file-preview">
         <FileText size={30} />
         <h3>{sourceCardTitle(source.title, source.sourceUrl)}</h3>
-        <p>{sourceDisplayText(source.excerpt) || '该结构化来源暂未包含可展示的记录。'}</p>
+        <p>
+          {sourceDisplayText(source.excerpt) ||
+            '该结构化来源暂未包含可展示的记录。'}
+        </p>
       </div>
     );
   }

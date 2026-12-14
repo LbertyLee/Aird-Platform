@@ -852,6 +852,48 @@ it('continues through a different route when the first evaluation fails', async 
 });
 
 describe('DocumentParserService upload formats', () => {
+  it('uses model-selected arbitrary column names and rejects invented fields', async () => {
+    const source: SourceEntity = { id: 'arbitrary', title: 'data.csv', origin: 'upload', storageType: 'structured', sourceUrl: null, mimeType: null, createdAt: '2026-12-14T00:00:00Z', excerpt: '', textContent: '', recordCount: 1, metadata: { format: 'csv' }, structuredData: [{ 地名: '甲城', 统计年度: '2020', '产出（万元）': '123' }] };
+    const chat = { isReady: () => true, identifyUploadedTable: jest.fn().mockResolvedValue({ entityField: '地名', periodField: '统计年度', valueFields: ['产出（万元）'] }), summarizeAnalysis: async () => undefined, translateDisplayNames: async () => ({}) };
+    const service = new AnalysisSessionService({ indicator: { findMany: async () => [] } } as never, {} as never, {} as never, chat as never, {} as never, new WorldBankDataService());
+    const result = await service['prepare']('2020年产出', [source]);
+    expect(result.observations).toEqual(expect.arrayContaining([expect.objectContaining({ entity: '甲城', period: '2020', value: 123, unit: '万元' })]));
+    chat.identifyUploadedTable.mockResolvedValue({ entityField: '不存在', periodField: '统计年度', valueFields: ['产出（万元）'] });
+    const invalid = await service['prepare']('2020年产出', [source]);
+    expect(invalid.warnings.join(' ')).toContain('大模型表格识别未完成');
+    expect(invalid.observations).toHaveLength(0);
+  });
+  it('preserves a statistical table title year, city and GDP unit and rejects a mismatched requested year', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('数据');
+    sheet.addRow([]);
+    sheet.addRow(['中国2020年县级市数据', '', '3-1 人口（人）', '3-2 地区生产总值（万元）']);
+    sheet.addRow(['城 市', 'City', '年末户籍人口', '地区生产总值 Gross Regional Product']);
+    sheet.addRow(['', '', 'Population', '']);
+    sheet.addRow(['河北省', 'Hebei']);
+    sheet.addRow(['辛集市', 'Xinji', 629495, 4263981]);
+    const parser = new DocumentParserService({} as PdfTextExtractor);
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const parsed = await parser.parseBuffer('县级市.xlsx', '', buffer);
+    expect(parsed.metadata.sheets).toEqual([expect.objectContaining({ headerRow: 3 })]);
+    const rows = parsed.structuredData as Record<string, string>[];
+    expect(rows.find((row) => row['城 市'] === '辛集市')).toEqual(expect.objectContaining({
+      年份: '2020', '地区生产总值 Gross Regional Product（万元）': '4263981',
+    }));
+    const scoped = await parser.parseBuffer('县级市.xlsx', '', buffer, { query: '2020年地区生产总值排名' });
+    expect((scoped.structuredData as Record<string, string>[]).find((row) => row['城 市'] === '辛集市')).toBeDefined();
+    const source: SourceEntity = { ...parsed, id: 'cities', title: '县级市.xlsx', origin: 'upload', sourceUrl: null, mimeType: null, createdAt: '2026-12-14T00:00:00Z', excerpt: '' };
+    const service = new AnalysisSessionService(
+      { indicator: { findMany: async () => [] } } as never, {} as never, {} as never,
+      { summarizeAnalysis: async () => undefined, translateDisplayNames: async () => ({}) } as never,
+      {} as never, new WorldBankDataService(),
+    );
+    const matching = await service['prepare']('2020年县级市地区生产总值排名', [source]);
+    expect(matching.observations).toEqual(expect.arrayContaining([expect.objectContaining({ entity: '辛集市', period: '2020', value: 4263981, unit: '万元' })]));
+    const mismatch = await service['prepare']('2021年县级市地区生产总值排名', [source]);
+    expect(mismatch.observations).toHaveLength(0);
+    expect(mismatch.warnings.join(' ')).toContain('数据年份为 2020');
+  });
   it('extracts content from each supported format through the shared parser', async () => {
     const pdfText = {
       extract: jest.fn().mockResolvedValue({

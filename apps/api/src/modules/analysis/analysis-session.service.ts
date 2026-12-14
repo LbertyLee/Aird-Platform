@@ -46,8 +46,16 @@ import type {
   AnnualRequirements,
   ResearchTableMapping,
 } from '@agent/contracts';
-import { annualCoverageSchema, annualMetricLabels, annualRequirementsSchema, researchTableMappingSchema } from '@agent/contracts';
-import { researchEntityKey, scopeStructuredSource } from '../../research/structured-coverage';
+import {
+  annualCoverageSchema,
+  annualMetricLabels,
+  annualRequirementsSchema,
+  researchTableMappingSchema,
+} from '@agent/contracts';
+import {
+  researchEntityKey,
+  scopeStructuredSource,
+} from '../../research/structured-coverage';
 import {
   buildVisualDatasets,
   buildVisualReport,
@@ -229,11 +237,20 @@ export class AnalysisSessionService {
       throw new NotFoundException('部分已选来源已失效，请重新检索。');
     }
     await this.assertKnowledgeAccess(userId, sources);
-    const mapping = dto.tableMapping ? researchTableMappingSchema.safeParse(dto.tableMapping) : undefined;
-    if (mapping && (!mapping.success || !sourceIds.includes(mapping.data.sourceId)))
+    const mapping = dto.tableMapping
+      ? researchTableMappingSchema.safeParse(dto.tableMapping)
+      : undefined;
+    if (
+      mapping &&
+      (!mapping.success || !sourceIds.includes(mapping.data.sourceId))
+    )
       throw new BadRequestException('表格映射无效，或来源未被选中。');
     const selectedSources = mapping?.success
-      ? sources.map((source) => source.id === mapping.data.sourceId ? applyResearchTableMapping(source, mapping.data) : source)
+      ? sources.map((source) =>
+          source.id === mapping.data.sourceId
+            ? applyResearchTableMapping(source, mapping.data)
+            : source,
+        )
       : sources;
 
     const existing = await this.prisma.analysisSession.findFirst({
@@ -251,9 +268,17 @@ export class AnalysisSessionService {
       orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
       select: { id: true, createdAt: true, resultJson: true },
     });
-    if (!mapping && existing?.resultJson && typeof existing.resultJson === 'object') {
+    if (
+      !mapping &&
+      existing?.resultJson &&
+      typeof existing.resultJson === 'object'
+    ) {
       const result = existing.resultJson as unknown as AnalysisResult;
-      if (!result.tableMapping && result.pipelineVersion === 14 && result.status === 'ready')
+      if (
+        !result.tableMapping &&
+        result.pipelineVersion === 15 &&
+        result.status === 'ready'
+      )
         return {
           id: existing.id,
           createdAt: existing.createdAt.toISOString(),
@@ -264,31 +289,48 @@ export class AnalysisSessionService {
 
     const hydrateStartedAt = Date.now();
     const stored = run.resultJson as Record<string, unknown> | null;
-    const annualScope = annualRequirementsSchema.safeParse(stored?.requirements);
+    const annualScope = annualRequirementsSchema.safeParse(
+      stored?.requirements,
+    );
     const annualCoverage = annualCoverageSchema.safeParse(stored?.coverage);
     const annual = annualScope.success && annualCoverage.success;
-    if (annual && mapping) throw new BadRequestException('手动字段映射用于普通表格分析。年度已核验数据保留原始口径。');
+    if (annual && mapping)
+      throw new BadRequestException(
+        '手动字段映射用于普通表格分析。年度已核验数据保留原始口径。',
+      );
     const context = searchContext(run.filters, run.resultJson);
     const queryPlan = buildResearchQueryPlanLite(dto.query.trim(), context);
-    const scopedSources = annual ? selectedSources : selectedSources.flatMap((source) =>
-      source.id === (mapping?.success ? mapping.data.sourceId : undefined) || source.origin === 'upload'
-        ? [source]
-        : scopeStructuredSource(source, queryPlan),
-    );
-    const hydratedSources = annual ? scopedSources : await this.exaContent.ensureFullText(scopedSources);
+    const scopedSources = annual
+      ? selectedSources
+      : selectedSources.flatMap((source) =>
+          source.id ===
+            (mapping?.success ? mapping.data.sourceId : undefined) ||
+          source.origin === 'upload'
+            ? [source]
+            : scopeStructuredSource(source, queryPlan),
+        );
+    const hydratedSources = annual
+      ? scopedSources
+      : await this.exaContent.ensureFullText(scopedSources);
     logStage(
       'ensureFullText',
       `stageMs=${Date.now() - hydrateStartedAt} sources=${sources.length}`,
     );
     const prepareStartedAt = Date.now();
-    const result = annual ? this.prepareAnnual(
-      dto.query.trim(), hydratedSources, annualScope.data, annualCoverage.data, dto.indicatorIds,
-    ) : await this.prepare(
-      dto.query.trim(),
-      hydratedSources,
-      dto.indicatorIds,
-      context,
-    );
+    const result = annual
+      ? this.prepareAnnual(
+          dto.query.trim(),
+          hydratedSources,
+          annualScope.data,
+          annualCoverage.data,
+          dto.indicatorIds,
+        )
+      : await this.prepare(
+          dto.query.trim(),
+          hydratedSources,
+          dto.indicatorIds,
+          context,
+        );
     logStage(
       'prepare',
       `stageMs=${Date.now() - prepareStartedAt} status=${result.status}`,
@@ -298,8 +340,12 @@ export class AnalysisSessionService {
     if (mapping?.success) {
       result.tableMapping = mapping.data;
       const source = sources.find((item) => item.id === mapping.data.sourceId)!;
-      result.tableMappingSourceVersion = typeof source.metadata?.checksum === 'string'
-        ? source.metadata.checksum : createHash('sha256').update(JSON.stringify(source.structuredData)).digest('hex');
+      result.tableMappingSourceVersion =
+        typeof source.metadata?.checksum === 'string'
+          ? source.metadata.checksum
+          : createHash('sha256')
+              .update(JSON.stringify(source.structuredData))
+              .digest('hex');
     }
     const session = await this.prisma.analysisSession.create({
       data: {
@@ -345,58 +391,141 @@ export class AnalysisSessionService {
     const summaries: SourceSummary[] = [];
     for (const source of sources) {
       const start = observations.length;
-      if (source.metadata?.annualSnapshot === true && Array.isArray(source.structuredData)) {
+      if (
+        source.metadata?.annualSnapshot === true &&
+        Array.isArray(source.structuredData)
+      ) {
         structuredValues(source.structuredData).forEach((row, rowIndex) => {
-          if (row.verification !== 'verified' || typeof row.value !== 'number' || !Number.isFinite(row.value)) return;
-          const metric = scope.metrics.find((code) => code === row.indicatorCode);
-          if (!metric || typeof row.unit !== 'string' ||
-              !coverage.cells.some((cell) => cell.metric === metric && cell.entity === row.entity &&
-                cell.year === row.year && cell.status === 'verified' && cell.value === row.value && cell.unit === row.unit)) return;
+          if (
+            row.verification !== 'verified' ||
+            typeof row.value !== 'number' ||
+            !Number.isFinite(row.value)
+          )
+            return;
+          const metric = scope.metrics.find(
+            (code) => code === row.indicatorCode,
+          );
+          if (
+            !metric ||
+            typeof row.unit !== 'string' ||
+            !coverage.cells.some(
+              (cell) =>
+                cell.metric === metric &&
+                cell.entity === row.entity &&
+                cell.year === row.year &&
+                cell.status === 'verified' &&
+                cell.value === row.value &&
+                cell.unit === row.unit,
+            )
+          )
+            return;
           const id = `annual:${metric}:${row.unit}`;
           if (selected.size && !selected.has(id)) return;
           const name = annualMetricLabels[metric];
           const indicator = indicators.get(id);
-          if (!indicator) indicators.set(id, { id, code: metric, name, unit: row.unit, definition: name, mappedSourceIds: [source.id] });
-          else if (!indicator.mappedSourceIds.includes(source.id)) indicator.mappedSourceIds.push(source.id);
+          if (!indicator)
+            indicators.set(id, {
+              id,
+              code: metric,
+              name,
+              unit: row.unit,
+              definition: name,
+              mappedSourceIds: [source.id],
+            });
+          else if (!indicator.mappedSourceIds.includes(source.id))
+            indicator.mappedSourceIds.push(source.id);
           rows.push({ ...row, __source: source.title, __sourceId: source.id });
           observations.push({
-            sourceId: source.id, source: source.title, indicatorId: id, indicatorCode: metric, indicatorName: name,
-            value: row.value, originalValue: row.originalValue ?? row.value,
-            originalUnit: typeof row.originalUnit === 'string' ? row.originalUnit : row.unit,
-            unit: row.unit, period: String(row.year), entity: String(row.entity),
-            normalizationStatus: 'same', normalizedValue: row.value,
+            sourceId: source.id,
+            source: source.title,
+            indicatorId: id,
+            indicatorCode: metric,
+            indicatorName: name,
+            value: row.value,
+            originalValue: row.originalValue ?? row.value,
+            originalUnit:
+              typeof row.originalUnit === 'string'
+                ? row.originalUnit
+                : row.unit,
+            unit: row.unit,
+            period: String(row.year),
+            entity: String(row.entity),
+            normalizationStatus: 'same',
+            normalizedValue: row.value,
             citation: { rowIndex, field: 'value' },
           });
         });
       }
       const included = observations.slice(start);
       summaries.push({
-        id: source.id, title: source.title, origin: source.origin,
+        id: source.id,
+        title: source.title,
+        origin: source.origin,
         capability: included.length ? 'structured' : 'reference-only',
-        rowCount: included.length, observationCount: included.length,
+        rowCount: included.length,
+        observationCount: included.length,
         indicatorNames: [...new Set(included.map((row) => row.indicatorName))],
-        message: included.length ? `使用检索已核验的 ${included.length} 条数值。` : '当前来源没有纳入年度核验的数值。',
+        message: included.length
+          ? `使用检索已核验的 ${included.length} 条数值。`
+          : '当前来源没有纳入年度核验的数值。',
       });
     }
     const selectedCells = coverage.cells.map((cell) => {
-      if (cell.status !== 'verified' || observations.some((row) =>
-          row.entity === cell.entity && row.period === String(cell.year) && row.indicatorCode === cell.metric &&
-          row.value === cell.value && row.unit === cell.unit)) return cell;
-      return { entity: cell.entity, year: cell.year, metric: cell.metric, status: 'missing' as const, sourceUrls: [] };
+      if (
+        cell.status !== 'verified' ||
+        observations.some(
+          (row) =>
+            row.entity === cell.entity &&
+            row.period === String(cell.year) &&
+            row.indicatorCode === cell.metric &&
+            row.value === cell.value &&
+            row.unit === cell.unit,
+        )
+      )
+        return cell;
+      return {
+        entity: cell.entity,
+        year: cell.year,
+        metric: cell.metric,
+        status: 'missing' as const,
+        sourceUrls: [],
+      };
     });
-    const verified = selectedCells.filter((cell) => cell.status === 'verified').length;
+    const verified = selectedCells.filter(
+      (cell) => cell.status === 'verified',
+    ).length;
     const selectedCoverage: AnnualCoverage = {
-      cells: selectedCells, expected: coverage.expected, verified,
-      status: verified === coverage.expected ? 'complete' : verified ? 'partial' : 'unavailable',
+      cells: selectedCells,
+      expected: coverage.expected,
+      verified,
+      status:
+        verified === coverage.expected
+          ? 'complete'
+          : verified
+            ? 'partial'
+            : 'unavailable',
     };
     return {
-      pipelineVersion: 14, query, status: selectedCoverage.status === 'complete' ? 'ready' : 'partial',
-      coverage: selectedCoverage, selectedSourceIds: sources.map((source) => source.id),
+      pipelineVersion: 14,
+      query,
+      status: selectedCoverage.status === 'complete' ? 'ready' : 'partial',
+      coverage: selectedCoverage,
+      selectedSourceIds: sources.map((source) => source.id),
       preferredIndicatorIds: [...indicators.keys()],
-      queryDimensions: { entities: scope.entities.map((item) => item.name), periods: scope.years.map(String), preferredIndicatorCodes: scope.metrics },
-      sources: summaries, availableIndicators: [...indicators.values()], rows, observations,
+      queryDimensions: {
+        entities: scope.entities.map((item) => item.name),
+        periods: scope.years.map(String),
+        preferredIndicatorCodes: scope.metrics,
+      },
+      sources: summaries,
+      availableIndicators: [...indicators.values()],
+      rows,
+      observations,
       summary: summarizeObservations(observations),
-      warnings: verified < coverage.expected ? [`所选来源覆盖 ${verified} / ${coverage.expected} 项，缺口留空。`] : [],
+      warnings:
+        verified < coverage.expected
+          ? [`所选来源覆盖 ${verified} / ${coverage.expected} 项，缺口留空。`]
+          : [],
     };
   }
 
@@ -477,8 +606,16 @@ export class AnalysisSessionService {
           query: session.query,
           status: session.status,
           sources: (session.sources ?? [])
-            .filter((source) => !presentation.sourceIds || presentation.sourceIds.includes(source.id))
-            .map((source) => ({ id: source.id, title: source.title, observationCount: source.observationCount })),
+            .filter(
+              (source) =>
+                !presentation.sourceIds ||
+                presentation.sourceIds.includes(source.id),
+            )
+            .map((source) => ({
+              id: source.id,
+              title: source.title,
+              observationCount: source.observationCount,
+            })),
         },
       );
     }
@@ -1256,10 +1393,30 @@ export class AnalysisSessionService {
     const summaries: SourceSummary[] = [];
     const indicatorSources = new Map<string, Set<string>>();
     const observationCounts = new Map<string, number>();
-    const uploadedIndicators = new Map<string, Omit<IndicatorOption, 'mappedSourceIds'>>();
+    const uploadedIndicators = new Map<
+      string,
+      Omit<IndicatorOption, 'mappedSourceIds'>
+    >();
     let truncatedSources = 0;
+    const tableRecognitionWarnings: string[] = [];
     for (const source of sources) {
-      const values = structuredValues(source.structuredData);
+      let values = structuredValues(source.structuredData);
+      if (source.origin === 'upload' && !source.metadata?.tableMapping && values.length && typeof this.chat.identifyUploadedTable === 'function' && this.chat.isReady()) {
+        try {
+          const fields = [...new Set(values.flatMap((row) => Object.keys(row)))].filter((field) => !field.startsWith('__'));
+          const plan = await this.chat.identifyUploadedTable(query, fields, values.slice(0, 12));
+          if (!plan || typeof plan !== 'object') throw new Error('invalid plan');
+          const candidate = plan as { entityField?: unknown; periodField?: unknown; unitField?: unknown; valueFields?: unknown };
+          const entity = typeof candidate.entityField === 'string' && fields.includes(candidate.entityField) ? candidate.entityField : '';
+          const period = typeof candidate.periodField === 'string' && fields.includes(candidate.periodField) ? candidate.periodField : '';
+          const measures = Array.isArray(candidate.valueFields) ? candidate.valueFields.filter((field): field is string => typeof field === 'string' && fields.includes(field) && field !== entity && field !== period) : [];
+          if (!entity || !period || !measures.length) throw new Error('missing fields');
+          const unit = typeof candidate.unitField === 'string' && fields.includes(candidate.unitField) ? candidate.unitField : '';
+          values = values.map((row) => ({ ...Object.fromEntries(Object.entries(row).filter(([key]) => key.startsWith('__'))), entity: row[entity], year: row[period], ...(unit ? { unit: row[unit] } : {}), ...Object.fromEntries(measures.map((field) => [field, row[field]])) }));
+        } catch {
+          tableRecognitionWarnings.push(`「${source.title}」的大模型表格识别未完成，已保留原始解析结果，请核对字段和数据。`);
+        }
+      }
       const versionId =
         source.metadata?.datasetVersionId ??
         source.metadata?.structuredDatasetVersionId;
@@ -1377,19 +1534,30 @@ export class AnalysisSessionService {
             );
           }
           if (
-            (source.origin === 'upload' || source.metadata?.provider === 'site-navigation') &&
+            (source.origin === 'upload' ||
+              source.metadata?.provider === 'site-navigation') &&
             /^(xlsx?|csv|json)$/.test(String(source.metadata?.format ?? '')) &&
             !inferredIndicator &&
             !matchedMappings.length
           ) {
             const dimensions = periodAndEntity(value);
             for (const cell of uploadedNumericCells(value, dimensions.period)) {
-              const name = source.metadata?.tableMapping === undefined ? cell.label
-                : (source.metadata.tableMapping as ResearchTableMapping).label;
+              const name =
+                source.metadata?.tableMapping === undefined
+                  ? cell.label
+                  : (source.metadata.tableMapping as ResearchTableMapping)
+                      .label;
               const unit = cell.unit ?? '未标注';
-              const prefix = source.origin === 'upload' ? 'uploaded' : 'downloaded';
+              const prefix =
+                source.origin === 'upload' ? 'uploaded' : 'downloaded';
               const code = `${prefix}:${JSON.stringify([source.id, value.__sheet ?? '', name, unit])}`;
-              uploadedIndicators.set(code, { id: code, code, name, unit, definition: '来自原始表格的数值字段' });
+              uploadedIndicators.set(code, {
+                id: code,
+                code,
+                name,
+                unit,
+                definition: '来自原始表格的数值字段',
+              });
               uploadedNames.add(name);
               indicatorSources.set(code, new Set([source.id]));
               observations.push({
@@ -1405,11 +1573,20 @@ export class AnalysisSessionService {
                 ...dimensions,
                 period: cell.period,
                 citation: {
-                  rowIndex: typeof value.__originalRow === 'number' ? value.__originalRow : rowIndex,
-                  field: typeof value.__originalField === 'string' ? value.__originalField : cell.field,
+                  rowIndex:
+                    typeof value.__originalRow === 'number'
+                      ? value.__originalRow
+                      : rowIndex,
+                  field:
+                    typeof value.__originalField === 'string'
+                      ? value.__originalField
+                      : cell.field,
                 },
               });
-              observationCounts.set(source.id, (observationCounts.get(source.id) ?? 0) + 1);
+              observationCounts.set(
+                source.id,
+                (observationCounts.get(source.id) ?? 0) + 1,
+              );
             }
           }
         });
@@ -1471,7 +1648,9 @@ export class AnalysisSessionService {
               mappedNames.push(indicator.name);
           });
         }
-        mappedNames.push(...[...uploadedNames].filter((name) => !mappedNames.includes(name)));
+        mappedNames.push(
+          ...[...uploadedNames].filter((name) => !mappedNames.includes(name)),
+        );
         summaries.push({
           id: source.id,
           title: source.title,
@@ -1642,15 +1821,32 @@ export class AnalysisSessionService {
         (indicatorOrder.get(right.id) ?? 999),
     );
     const observedCatalogIndicators = allInferredIndicators.filter(
-      (indicator) => indicatorSources.has(indicator.id) &&
+      (indicator) =>
+        indicatorSources.has(indicator.id) &&
         !indicators.some((item) => item.id === indicator.id),
     );
-    const availableIndicators = [...indicators, ...observedCatalogIndicators, ...uploadedIndicators.values()].map((indicator) => ({
+    const availableIndicators = [
+      ...indicators,
+      ...observedCatalogIndicators,
+      ...uploadedIndicators.values(),
+    ].map((indicator) => ({
       ...indicator,
       mappedSourceIds: [...(indicatorSources.get(indicator.id) ?? new Set())],
     }));
-    const normalizedObservations = observations.map((observation) =>
+    const allNormalizedObservations = observations.map((observation) =>
       normalizeObservation(observation),
+    );
+    const uploadIds = new Set(
+      sources
+        .filter((source) => source.origin === 'upload')
+        .map((source) => source.id),
+    );
+    const normalizedObservations = allNormalizedObservations.filter(
+      (item) =>
+        !uploadIds.has(item.sourceId) ||
+        !dimensionHints.periods.length ||
+        !item.period ||
+        dimensionHints.periods.includes(item.period),
     );
     // The detail table and exports must use the same values as charts.
     const normalizedRows = rows.map((row) => {
@@ -1716,27 +1912,52 @@ export class AnalysisSessionService {
           source.capability !== 'structured' && source.observationCount === 0,
       )
       .map((source) => `「${source.title}」${source.message}`);
-    const coverageEntities = [...new Map(
-      (queryPlan.regions?.length ? queryPlan.regions : dimensionHints.entities)
-        .map((entity) => [researchEntityKey(entity), entity]),
-    )];
+    warnings.push(...tableRecognitionWarnings);
+    for (const source of sources.filter((item) => item.origin === 'upload')) {
+      const periods = [
+        ...new Set(
+          allNormalizedObservations
+            .filter((item) => item.sourceId === source.id)
+            .map((item) => item.period)
+            .filter((item): item is string => Boolean(item)),
+        ),
+      ];
+      if (
+        periods.length &&
+        dimensionHints.periods.length &&
+        !periods.some((period) => dimensionHints.periods.includes(period))
+      )
+        warnings.push(
+          `「${source.title}」数据年份为 ${periods.join('、')}，与问题要求的 ${dimensionHints.periods.join('、')} 不符，不能用于该年份排名。`,
+        );
+    }
+    const coverageEntities = [
+      ...new Map(
+        (queryPlan.regions?.length
+          ? queryPlan.regions
+          : dimensionHints.entities
+        ).map((entity) => [researchEntityKey(entity), entity]),
+      ),
+    ];
     const missingTargets = extractionCatalog.flatMap((indicator) =>
-      (coverageEntities.length ? coverageEntities : [['', '']]).flatMap(([entityKey, entity]) =>
-        dimensionHints.periods
-          .filter(
-            (period) =>
-              !normalizedObservations.some(
-                (item) =>
-                  item.indicatorCode === indicator.code &&
-                  item.period?.match(/[12]\d{3}/)?.[0] === period &&
-                  (!entityKey || researchEntityKey(item.entity ?? '') === entityKey) &&
-                  item.value != null,
-              ),
-          )
-          .map(
-            (period) =>
-              `${indicator.name}${entity ? ` × ${entity}` : ''} × ${period}`,
-          ),
+      (coverageEntities.length ? coverageEntities : [['', '']]).flatMap(
+        ([entityKey, entity]) =>
+          dimensionHints.periods
+            .filter(
+              (period) =>
+                !normalizedObservations.some(
+                  (item) =>
+                    item.indicatorCode === indicator.code &&
+                    item.period?.match(/[12]\d{3}/)?.[0] === period &&
+                    (!entityKey ||
+                      researchEntityKey(item.entity ?? '') === entityKey) &&
+                    item.value != null,
+                ),
+            )
+            .map(
+              (period) =>
+                `${indicator.name}${entity ? ` × ${entity}` : ''} × ${period}`,
+            ),
       ),
     );
     const incompleteSources = extractionResults.filter(
@@ -1842,7 +2063,7 @@ export class AnalysisSessionService {
       `totalMs=${Date.now() - prepareStartedAt} observations=${normalizedObservations.length}`,
     );
     return {
-      pipelineVersion: 14,
+      pipelineVersion: 15,
       query,
       status:
         usableCount &&
@@ -1977,31 +2198,65 @@ function structuredValues(value: unknown): Record<string, unknown>[] {
   );
 }
 
-function applyResearchTableMapping(source: SourceEntity, mapping: ResearchTableMapping): SourceEntity {
-  if (source.origin !== 'upload' &&
-      !(source.origin === 'exa' && source.metadata?.provider === 'site-navigation'))
+function applyResearchTableMapping(
+  source: SourceEntity,
+  mapping: ResearchTableMapping,
+): SourceEntity {
+  if (
+    source.origin !== 'upload' &&
+    !(
+      source.origin === 'exa' && source.metadata?.provider === 'site-navigation'
+    )
+  )
     throw new BadRequestException('表格映射仅适用于上传或下载的数据表。');
   const rows = structuredValues(source.structuredData);
   const mapped = rows.flatMap((row, rowIndex) => {
-    if (mapping.sheet && mapping.sheet !== (row.__sheet ?? source.metadata?.sheet)) return [];
-    if (mapping.entityField && !Object.prototype.hasOwnProperty.call(row, mapping.entityField)) return [];
+    if (
+      mapping.sheet &&
+      mapping.sheet !== (row.__sheet ?? source.metadata?.sheet)
+    )
+      return [];
+    if (
+      mapping.entityField &&
+      !Object.prototype.hasOwnProperty.call(row, mapping.entityField)
+    )
+      return [];
     const cells = mapping.yearColumns
       ? mapping.yearColumns.map((field) => ({ field, yearText: field }))
       : [{ field: mapping.valueField!, yearText: row[mapping.yearField!] }];
     return cells.flatMap(({ field, yearText }) => {
-      const year = /^((?:19|20|21)\d{2})年?$/.exec(String(yearText ?? '').normalize('NFKC').trim())?.[1];
+      const year = /^((?:19|20|21)\d{2})年?$/.exec(
+        String(yearText ?? '')
+          .normalize('NFKC')
+          .trim(),
+      )?.[1];
       const value = row[field];
       if (!year || numericValue(value) == null) return [];
-      return [{
-        __sheet: row.__sheet, __originalRow: rowIndex,
-        __originalField: field, year,
-        entity: mapping.entityField ? row[mapping.entityField] : undefined,
-        [mapping.label + '（' + mapping.unit + '）']: value, unit: mapping.unit,
-      }];
+      return [
+        {
+          __sheet: row.__sheet,
+          __originalRow: rowIndex,
+          __originalField: field,
+          year,
+          entity: mapping.entityField ? row[mapping.entityField] : undefined,
+          [mapping.label + '（' + mapping.unit + '）']: value,
+          unit: mapping.unit,
+        },
+      ];
     });
   });
-  if (!mapped.length) throw new BadRequestException('所选列中没有可读取的年份和数值。');
-  return { ...source, structuredData: mapped, recordCount: mapped.length, metadata: { ...source.metadata, format: source.metadata?.format ?? 'json', tableMapping: mapping } };
+  if (!mapped.length)
+    throw new BadRequestException('所选列中没有可读取的年份和数值。');
+  return {
+    ...source,
+    structuredData: mapped,
+    recordCount: mapped.length,
+    metadata: {
+      ...source.metadata,
+      format: source.metadata?.format ?? 'json',
+      tableMapping: mapping,
+    },
+  };
 }
 
 function numericValue(value: unknown): number | null {
@@ -2019,25 +2274,45 @@ function sourceUnit(value: Record<string, unknown>): string | undefined {
 }
 
 function uploadedNumericCells(row: Record<string, unknown>, period?: string) {
-  const labelEntry = Object.entries(row).find(([field, label]) =>
-    /^(指标|指标名称|项目|indicator|metric)$/i.test(field) && typeof label === 'string' && label.trim(),
+  const labelEntry = Object.entries(row).find(
+    ([field, label]) =>
+      /^(指标|指标名称|项目|indicator|metric)$/i.test(field) &&
+      typeof label === 'string' &&
+      label.trim(),
   );
   return Object.entries(row).flatMap(([field, raw]) => {
-    if (/^__|^(year|date|time|period|年份|年度|时间|日期|地区代码|行政区划代码|序号|id|code|区划码|countryCode|unit|单位|地区|国家|地区编码|指标代码|city|country|region)$/i.test(field))
+    if (
+      /^__|^(year|date|time|period|年份|年度|时间|日期|地区代码|行政区划代码|序号|id|code|区划码|countryCode|unit|单位|地区|国家|地区编码|指标代码|city|country|region)$/i.test(
+        field,
+      )
+    )
       return [];
     const year = field.match(/^((?:19|20|21)\d{2})年?$/)?.[1];
-    const cellPeriod = year ?? period?.match(/^(\d{4})(?:年|[-/]\d{1,2}.*)?$/)?.[1];
+    const cellPeriod =
+      year ?? period?.match(/^(\d{4})(?:年|[-/]\d{1,2}.*)?$/)?.[1];
     if (!cellPeriod || (year && !labelEntry)) return [];
     const usesRowLabel = year || /^(value|数值|值)$/i.test(field);
-    const label = usesRowLabel && labelEntry ? String(labelEntry[1]).trim() : field;
-    const normalized = typeof raw === 'string' ? raw.normalize('NFKC').trim() : raw;
-    if (typeof normalized === 'string' && !/^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?%?$/i.test(normalized))
+    const label =
+      usesRowLabel && labelEntry ? String(labelEntry[1]).trim() : field;
+    const normalized =
+      typeof raw === 'string' ? raw.normalize('NFKC').trim() : raw;
+    if (
+      typeof normalized === 'string' &&
+      !/^[+-]?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?(?:e[+-]?\d+)?%?$/i.test(
+        normalized,
+      )
+    )
       return [];
     const number = numericValue(normalized);
     if (number == null) return [];
-    const unit = label.match(/[（(]((?:人民币)?(?:万亿|亿|百万|万|千)?(?:元|美元|人|吨)|[%％‰]|USD|CNY)[）)]$/i)?.[1]?.normalize('NFKC')
-      ?? (typeof raw === 'string' && /[%％]\s*$/.test(raw) ? '%' : undefined)
-      ?? sourceUnit(row);
+    const unit =
+      label
+        .match(
+          /[（(]((?:人民币)?(?:万亿|亿|百万|万|千)?(?:元|美元|人|吨)|[%％‰]|USD|CNY)[）)]$/i,
+        )?.[1]
+        ?.normalize('NFKC') ??
+      (typeof raw === 'string' && /[%％]\s*$/.test(raw) ? '%' : undefined) ??
+      sourceUnit(row);
     return [{ label, field, value: number, unit, period: cellPeriod }];
   });
 }
@@ -2144,7 +2419,7 @@ function periodAndEntity(value: Record<string, unknown>) {
   );
   const entityKey = Object.keys(value).find((key) =>
     /^(entity|entityName|country|countryName|region|province|city|地区|区域|省份|城市|国家|公司|主体)$/i.test(
-      key,
+      key.replace(/\s+/g, ''),
     ),
   );
   return {

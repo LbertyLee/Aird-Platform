@@ -46,6 +46,20 @@ export async function uploadResearchFile(file: File): Promise<UploadResponse> {
   return response.data;
 }
 
+export async function attachUploadedSources(
+  runId: string,
+  sourceIds: string[],
+  signal?: AbortSignal,
+): Promise<ResearchSource[]> {
+  return (
+    await http.post<ResearchSource[]>(
+      `/research/runs/${encodeURIComponent(runId)}/sources/attach-uploads`,
+      { sourceIds },
+      { signal },
+    )
+  ).data;
+}
+
 export async function addResearchSourceLink(
   runId: string,
   input: { title: string; url: string; description?: string },
