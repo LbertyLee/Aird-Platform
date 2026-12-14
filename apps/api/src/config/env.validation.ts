@@ -71,6 +71,7 @@ const environmentSchema = z.object({
   RESEARCH_CACHE_VERSION: z.string().min(1).default('v1'),
   /** Shared credential for chat, OCR, embeddings, and reranking model APIs. */
   AI_API_KEY: z.string().optional().default(''),
+  UN_POPULATION_API_TOKEN: z.string().optional().default(''),
   OPENAI_BASE_URL: optionalUrl,
   OPENAI_MODEL: z.string().default('qwen3.7-plus-2026-05-26'),
   OPENAI_TIMEOUT_MS: z.coerce

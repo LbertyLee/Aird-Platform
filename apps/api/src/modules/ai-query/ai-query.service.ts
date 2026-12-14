@@ -58,6 +58,7 @@ import { InternationalDataApiService } from '../../research/international-data-a
 import { OfficialResearchCoverage } from '../search/official-research-coverage';
 import { reportResearchProgress } from '../search/research-progress';
 import { SiteDataDiscoveryService, needsStructuredDiscovery } from '../../research/site-data-discovery.service';
+import { bilingualResearchTerms } from '../search/research-bilingual-terms';
 
 function formatOfficialRows(rows: Array<Record<string, unknown>>): string {
   return rows
@@ -511,9 +512,7 @@ export class AiQueryService {
     let evidenceCount = 0;
 
     const provider = input.provider ?? 'exa';
-    const structuredIntent = plan.metrics.length > 0 && plan.periods.some((period) =>
-      /^(?:19|20|21)\d{2}$/.test(period),
-    ) && (resolution.intent === 'metric_query' || resolution.intent === 'lookup');
+    const structuredIntent = needsStructuredDiscovery(normalized, plan);
     const webConfigured =
       provider === 'deepseek'
         ? this.exa.isConfigured(provider)
@@ -840,7 +839,10 @@ export class AiQueryService {
               const files = await this.siteDataDiscovery.discover(
                 targets.map((sourceUrl) => ({ sourceUrl })),
                 normalized,
-                { structuredIntent },
+                { structuredIntent, context: {
+                  ...plan,
+                  terms: bilingualResearchTerms(plan.metrics, sourcePlan, 'metric'),
+                } },
               ).catch(() => []);
               summary.results.push({
                 sourceId: '',
