@@ -1,5 +1,12 @@
 import type { AnnualMetric } from '@agent/contracts';
 
+/** Explicit statistical contract: stock at year-end, never sum/mean of quarters. */
+export const QEDS_EXTERNAL_DEBT = {
+  code: 'DT.DOD.DECT.CD.AR.US', sourceId: '22', catalogCode: 'external_debt_stocks_usd',
+  label: 'Gross external debt position, all sectors, all maturities, all instruments, USD',
+  unit: '美元', periodSelection: 'Q4_year_end',
+} as const;
+
 export const WORLD_BANK_INDICATORS = [
   {
     code: 'PA.NUS.FCRF',

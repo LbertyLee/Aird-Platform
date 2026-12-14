@@ -1,0 +1,772 @@
+{
+  "measuredAt": "2026-12-14T03:22:58.202Z",
+  "durationMs": 11930,
+  "coverage": {
+    "status": "complete",
+    "verified": 22,
+    "expected": 22,
+    "cells": [
+      {
+        "entity": "美国",
+        "year": 2015,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 17710435000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2016,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 18025120000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2017,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 19020976000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2018,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 19669422000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2019,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 20600666000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2020,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 21417490000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2021,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 23467324000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2022,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 24691746000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2023,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 26151134000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2024,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 27629576000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "美国",
+        "year": 2025,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 29427410000000,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2015,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1428417873560.84,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2016,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1422054923923.72,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2017,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1570190929397.81,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2018,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1516515365861.86,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2019,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1545767044964.07,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2020,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1678467213196.97,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2021,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1645684554337.34,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2022,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1537970059377.15,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2023,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1604309594721.44,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2024,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1663212643120,
+        "unit": "美元"
+      },
+      {
+        "entity": "澳大利亚",
+        "year": 2025,
+        "metric": "external_debt_stocks_usd",
+        "status": "verified",
+        "sourceUrls": [
+          "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        ],
+        "value": 1847172457395.03,
+        "unit": "美元"
+      }
+    ]
+  },
+  "trace": {
+    "rounds": [
+      {
+        "round": 1,
+        "queries": [],
+        "attempted": 1,
+        "failed": 0,
+        "hits": 0,
+        "gaps": [
+          "美国 2015 外债存量总额（现价美元）",
+          "美国 2016 外债存量总额（现价美元）",
+          "美国 2017 外债存量总额（现价美元）",
+          "美国 2018 外债存量总额（现价美元）",
+          "美国 2019 外债存量总额（现价美元）",
+          "美国 2020 外债存量总额（现价美元）",
+          "美国 2021 外债存量总额（现价美元）",
+          "美国 2022 外债存量总额（现价美元）",
+          "美国 2023 外债存量总额（现价美元）",
+          "美国 2024 外债存量总额（现价美元）",
+          "美国 2025 外债存量总额（现价美元）",
+          "澳大利亚 2015 外债存量总额（现价美元）",
+          "澳大利亚 2016 外债存量总额（现价美元）",
+          "澳大利亚 2017 外债存量总额（现价美元）",
+          "澳大利亚 2018 外债存量总额（现价美元）",
+          "澳大利亚 2019 外债存量总额（现价美元）",
+          "澳大利亚 2020 外债存量总额（现价美元）",
+          "澳大利亚 2021 外债存量总额（现价美元）",
+          "澳大利亚 2022 外债存量总额（现价美元）",
+          "澳大利亚 2023 外债存量总额（现价美元）"
+        ],
+        "verified": 0,
+        "actions": [
+          {
+            "kind": "cache",
+            "target": "结构化观测缓存",
+            "status": "取得 0 条数值"
+          }
+        ]
+      },
+      {
+        "round": 2,
+        "queries": [],
+        "attempted": 1,
+        "hits": 22,
+        "failed": 0,
+        "verified": 22,
+        "gaps": [],
+        "actions": [
+          {
+            "kind": "api",
+            "target": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22",
+            "status": "取得 22 条数值；QEDS 季度外债存量按各年 Q4 年末余额取值，未加总或换汇"
+          }
+        ]
+      }
+    ],
+    "stopReason": "sufficient"
+  },
+  "pastedCellsMatched": 22,
+  "table": [
+    {
+      "year": 2015,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 17710435000000,
+          "billionUsd": 17710.435,
+          "expectedBillion": 17710.435,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2015,
+            "sourcePeriod": "2015Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1428417873560.84,
+          "billionUsd": 1428.418,
+          "expectedBillion": 1428.418,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2015,
+            "sourcePeriod": "2015Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2016,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 18025120000000,
+          "billionUsd": 18025.12,
+          "expectedBillion": 18025.12,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2016,
+            "sourcePeriod": "2016Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1422054923923.72,
+          "billionUsd": 1422.055,
+          "expectedBillion": 1422.055,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2016,
+            "sourcePeriod": "2016Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2017,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 19020976000000,
+          "billionUsd": 19020.976,
+          "expectedBillion": 19020.976,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2017,
+            "sourcePeriod": "2017Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1570190929397.81,
+          "billionUsd": 1570.191,
+          "expectedBillion": 1570.191,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2017,
+            "sourcePeriod": "2017Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2018,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 19669422000000,
+          "billionUsd": 19669.422,
+          "expectedBillion": 19669.422,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2018,
+            "sourcePeriod": "2018Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1516515365861.86,
+          "billionUsd": 1516.515,
+          "expectedBillion": 1516.515,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2018,
+            "sourcePeriod": "2018Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2019,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 20600666000000,
+          "billionUsd": 20600.666,
+          "expectedBillion": 20600.666,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2019,
+            "sourcePeriod": "2019Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1545767044964.07,
+          "billionUsd": 1545.767,
+          "expectedBillion": 1545.767,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2019,
+            "sourcePeriod": "2019Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2020,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 21417490000000,
+          "billionUsd": 21417.49,
+          "expectedBillion": 21417.49,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2020,
+            "sourcePeriod": "2020Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1678467213196.97,
+          "billionUsd": 1678.467,
+          "expectedBillion": 1678.467,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2020,
+            "sourcePeriod": "2020Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2021,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 23467324000000,
+          "billionUsd": 23467.324,
+          "expectedBillion": 23467.324,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2021,
+            "sourcePeriod": "2021Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1645684554337.34,
+          "billionUsd": 1645.685,
+          "expectedBillion": 1645.685,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2021,
+            "sourcePeriod": "2021Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2022,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 24691746000000,
+          "billionUsd": 24691.746,
+          "expectedBillion": 24691.746,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2022,
+            "sourcePeriod": "2022Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1537970059377.15,
+          "billionUsd": 1537.97,
+          "expectedBillion": 1537.97,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2022,
+            "sourcePeriod": "2022Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2023,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 26151134000000,
+          "billionUsd": 26151.134,
+          "expectedBillion": 26151.134,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2023,
+            "sourcePeriod": "2023Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1604309594721.44,
+          "billionUsd": 1604.31,
+          "expectedBillion": 1604.31,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2023,
+            "sourcePeriod": "2023Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2024,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 27629576000000,
+          "billionUsd": 27629.576,
+          "expectedBillion": 27629.576,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2024,
+            "sourcePeriod": "2024Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1663212643120,
+          "billionUsd": 1663.213,
+          "expectedBillion": 1663.213,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2024,
+            "sourcePeriod": "2024Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    },
+    {
+      "year": 2025,
+      "rows": [
+        {
+          "code": "USA",
+          "valueUsd": 29427410000000,
+          "billionUsd": 29427.41,
+          "expectedBillion": 29427.41,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "USA",
+            "year": 2025,
+            "sourcePeriod": "2025Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        },
+        {
+          "code": "AUS",
+          "valueUsd": 1847172457395.03,
+          "billionUsd": 1847.172,
+          "expectedBillion": 1847.172,
+          "matches": true,
+          "citation": {
+            "indicator": "DT.DOD.DECT.CD.AR.US",
+            "country": "AUS",
+            "year": 2025,
+            "sourcePeriod": "2025Q4",
+            "sourceFrequency": "quarterly",
+            "sourceDatabase": "22",
+            "periodSelection": "Q4_year_end",
+            "definition": "Gross external debt position, all sectors, all maturities, all instruments, USD"
+          },
+          "sourceUrl": "https://api.worldbank.org/v2/country/USA;AUS/indicator/DT.DOD.DECT.CD.AR.US?format=json&date=2015Q4%3A2025Q4&per_page=100&source=22"
+        }
+      ]
+    }
+  ],
+  "treasury": {
+    "url": "https://ticdata.treasury.gov/resource-center/data-chart-center/tic/Documents/debta2025q4.html",
+    "status": 200,
+    "period": "as of December 31, 2025",
+    "unit": "U.S. Dollars in Millions",
+    "grossDebtMillions": "29,448,233"
+  }
+}

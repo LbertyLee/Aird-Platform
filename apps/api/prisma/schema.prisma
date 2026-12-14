@@ -1290,8 +1290,8 @@ model DatasetSchema {
 model DatasetField {
   id              String   @id @default(cuid())
   datasetSchemaId String   @map("dataset_schema_id")
-  fieldName       String   @map("field_name") @db.VarChar(128)
-  displayName     String?  @map("display_name") @db.VarChar(256)
+  fieldName       String   @map("field_name")
+  displayName     String?  @map("display_name")
   dataType        String   @map("data_type") @db.VarChar(32)
   semanticType    String?  @map("semantic_type") @db.VarChar(32)
   description     String?  @db.VarChar(512)
@@ -1307,7 +1307,7 @@ model DatasetField {
   fieldMappings IndicatorFieldMapping[]
 
   @@index([datasetSchemaId, ordinal])
-  @@index([fieldName])
+  @@index([fieldName], type: Hash)
   @@map("dataset_fields")
 }
 

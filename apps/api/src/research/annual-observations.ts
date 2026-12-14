@@ -94,7 +94,8 @@ export function readAnnualTableRows(
     const row = value as Record<string, unknown>;
     // A model may understand a date, but it may not silently turn a quarterly or
     // point-in-time series into an annual observation to close a coverage gap.
-    if (row.extractionMethod === 'model_layout' && (row.frequency !== 'annual' || row.unitAmbiguous === true)) return [];
+    if (row.extractionMethod === 'model_layout' && ((row.frequency !== 'annual' &&
+        !(row.periodSelection === 'year_end_stock' && typeof row.year === 'number' && row.sourcePeriod === row.period)) || row.unitAmbiguous === true)) return [];
     const entityName = String(
       row.entity ??
         row.region ??

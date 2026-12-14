@@ -2,7 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import ExcelJS from 'exceljs';
 import { lookup } from 'node:dns/promises';
 import { AdaptiveDataExtractionService } from './adaptive-data-extraction.service';
-import { htmlDataDocument, workbookDataDocument, documentPlanningPacket } from './adaptive-data-document';
+import { htmlDataDocument, workbookDataDocument, jsonDataDocument, documentPlanningPacket } from './adaptive-data-document';
 import { SiteDataDiscoveryService } from './site-data-discovery.service';
 import { DocumentParserService } from './document-parser.service';
 import type { DeepSeekChatService } from '../infrastructure/ai/deepseek-chat.service';
@@ -172,4 +172,51 @@ it('does not cross private public-suffix tenants on redirects', async () => {
   const service = new SiteDataDiscoveryService({} as DocumentParserService, new ConfigService());
   expect(await service.discover([{ sourceUrl: 'https://agency.github.io/data.csv' }], 'annual data')).toEqual([]);
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('lets the model select nested JSON fields, blank-ISO fallback and Q4 stock selection across countries', async () => {
+  const { chat, adaptive } = setup();
+  const payload = [{ sourceid: '22' }, [
+    { countryiso3code: '', country: { id: 'AUS' }, indicator: { value: 'Gross external debt position, USD' }, date: '2025Q4', value: 180 },
+    { countryiso3code: '', country: { id: 'USA' }, indicator: { value: 'Gross external debt position, USD' }, date: '2025Q4', value: 2900 },
+    { countryiso3code: '', country: { id: 'USA' }, indicator: { value: 'Gross external debt position, USD' }, date: '2025Q3', value: 2800 },
+  ]];
+  const document = jsonDataDocument(payload);
+  expect(document.grids[0].rows[0]).toEqual(['countryiso3code', 'country.id', 'indicator.value', 'date', 'value']);
+  chat.planDataDocument.mockResolvedValue({ series: ['AUS', 'USA'].map((code, i) => ({
+    tableId: 'json:0', axis: 'column', valueIndex: 5, start: 2, end: 4, periodIndex: 4,
+    entityCode: code, entityIndex: 2, entityRef: `json:0:r${i + 2}:c2`, metricCode: 'external_debt_stocks_usd',
+    metricIndex: 3, metricRef: 'json:0:r2:c3', unitRef: 'json:0:r2:c3', frequency: 'quarterly',
+    frequencyRef: 'json:0:r2:c4', annualSelection: 'year_end_stock', measureTypeRef: 'json:0:r2:c3',
+  })), linkIds: [], reason: '从嵌套国家字段读代码，取Q4存量原值' });
+  const result = await adaptive.fromBuffer(Buffer.from(JSON.stringify(payload)), 'api.json', 'application/json',
+    'https://stats.gov.au/api', 'external debt 2025', { allowYearEndStock: true,
+      metricCodes: [{ code: 'external_debt_stocks_usd', label: '外债存量' }],
+      entityCodes: [{ code: 'AUS', name: '澳大利亚' }, { code: 'USA', name: '美国' }] }, Date.now() + 1000, { calls: 1 });
+  expect(result?.rows.map((row) => [row.countryCode, row.year, row.value, row.unit])).toEqual([
+    ['AUS', 2025, 180, '美元'], ['USA', 2025, 2900, '美元'],
+  ]);
+  expect(result?.rows[1]).toMatchObject({ sourcePeriod: '2025Q4', frequency: 'quarterly', periodSelection: 'year_end_stock',
+    citation: { entityRef: 'json:0:r3:c2', periodRef: 'json:0:r3:c4', valueRef: 'json:0:r3:c5' } });
+  const scope = { version: 1 as const, entities: [{ kind: 'country' as const, code: 'AUS', name: '澳大利亚' },
+    { kind: 'country' as const, code: 'USA', name: '美国' }], years: [2025], metrics: ['external_debt_stocks_usd' as const], sources: [], sourcePolicy: 'prefer' as const };
+  expect(readAnnualTableRows(scope, result?.rows, 'https://stats.gov.au/api')).toHaveLength(2);
+});
+
+it('uses the same JSON extraction path for unfamiliar field names and refuses year-end flow aggregation', async () => {
+  const { chat, adaptive } = setup();
+  const document = jsonDataDocument({ unusualEnvelope: { observationsV9: [
+    { geography: { reportingArea: 'AUS' }, fiscalStamp: 'Q4 2025', measurement: 80,
+      definition: 'Hospital beds outstanding', unitText: 'beds' },
+  ] } });
+  const series = { tableId: 'json:0', axis: 'column', valueIndex: 3, start: 2, end: 2, periodIndex: 2,
+    entityIndex: 1, entityCode: 'AUS', entityRef: 'json:0:r2:c1', metricCode: 'hospital_beds',
+    metricRef: 'json:0:r2:c4', unitRef: 'json:0:r2:c5', frequency: 'quarterly', frequencyRef: 'json:0:r2:c2',
+    annualSelection: 'year_end_stock', measureTypeRef: 'json:0:r2:c4' };
+  chat.planDataDocument.mockResolvedValue({ series: [series], linkIds: [], reason: '床位存量' });
+  const result = await adaptive.analyze(document, 'hospital beds 2025', { allowYearEndStock: true }, Date.now() + 1000, { calls: 1 });
+  expect(result.rows[0]).toMatchObject({ year: 2025, value: 80, unit: 'beds' });
+  expect((await adaptive.analyze(document, 'hospital beds', {}, Date.now() + 1000, { calls: 1 })).rows).toHaveLength(0);
+  document.grids[0].rows[1][3] = 'Quarterly revenue flow';
+  expect((await adaptive.analyze(document, 'revenue', { allowYearEndStock: true }, Date.now() + 1000, { calls: 1 })).rows).toHaveLength(0);
 });

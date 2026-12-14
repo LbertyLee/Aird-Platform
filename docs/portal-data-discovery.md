@@ -66,3 +66,11 @@ node -r ts-node/register/transpile-only scripts/probe-adaptive-data.cjs "https:/
 ```
 
 该脚本调用真实配置的模型及公开来源，只输出提取结果和诊断，不写应用数据库。
+
+## JSON字段自适配与显式年末存量选择
+
+2026-12-14：模型布局提取已覆盖 JSON 原始响应，保留任意包装层、嵌套字段路径和元数据，模型不必使用固定的 `countryiso3code/year/value` 字段名。`entityIndex/metricIndex/unitIndex/periodIndex/valueIndex` 选择实际字段位置，混合国家/指标数组逐行筛选，空 `countryiso3code` 可以改用有值的 `country.id`。新增测试使用不同的包装层、国家字段和期间字段验证同一流程；没有新增这些字段的站点白名单。
+
+年度检索可明确允许模型声明 `annualSelection=year_end_stock`，但必须提供原文存量定义的 `measureTypeRef`，并保持原始季度/月度频率、期间和单元格引用。执行器只选取 Q4/12 月期末标签，不能对季度求和、平均，也不能用 Q3 代替缺失的 Q4。流量、增速、比率或无存量定义证据的序列拒绝此操作。保留现有四位年度校验，同时允许有完整存量选取说明的年度比较值。模型 JSON 的分页未经遍历时 `paginationComplete=false`，不声称全接口记录都已取完。
+
+另补齐世界银行已核实的官方 QEDS SDDS 契约：IDS 年度指标 `DT.DOD.DECT.CD` 缺项时，用 source=22 的 `DT.DOD.DECT.CD.AR.US` 补查 Q4 存量。原指标代码、国家、单位、季度和选取规则保留在年度观测引用中；原有 IDS 值不覆盖，其他指标不触发该补查，来源限制继续有效。该已知官方接口路径不依赖模型密钥。实测及完整 CSV 见 `docs/diagnostics/qeds-year-end-comparison.md`。

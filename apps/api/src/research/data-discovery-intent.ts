@@ -8,6 +8,7 @@ export type DataDiscoveryContext = {
   terms?: string[];
   metricCodes?: Array<{ code: string; label: string; unit?: string }>;
   entityCodes?: Array<{ code: string; name: string }>;
+  allowYearEndStock?: boolean;
 };
 
 /** Detect requests for observations using task structure, not a list of subjects. */

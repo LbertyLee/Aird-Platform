@@ -77,6 +77,43 @@ export function workbookDataDocument(workbook: ExcelJS.Workbook): DataDocument {
   }
   return document;
 }
+
+/** Preserve arbitrary JSON field paths; no country/date/value key whitelist. */
+export function jsonDataDocument(payload: unknown): DataDocument {
+  const document: DataDocument = { grids: [], text: {}, links: [], truncated: false };
+  let cells = 0;
+  const scalar = (value: unknown): string => value == null ? '' : String(value).slice(0, 2000);
+  const flatten = (value: unknown, prefix = '', depth = 0): Record<string, string> => {
+    if (depth > 8 || !value || typeof value !== 'object' || Array.isArray(value)) return { [prefix || 'value']: scalar(value) };
+    return Object.fromEntries(Object.entries(value).slice(0, 200).flatMap(([key, item]) =>
+      Object.entries(flatten(item, prefix ? `${prefix}.${key}` : key, depth + 1))));
+  };
+  const walk = (value: unknown, path: string, depth: number) => {
+    if (depth > 10 || document.grids.length >= 16 || cells >= 100_000) { document.truncated = true; return; }
+    if (Array.isArray(value)) {
+      if (value.length && value.every((item) => item && typeof item === 'object' && !Array.isArray(item))) {
+        const objects = value.slice(0, 4999).map((item) => flatten(item));
+        const columns = [...new Set(objects.flatMap((row) => Object.keys(row)))].slice(0, 200);
+        const rows = [columns];
+        for (const row of objects) {
+          if (cells + columns.length > 100_000) { document.truncated = true; break; }
+          rows.push(columns.map((column) => row[column] ?? '')); cells += columns.length;
+        }
+        const id = `json:${document.grids.length}`;
+        document.grids.push({ id, rows });
+        document.text[`path:${id}`] = path;
+        if (value.length > objects.length) document.truncated = true;
+      } else value.slice(0, 32).forEach((item, i) => walk(item, `${path}[${i}]`, depth + 1));
+    } else if (value && typeof value === 'object') {
+      for (const [key, item] of Object.entries(value).slice(0, 200)) {
+        if (item && typeof item === 'object') walk(item, `${path}.${key}`, depth + 1);
+        else if (Object.keys(document.text).length < 80) document.text[`json-meta:${Object.keys(document.text).length}`] = `${path}.${key}: ${scalar(item)}`;
+      }
+    }
+  };
+  walk(payload, '$', 0);
+  return document;
+}
 export function cellReference(grid: string, row: number, column: number): string {
   return `${grid}:r${row}:c${column}`;
 }

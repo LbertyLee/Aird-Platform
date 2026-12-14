@@ -1,4 +1,4 @@
-import { WORLD_BANK_INDICATORS } from './world-bank-indicators';
+import { WORLD_BANK_INDICATORS, QEDS_EXTERNAL_DEBT } from './world-bank-indicators';
 import { Injectable, Logger } from '@nestjs/common';
 import type { ResearchQueryPlan } from '@agent/contracts';
 import { periodsFromRecentYearPhrase } from '../common/utils/recent-years';
@@ -31,6 +31,8 @@ interface WorldBankObservation {
   sourceUrl?: string;
   retrievedAt?: string;
   cacheHit?: boolean;
+  sourceLastUpdated?: string;
+  sourceDatabase?: string;
 }
 
 const REQUEST_TIMEOUT_MS = 8_000;
@@ -63,6 +65,14 @@ export function worldBankObservationUrl(
     'per_page',
     String(Math.max(100, countries.length * (end - start + 1))),
   );
+  return url;
+}
+
+export function worldBankYearEndDebtUrl(countries: string[], start: number, end: number) {
+  const url = worldBankObservationUrl(countries, QEDS_EXTERNAL_DEBT.code, start, end);
+  url.searchParams.set('source', QEDS_EXTERNAL_DEBT.sourceId);
+  url.searchParams.set('date', `${start}Q4:${end}Q4`);
+  url.searchParams.set('per_page', String(Math.max(100, countries.length * ((end - start) * 4 + 1))));
   return url;
 }
 
@@ -300,6 +310,49 @@ export class WorldBankDataService {
         );
       }
     });
+    // IDS does not cover every reporting economy. QEDS is a separate official
+    // database and code; a successful IDS request with null values is a gap too.
+    if (indicators.some((indicator) => indicator.catalogCode === QEDS_EXTERNAL_DEBT.catalogCode)) {
+      const covered = new Set(datasets.flatMap((dataset) => dataset.structuredData)
+        .filter((row) => row.catalogIndicatorCode === QEDS_EXTERNAL_DEBT.catalogCode)
+        .map((row) => `${row.countryCode}/${row.year}`));
+      const missingCountries = countries.filter((country) =>
+        Array.from({ length: end - start + 1 }, (_, i) => start + i).some((year) => !covered.has(`${country}/${year}`)));
+      if (missingCountries.length) {
+        const url = worldBankYearEndDebtUrl(missingCountries, start, end);
+        if (allowSource(url.href)) {
+          try {
+            // Quarterly periods bypass the annual per-cell cache. Do not store
+            // Q4 records in annual IDS keys or turn missing Q4 into Q3 estimates.
+            const observations = await this.requestObservations(url);
+            const rows = observations.flatMap((item): Array<Record<string, unknown>> => {
+              const country = item.countryiso3code || item.country?.id || '';
+              const period = /^(\d{4})Q4$/.exec(item.date ?? '');
+              const year = period ? Number(period[1]) : NaN;
+              if (!period || year < start || year > end || !missingCountries.includes(country) ||
+                  covered.has(`${country}/${year}`) || item.indicator?.id !== QEDS_EXTERNAL_DEBT.code ||
+                  (item.sourceDatabase != null && item.sourceDatabase !== QEDS_EXTERNAL_DEBT.sourceId) ||
+                  typeof item.value !== 'number' || !Number.isFinite(item.value) || item.value < 0) return [];
+              return [{ country: item.country?.value ?? country, countryCode: country, year,
+                indicator: item.indicator?.value ?? QEDS_EXTERNAL_DEBT.label,
+                indicatorCode: QEDS_EXTERNAL_DEBT.code, catalogIndicatorCode: QEDS_EXTERNAL_DEBT.catalogCode,
+                unit: QEDS_EXTERNAL_DEBT.unit, value: item.value, source: 'World Bank QEDS SDDS',
+                sourceUrl: url.href, sourcePeriod: item.date, sourceFrequency: 'quarterly',
+                periodSelection: QEDS_EXTERNAL_DEBT.periodSelection, sourceDatabase: QEDS_EXTERNAL_DEBT.sourceId,
+                sourceLastUpdated: item.sourceLastUpdated,
+                retrievedAt: new Date().toISOString(), cacheHit: false }];
+            });
+            if (rows.length) datasets.push({ title: 'World Bank QEDS SDDS · Gross external debt · Q4 year-end',
+              sourceUrl: url.href, structuredData: rows, textContent: JSON.stringify(rows),
+              metadata: { provider: 'world-bank-qeds-api', indicatorCode: QEDS_EXTERNAL_DEBT.code,
+                sourceDatabase: QEDS_EXTERNAL_DEBT.sourceId, periodSelection: QEDS_EXTERNAL_DEBT.periodSelection,
+                sourceFrequency: 'quarterly', countries: missingCountries, period: `${start}-${end}` } });
+          } catch {
+            this.logger.warn('World Bank QEDS year-end supplementation unavailable; preserve annual gaps');
+          }
+        }
+      }
+    }
     if (datasets.length > 0) return datasets;
 
     return [];
@@ -448,7 +501,10 @@ export class WorldBankDataService {
           this.logger.log(
             `World Bank API recovered on attempt ${attempt}/${REQUEST_ATTEMPTS} after ${Date.now() - started}ms: ${url.pathname}`,
           );
-        return payload[1] as WorldBankObservation[];
+        return (payload[1] as WorldBankObservation[]).map((row) => ({ ...row,
+          ...(typeof payload[0]?.lastupdated === 'string' ? { sourceLastUpdated: payload[0].lastupdated } : {}),
+          ...(payload[0]?.sourceid != null ? { sourceDatabase: String(payload[0].sourceid) } : {}),
+        }));
       } catch (error) {
         this.logger.warn(
           `World Bank API attempt ${attempt}/${REQUEST_ATTEMPTS} failed after ${Date.now() - started}ms: ${url.pathname}: ${error instanceof Error ? error.message : 'unknown error'}`,

@@ -14,7 +14,8 @@ import {
   worldBankObservationUrl,
   worldBankWorkbookUrl,
 } from './world-bank-data.service';
-import { worldBankAnnualIndicator } from './world-bank-indicators';
+import type { OfficialStructuredDataset } from './world-bank-data.service';
+import { worldBankAnnualIndicator, QEDS_EXTERNAL_DEBT } from './world-bank-indicators';
 import {
   ChinaYearbookDataService,
   htmlYearbookEditions,
@@ -220,7 +221,7 @@ export class AnnualResearchService {
                 ? [(url: string) => annualSourceAllowed(scope, url)]
                 : []),
             )
-            .catch(() => []);
+            .catch((): OfficialStructuredDataset[] => []);
           const verified: AnnualRow[] = [];
           for (const dataset of datasets) {
             for (const item of dataset.structuredData) {
@@ -231,9 +232,14 @@ export class AnnualResearchService {
                 typeof item.sourceUrl === 'string'
                   ? item.sourceUrl
                   : dataset.sourceUrl;
+              const yearEndDebt = metric === QEDS_EXTERNAL_DEBT.catalogCode &&
+                item.indicatorCode === QEDS_EXTERNAL_DEBT.code &&
+                item.catalogIndicatorCode === metric && item.sourceDatabase === QEDS_EXTERNAL_DEBT.sourceId &&
+                item.sourcePeriod === `${item.year}Q4` && item.sourceFrequency === 'quarterly' &&
+                item.periodSelection === QEDS_EXTERNAL_DEBT.periodSelection;
               if (
                 !entity ||
-                item.indicatorCode !== indicator.code ||
+                (item.indicatorCode !== indicator.code && !yearEndDebt) ||
                 !missing.has(
                   JSON.stringify([entity.name, item.year, metric]),
                 ) ||
@@ -248,9 +254,13 @@ export class AnnualResearchService {
                 item.unit,
                 sourceUrl,
                 {
-                  indicator: indicator.code,
+                  indicator: item.indicatorCode,
                   country: entity.code,
                   year: item.year,
+                  ...(yearEndDebt ? { sourcePeriod: item.sourcePeriod, sourceFrequency: item.sourceFrequency,
+                    sourceDatabase: item.sourceDatabase, periodSelection: item.periodSelection,
+                    sourceLastUpdated: item.sourceLastUpdated,
+                    definition: QEDS_EXTERNAL_DEBT.label } : {}),
                 },
               );
               if (row) verified.push(row);
@@ -265,7 +275,8 @@ export class AnnualResearchService {
                   : ('api' as const),
               target: datasets[0]?.sourceUrl ?? target.href,
               status: verified.length
-                ? '取得 ' + verified.length + ' 条数值'
+                ? '取得 ' + verified.length + ' 条数值' + (datasets.some((dataset) => dataset.metadata?.provider === 'world-bank-qeds-api')
+                  ? '；QEDS 季度外债存量按各年 Q4 年末余额取值，未加总或换汇' : '')
                 : '未返回可用数值',
             },
           };
@@ -827,6 +838,7 @@ export class AnnualResearchService {
             context: { metrics: missingMetrics.map((metric) => worldBankAnnualIndicator(metric)?.label ?? annualMetricLabels[metric]),
               metricCodes: missingMetrics.map((metric) => ({ code: metric, label: annualMetricLabels[metric], unit: worldBankAnnualIndicator(metric)?.unit })),
               entityCodes: scope.entities.map((entity) => ({ code: entity.code, name: entity.name })),
+              allowYearEndStock: true,
               periods: scope.years.map(String), intent: 'metric_query' } },
         ).catch((): CreateSourceInput[] => []) : [];
         for (const file of files) {

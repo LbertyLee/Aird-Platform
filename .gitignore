@@ -14,6 +14,7 @@ coverage/
 !apps/api/src/research/site-data-discovery.service.spec.ts
 !apps/api/src/research/annual-research.service.spec.ts
 !apps/api/src/research/adaptive-data-extraction.service.spec.ts
+!apps/api/src/research/world-bank-qeds.spec.ts
 !apps/api/src/modules/search/research-retrieval-graph.spec.ts
 !apps/api/src/modules/search/search-orchestrator.service.spec.ts
 !apps/api/src/modules/analysis/analysis-visualization.spec.ts

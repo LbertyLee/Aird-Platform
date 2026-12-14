@@ -847,6 +847,11 @@ export class SearchOrchestratorService {
         : undefined;
       const answer = [
         `已核验 ${coverage.verified} / ${coverage.expected} 项年度数据。各年份的数值、来源与缺口见年度覆盖。`,
+        ...(observations.some((row) => row.citation && 'periodSelection' in row.citation && row.citation.periodSelection === 'Q4_year_end')
+          ? ['外债补充来源为世界银行 QEDS SDDS：使用各年第四季度末的全经济体外债总额（美元）。原始频率为季度，本次按年末余额比较，未对季度求和或平均。'] : []),
+        ...(observations.some((row) => row.citation && 'evidence' in row.citation && row.citation.evidence &&
+          typeof row.citation.evidence === 'object' && 'periodSelection' in row.citation.evidence && row.citation.evidence.periodSelection === 'year_end_stock')
+          ? ['部分存量指标由模型识别原始季度/月度字段并选取年末余额；各项保留原始期间与单元格引用，未对季度求和或平均。'] : []),
         ...(group ? [`${group.basis}，包括${group.members.join('、')}。`] : []),
         ...relationships,
         ...(relationships.length ? ['长期共同趋势会影响水平相关性。因果关系需要另外验证。'] : []),

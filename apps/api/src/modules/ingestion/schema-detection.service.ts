@@ -15,7 +15,6 @@ export class SchemaDetectionService {
     const keys = Object.keys(records[0]);
     const fields: DetectedField[] = keys.map((fieldName, ordinal) => {
       const samples = records
-        .slice(0, 20)
         .map((row) => row[fieldName])
         .filter((v) => v !== null && v !== undefined && v !== '');
       return {

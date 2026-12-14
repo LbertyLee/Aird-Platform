@@ -5,8 +5,9 @@ import { DeepSeekChatService } from '../infrastructure/ai/deepseek-chat.service'
 import { normalizeUnit } from '../modules/analysis/unit-normalize';
 import { readLegacyExcel } from '../modules/dataset/legacy-office';
 import type { DataDiscoveryContext } from './data-discovery-intent';
+import { countryCode } from '../common/utils/query-countries';
 import { cellReference, documentEvidence, documentPlanningPacket, htmlDataDocument,
-  workbookDataDocument, type DataDocument } from './adaptive-data-document';
+  workbookDataDocument, jsonDataDocument, type DataDocument } from './adaptive-data-document';
 
 const index = z.number().int().min(1).max(5000);
 const seriesSchema = z.object({
@@ -16,6 +17,9 @@ const seriesSchema = z.object({
   metricCode: z.string().min(1).max(128), metricRef: z.string().max(100), unitRef: z.string().max(100),
   frequency: z.enum(['annual', 'quarterly', 'monthly', 'point_in_time', 'unknown']),
   frequencyRef: z.string().max(100),
+  entityIndex: index.optional(), metricIndex: index.optional(), unitIndex: index.optional(),
+  annualSelection: z.enum(['none', 'year_end_stock']).default('none'),
+  measureTypeRef: z.string().max(100).optional(),
 });
 const planSchema = z.object({ series: z.array(seriesSchema).max(32), linkIds: z.array(z.string()).max(4), reason: z.string().max(1000) });
 export type AdaptiveBudget = { calls: number };
@@ -35,7 +39,8 @@ export class AdaptiveDataExtractionService {
     query: string, context: DataDiscoveryContext, deadline: number, budget: AdaptiveBudget, sourceTitle?: string): Promise<AdaptiveExtraction | undefined> {
     if (!this.configured || !budget.calls || Date.now() >= deadline) return undefined;
     let document: DataDocument;
-    if (/html/i.test(mime)) document = htmlDataDocument(buffer.toString('utf8'), sourceUrl);
+    if (/json/i.test(mime) || /\.json$/i.test(filename)) document = jsonDataDocument(JSON.parse(buffer.toString('utf8')));
+    else if (/html/i.test(mime)) document = htmlDataDocument(buffer.toString('utf8'), sourceUrl);
     else if (/\.xlsx?$/i.test(filename) || /spreadsheet|excel/i.test(mime)) {
       const workbook = /\.xls$/i.test(filename) ? readLegacyExcel(buffer) : new ExcelJS.Workbook();
       if (!/\.xls$/i.test(filename)) await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
@@ -83,7 +88,9 @@ export function executeDataPlan(document: DataDocument, plan: z.infer<typeof pla
   const visible = JSON.stringify(documentPlanningPacket(document, context.periods));
   for (const series of plan.series) {
     const grid = document.grids.find((item) => item.id === series.tableId);
-    const refs = [series.entityRef, series.metricRef, series.unitRef, series.frequencyRef, ...(series.periodIndex == null ? [series.periodRef ?? ''] : [])];
+    const refs = [series.entityRef, series.metricRef, series.unitRef, series.frequencyRef,
+      ...(series.annualSelection === 'year_end_stock' ? [series.measureTypeRef ?? ''] : []),
+      ...(series.periodIndex == null ? [series.periodRef ?? ''] : [])];
     if (!grid || refs.some((ref) => !evidence.has(ref) || !visible.includes(`"${ref}"`)) || series.start > series.end ||
       (context.metricCodes?.length && !context.metricCodes.some((m) => m.code === series.metricCode)) ||
       (context.entityCodes?.length && !context.entityCodes.some((e) => e.code === series.entityCode))) {
@@ -93,10 +100,16 @@ export function executeDataPlan(document: DataDocument, plan: z.infer<typeof pla
         /quarter|month|季度|月度/i.test(evidence.get(series.frequencyRef)!))) {
       errors.push(`拒绝缺少年度频率证据的序列：${series.tableId}`); continue;
     }
+    if (series.annualSelection === 'year_end_stock' && (!context.allowYearEndStock ||
+      !/存量|余额|期末|年末|\bstocks?\b|\bposition\b|\boutstanding\b/i.test(evidence.get(series.measureTypeRef!)!) ||
+      /增速|增长率|\bgrowth\b|\bratio\b|\bflows?\b|流量|比率|占比/i.test(evidence.get(series.measureTypeRef!)!))) {
+      errors.push(`拒绝缺少明确存量证据或未允许的年末选取：${series.tableId}`); continue;
+    }
     const width = Math.max(0, ...grid.rows.map((row) => row.length));
     if (series.end > (series.axis === 'column' ? grid.rows.length : width) ||
       series.valueIndex > (series.axis === 'column' ? width : grid.rows.length) ||
-      (series.periodIndex != null && series.periodIndex > (series.axis === 'column' ? width : grid.rows.length))) {
+      [series.periodIndex, series.entityIndex, series.metricIndex, series.unitIndex].some((field) =>
+        field != null && field > (series.axis === 'column' ? width : grid.rows.length))) {
       errors.push(`拒绝超出原表边界的数据区域：${series.tableId}`); continue;
     }
     for (let i = series.start; i <= series.end && rows.length < 5000; i++) {
@@ -104,22 +117,37 @@ export function executeDataPlan(document: DataDocument, plan: z.infer<typeof pla
       const periodRef = series.periodIndex == null ? series.periodRef! : cellReference(grid.id, series.axis === 'column' ? i : series.periodIndex, series.axis === 'column' ? series.periodIndex : i);
       const raw = evidence.get(valueRef)?.trim() ?? '';
       const period = evidence.get(periodRef)?.trim() ?? '';
+      const fieldRef = (field: number) => cellReference(grid.id, series.axis === 'column' ? i : field, series.axis === 'column' ? field : i);
+      const entityRef = series.entityIndex ? fieldRef(series.entityIndex) : series.entityRef;
+      if (series.entityIndex) {
+        const rawEntity = evidence.get(entityRef)?.trim() ?? '';
+        const allowed = context.entityCodes?.find((e) => e.code === series.entityCode);
+        if (rawEntity !== series.entityCode && rawEntity !== allowed?.name && countryCode(rawEntity) !== series.entityCode) continue;
+      }
+      const metricRef = series.metricIndex ? fieldRef(series.metricIndex) : series.metricRef;
+      if (series.metricIndex && evidence.get(metricRef) !== evidence.get(series.metricRef)) continue;
       if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(raw) || !period) continue;
       const key = `${series.metricCode}|${series.entityCode}|${period}|${valueRef}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const unitText = evidence.get(series.unitRef)!;
+      const unitRef = series.unitIndex ? fieldRef(series.unitIndex) : series.unitRef;
+      const unitText = evidence.get(unitRef) ?? '';
+      if (!unitText) continue;
       const originalUnit = raw.endsWith('%') ? '%' : unitText;
       const unitAmbiguous = /\$/.test(originalUnit) && !/美元|\bUSD\b|U\.?S\.?\s*(?:dollars?|\$)/i.test(originalUnit);
       // Only explicit annual labels enter the annual checker. Subannual and
       // point-in-time data remain visible without silently annualizing them.
-      const year = series.frequency === 'annual' && /^\d{4}年?$/.test(period) ? Number(period.replace(/年$/, '')) : period;
+      const yearEnd = series.annualSelection === 'year_end_stock' ? yearEndPeriod(period) : undefined;
+      if (series.annualSelection === 'year_end_stock' && yearEnd == null) continue;
+      const year = yearEnd ?? (series.frequency === 'annual' && /^\d{4}年?$/.test(period) ? Number(period.replace(/年$/, '')) : period);
       rows.push({ countryCode: series.entityCode, entityCode: series.entityCode, entity: context.entityCodes?.find((e) => e.code === series.entityCode)?.name ?? series.entityCode,
         indicatorCode: series.metricCode, indicator: context.metricCodes?.find((m) => m.code === series.metricCode)?.label ?? evidence.get(series.metricRef),
         year, period, value: Number(raw.replace(/[,%]/g, '')), unit: unitAmbiguous ? `未确认币种(${originalUnit})` : explicitUnit(originalUnit), originalUnit,
         frequency: series.frequency, unitAmbiguous, extractionMethod: 'model_layout',
-        citation: { valueRef, periodRef, metricRef: series.metricRef, entityRef: series.entityRef, unitRef: series.unitRef, frequencyRef: series.frequencyRef,
-          rawValue: raw, period, metric: evidence.get(series.metricRef), entity: evidence.get(series.entityRef), unit: unitText },
+        ...(yearEnd != null ? { periodSelection: 'year_end_stock', sourcePeriod: period } : {}),
+        citation: { valueRef, periodRef, metricRef, entityRef, unitRef, frequencyRef: series.frequencyRef,
+          ...(yearEnd != null ? { periodSelection: 'year_end_stock', measureTypeRef: series.measureTypeRef } : {}),
+          rawValue: raw, period, metric: evidence.get(metricRef), entity: evidence.get(entityRef), unit: unitText },
       });
     }
   }
@@ -133,7 +161,18 @@ function explicitUnit(text: string): string {
     const scale = /trillions?/i.test(text) ? '万亿' : /billions?/i.test(text) ? '十亿'
       : /millions?/i.test(text) ? '百万' : /thousands?/i.test(text) ? '千' : '';
     if (scale) return `${scale}美元`;
-    if (/^(?:USD|U\.?S\.?\s*(?:dollars?|\$))$/i.test(text.trim())) return '美元';
+    if (!/per\s*capita|per\s*person|%|ratio|percent|人均|每人|占比/i.test(text)) return '美元';
   }
   return normalizeUnit(text);
+}
+
+function yearEndPeriod(period: string): number | undefined {
+  // This is execution of a declared stock-selection operation, not a field-name
+  // adapter. The model identifies the source period column independently.
+  const normalized = period.normalize('NFKC').trim();
+  const quarter = /^(\d{4})\s*[- /]?\s*Q4$/i.exec(normalized) ?? /^Q4\s*[- /]?\s*(\d{4})$/i.exec(normalized)
+    ?? /^(\d{4})年?\s*第?4季度$/.exec(normalized);
+  if (quarter) return Number(quarter[1]);
+  const date = /^(\d{4})-12-(?:01|31)(?:T.*)?$/.exec(normalized);
+  return date ? Number(date[1]) : undefined;
 }

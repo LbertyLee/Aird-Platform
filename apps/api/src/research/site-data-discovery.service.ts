@@ -211,10 +211,13 @@ export class SiteDataDiscoveryService {
       const responseMime = response.headers.get('content-type');
       const filename = downloadFileName(url, response.headers);
       const mimeType = !responseMime || responseMime.includes('octet-stream') ? mimeFromUrl(filename) : responseMime;
+      const modeled = this.adaptiveEnabled && budget && this.adaptive?.configured
+        ? await this.adaptive.fromBuffer(response.buffer, filename, mimeType, url, query, context ?? {}, deadline, budget, sourceTitle)
+          .catch(() => undefined) : undefined;
       let buffer = response.buffer;
       const pageUrls = [url];
       let paginationComplete = true;
-      if (mimeType.includes('json')) {
+      if (mimeType.includes('json') && !modeled?.rows.length) {
         let payload: unknown = JSON.parse(buffer.toString('utf8'));
         const rows = portalJsonRows(payload);
         if (!rows.length) return undefined;
@@ -245,9 +248,6 @@ export class SiteDataDiscoveryService {
         if (!next && portalHasMoreRecords(payload, rows.length)) paginationComplete = false;
         buffer = Buffer.from(JSON.stringify(rows));
       }
-      const modeled = this.adaptiveEnabled && budget && this.adaptive?.configured
-        ? await this.adaptive.fromBuffer(buffer, filename, mimeType, url, query, context ?? {}, deadline, budget, sourceTitle)
-          .catch(() => undefined) : undefined;
       const parsed = modeled?.rows.length ? {
         storageType: 'structured' as const, structuredData: modeled.rows, recordCount: modeled.rows.length,
         textContent: JSON.stringify(modeled.rows), metadata: { format: 'model-layout' },
@@ -274,7 +274,7 @@ export class SiteDataDiscoveryService {
           discoveredFrom,
           contentMode: 'structured',
           discoveryPageUrls: pageUrls,
-          paginationComplete,
+          paginationComplete: modeled?.rows.length && mimeType.includes('json') ? false : paginationComplete,
           discoveryLabel: label,
           ...(modeled ? { adaptiveExtraction: modeled.diagnostic } : {}),
         },
