@@ -25,13 +25,27 @@ import type {
   ResearchStage,
   ResearchSearchProgress,
 } from '@agent/contracts';
-import { annualRequirementsSchema, annualMetricEntityKind, annualMetricLabels, researchSearchResponseSchema } from '@agent/contracts';
-import { annualRelationshipQuery, inferAnnualRequirements } from '../../research/annual-requirements';
-import { entityGroupName, officialCountryGroup } from '../semantic/entity-group-resolution';
+import {
+  annualRequirementsSchema,
+  annualMetricEntityKind,
+  annualMetricLabels,
+  researchSearchResponseSchema,
+} from '@agent/contracts';
+import {
+  annualRelationshipQuery,
+  inferAnnualRequirements,
+} from '../../research/annual-requirements';
+import {
+  entityGroupName,
+  officialCountryGroup,
+} from '../semantic/entity-group-resolution';
 import { describeAnnualRelationship } from '../../research/annual-observations';
 import type { ResearchSourcePlan } from '../semantic/semantic.types';
 import { AnnualResearchService } from '../../research/annual-research.service';
-import { countryCode, countryChineseName } from '../../common/utils/query-countries';
+import {
+  countryCode,
+  countryChineseName,
+} from '../../common/utils/query-countries';
 import { canonicalQueryRegion } from '../../common/utils/query-regions';
 import { AiQueryService } from '../ai-query/ai-query.service';
 import { DataAnalysisService } from '../data-analysis/data-analysis.service';
@@ -126,7 +140,15 @@ export class SearchOrchestratorService {
     const reference = randomUUID();
     const metered = await this.usageMeter.measure(() =>
       this.modelSelection.run(model, () =>
-        this.searchUnmetered(userId, query, filters, mode, false, model, requirements),
+        this.searchUnmetered(
+          userId,
+          query,
+          filters,
+          mode,
+          false,
+          model,
+          requirements,
+        ),
       ),
     );
     await this.membership.consumeLlmUsagePoints(
@@ -183,7 +205,16 @@ export class SearchOrchestratorService {
       try {
         await this.searchQueue.add(
           'search',
-          { jobId, userId, query, filters, mode, model, forceRefresh, requirements },
+          {
+            jobId,
+            userId,
+            query,
+            filters,
+            mode,
+            model,
+            forceRefresh,
+            requirements,
+          },
           {
             jobId,
             attempts: 2,
@@ -300,8 +331,13 @@ export class SearchOrchestratorService {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.logger.error(`search job ${jobId} failed: ${message}`);
-      if (canRetry && (err instanceof ServiceUnavailableException ||
-        (err instanceof Error && 'code' in err && ['P1001', 'P1002', 'P1017', 'P2024'].includes(String(err.code))))) {
+      if (
+        canRetry &&
+        (err instanceof ServiceUnavailableException ||
+          (err instanceof Error &&
+            'code' in err &&
+            ['P1001', 'P1002', 'P1017', 'P2024'].includes(String(err.code))))
+      ) {
         throw err;
       }
       try {
@@ -385,8 +421,11 @@ export class SearchOrchestratorService {
       this.logger.log(
         `search stage=${stage} durationMs=${Date.now() - stageStartedAt} totalMs=${Date.now() - startedAt} mode=${mode}`,
       );
-    const annualEnabled = this.config.get('RESEARCH_ANNUAL_ENABLED') !== 'false';
-    const explicitScope = requirements ? this.validateAnnualRequest(mode, filters, requirements) : undefined;
+    const annualEnabled =
+      this.config.get('RESEARCH_ANNUAL_ENABLED') !== 'false';
+    const explicitScope = requirements
+      ? this.validateAnnualRequest(mode, filters, requirements)
+      : undefined;
     if (jobId && mode === 'mixed' && this.annualResearch) {
       const completed = researchSearchResponseSchema.safeParse(
         await this.repository.readCompletedRunResult(`annual-${jobId}`, userId),
@@ -401,8 +440,14 @@ export class SearchOrchestratorService {
     const hasFilters = Object.values(normalizedFilters).some(
       (values) => values.length > 0,
     );
-    const cacheKey = baseCacheKey +
-      (explicitScope ? ':annual-confirmed:' + createHash('sha256').update(JSON.stringify(explicitScope)).digest('hex') : '');
+    const cacheKey =
+      baseCacheKey +
+      (explicitScope
+        ? ':annual-confirmed:' +
+          createHash('sha256')
+            .update(JSON.stringify(explicitScope))
+            .digest('hex')
+        : '');
     const cached = forceRefresh ? null : await this.readCachedResult(cacheKey);
     if (cached)
       return {
@@ -413,16 +458,24 @@ export class SearchOrchestratorService {
         cachedAt: new Date().toISOString(),
       };
     const canInferAnnual = annualEnabled && !!this.annualResearch;
-    let prepared: Awaited<ReturnType<AiQueryService['prepareQueryIntent']>> | undefined;
+    let prepared:
+      Awaited<ReturnType<AiQueryService['prepareQueryIntent']>> | undefined;
     let fallbackScope: AnnualRequirements | undefined;
     if (!explicitScope && mode === 'mixed') {
       const prepareStartedAt = Date.now();
       try {
-        prepared = await this.aiQuery.prepareQueryIntent(normalizedQuery, normalizedFilters);
+        prepared = await this.aiQuery.prepareQueryIntent(
+          normalizedQuery,
+          normalizedFilters,
+        );
       } catch (error) {
-        fallbackScope = canInferAnnual ? inferAnnualRequirements(normalizedQuery, normalizedFilters) : undefined;
+        fallbackScope = canInferAnnual
+          ? inferAnnualRequirements(normalizedQuery, normalizedFilters)
+          : undefined;
         if (!fallbackScope) throw error;
-        this.logger.warn('Research planning failed; using the explicit annual scope.');
+        this.logger.warn(
+          'Research planning failed; using the explicit annual scope.',
+        );
       }
       mark('prepareQuery', prepareStartedAt);
     }
@@ -434,52 +487,80 @@ export class SearchOrchestratorService {
       prepared?.resolution.discovery?.dataset === 'un_wpp_2024'
     ) {
       const wppScope = wpp2024ScopeFromResolution(prepared.resolution);
-      if (!wppScope)
-        throw new BadRequestException(
-          '已识别联合国 WPP 2024 数据需求，但模型未能解析出受支持的指标、国家或年份。',
+      if (!wppScope) {
+        this.logger.warn(
+          'WPP direct route does not support the requested scope; continuing with general research search.',
         );
-      const wppCacheKey = `${baseCacheKey}:wpp-2024-direct-v2`;
-      if (jobId) {
-        const completed = researchSearchResponseSchema.safeParse(
-          await this.repository.readCompletedRunResult(`wpp-${jobId}`, userId),
+      } else {
+        const wppCacheKey = `${baseCacheKey}:wpp-2024-direct-v2`;
+        if (jobId) {
+          const completed = researchSearchResponseSchema.safeParse(
+            await this.repository.readCompletedRunResult(
+              `wpp-${jobId}`,
+              userId,
+            ),
+          );
+          if (completed.success) return completed.data;
+        }
+        const cachedWpp = forceRefresh
+          ? null
+          : await this.readCachedResult(wppCacheKey);
+        if (cachedWpp)
+          return {
+            ...cachedWpp,
+            filters: normalizedFilters,
+            ...(model ? { model } : {}),
+            cacheHit: true,
+            cachedAt: new Date().toISOString(),
+          };
+        await reportResearchProgress({
+          stage: 'searching',
+          message: '正在读取并核验联合国官方年度数据',
+        });
+        let wppQuery: Awaited<
+          ReturnType<UnWppDataService['retrieveQuerySource']>
+        >;
+        try {
+          wppQuery = await this.unWpp.retrieveQuerySource(wppScope);
+        } catch {
+          this.logger.warn(
+            'WPP direct retrieval failed; continuing with general research search.',
+          );
+        }
+        const expectedRows =
+          wppScope.countries.length *
+          wppScope.years.length *
+          wppScope.metrics.length;
+        if (
+          wppQuery &&
+          Array.isArray(wppQuery.source.structuredData) &&
+          wppQuery.source.structuredData.length === expectedRows
+        ) {
+          return this.searchWpp2024(
+            userId,
+            normalizedQuery,
+            normalizedFilters,
+            model,
+            wppQuery,
+            wppCacheKey,
+            jobId,
+          );
+        }
+        this.logger.warn(
+          'WPP direct data unavailable or incomplete; continuing with general research search.',
         );
-        if (completed.success) return completed.data;
       }
-      const cachedWpp = forceRefresh
-        ? null
-        : await this.readCachedResult(wppCacheKey);
-      if (cachedWpp)
-        return {
-          ...cachedWpp,
-          filters: normalizedFilters,
-          ...(model ? { model } : {}),
-          cacheHit: true,
-          cachedAt: new Date().toISOString(),
-        };
-      await reportResearchProgress({
-        stage: 'searching',
-        message: '正在读取并核验联合国官方年度数据',
-      });
-      const wppQuery = await this.unWpp.retrieveQuerySource(wppScope);
-      if (!wppQuery)
-        throw new ServiceUnavailableException(
-          '联合国 WPP 2024 官方年度数据暂时无法读取，请稍后重试。',
-        );
-      return this.searchWpp2024(
-        userId,
-        normalizedQuery,
-        normalizedFilters,
-        model,
-        wppQuery,
-        wppCacheKey,
-        jobId,
-      );
     }
-    const scope = explicitScope ?? fallbackScope ?? (
-      canInferAnnual && prepared
-        ? inferAnnualRequirements(normalizedQuery, normalizedFilters, prepared.resolution)
-        : undefined
-    );
+    const scope =
+      explicitScope ??
+      fallbackScope ??
+      (canInferAnnual && prepared
+        ? inferAnnualRequirements(
+            normalizedQuery,
+            normalizedFilters,
+            prepared.resolution,
+          )
+        : undefined);
     const intent = prepared;
     const prepareSources = async (localGaps: string[] = []) => {
       if (!intent) return;
@@ -497,14 +578,25 @@ export class SearchOrchestratorService {
     };
     let result: ResearchSearchResponse;
     if (scope && this.annualResearch) {
-      result = await this.searchAnnual(userId, normalizedQuery, normalizedFilters, scope, cacheKey, model, jobId, async () => {
-        try {
-          return (await prepareSources())?.resolution.sourcePlan;
-        } catch {
-          this.logger.warn('Research source planning failed; continuing with official annual sources.');
-          return undefined;
-        }
-      });
+      result = await this.searchAnnual(
+        userId,
+        normalizedQuery,
+        normalizedFilters,
+        scope,
+        cacheKey,
+        model,
+        jobId,
+        async () => {
+          try {
+            return (await prepareSources())?.resolution.sourcePlan;
+          } catch {
+            this.logger.warn(
+              'Research source planning failed; continuing with official annual sources.',
+            );
+            return undefined;
+          }
+        },
+      );
     } else if (mode === 'knowledge') {
       await reportResearchProgress({
         stage: 'searching',
@@ -547,7 +639,8 @@ export class SearchOrchestratorService {
           },
         }),
       ]);
-      const localComplete = knowledgeBranch.status === 'fulfilled' &&
+      const localComplete =
+        knowledgeBranch.status === 'fulfilled' &&
         knowledgeBranch.value.localCoverageComplete;
       const externalBranch: PromiseSettledResult<ResearchSearchResponse> =
         localComplete
@@ -611,13 +704,14 @@ export class SearchOrchestratorService {
             detail: `[Exa 分支] ${stage.detail}`,
           })),
         ],
-        answer: knowledge?.sources.length || external?.sources.length
-          ? await this.summarizeMixedAnswer(
-              query,
-              knowledge?.answer ?? '',
-              external?.answer ?? '',
-            )
-          : '暂无足够内部或外部证据回答该问题。',
+        answer:
+          knowledge?.sources.length || external?.sources.length
+            ? await this.summarizeMixedAnswer(
+                query,
+                knowledge?.answer ?? '',
+                external?.answer ?? '',
+              )
+            : '暂无足够内部或外部证据回答该问题。',
       } as ResearchSearchResponse;
       mark('summarizeMixedAnswer', summarizeStartedAt);
       const persistStartedAt = Date.now();
@@ -666,7 +760,8 @@ export class SearchOrchestratorService {
   ): Promise<ResearchSearchResponse> {
     const { scope, source } = retrieved;
     const rows = source.structuredData as Array<Record<string, unknown>>;
-    const expectedRows = scope.countries.length * scope.years.length * scope.metrics.length;
+    const expectedRows =
+      scope.countries.length * scope.years.length * scope.metrics.length;
     if (rows.length !== expectedRows)
       throw new ServiceUnavailableException(
         `联合国 WPP 2024 数据不完整：当前读取 ${rows.length}/${expectedRows} 条，未返回不完整结果。`,
@@ -688,12 +783,14 @@ export class SearchOrchestratorService {
     ].filter(Boolean);
     const title = `联合国 WPP 2024 年度数据（${countries.join('、')}，${firstYear}—${lastYear}）`;
     const sourceSnapshotId = `wpp2024-${createHash('sha256')
-      .update(JSON.stringify([
-        userId,
-        scope.countries.map((country) => country.code),
-        scope.years,
-        scope.metrics.map((metric) => metric.code),
-      ]))
+      .update(
+        JSON.stringify([
+          userId,
+          scope.countries.map((country) => country.code),
+          scope.years,
+          scope.metrics.map((metric) => metric.code),
+        ]),
+      )
       .digest('hex')
       .slice(0, 40)}`;
     const persistedSource = await this.repository.createSource(
@@ -703,7 +800,10 @@ export class SearchOrchestratorService {
         storageType: 'structured',
         mimeType: 'application/json',
         textContent: rows
-          .map((row) => `${row.country} ${row.year} ${row.indicator} ${row.value} ${row.unit}`)
+          .map(
+            (row) =>
+              `${row.country} ${row.year} ${row.indicator} ${row.value} ${row.unit}`,
+          )
           .join('\n'),
         searchText: `${title}\n${query}\n${scope.metrics.map((metric) => metric.name).join(' ')}`,
         structuredData: rows,
@@ -712,7 +812,8 @@ export class SearchOrchestratorService {
           officialDataUrl: WPP_2024_URL,
           revision: 'WPP 2024',
           contentMode: 'structured',
-          description: '联合国 WPP 2024 官方年度数据；2023 年及以前为估计值，2024 年起为中方案预测。',
+          description:
+            '联合国 WPP 2024 官方年度数据；2023 年及以前为估计值，2024 年起为中方案预测。',
           dataOwner: userId,
           isPublic: false,
         },
@@ -747,7 +848,8 @@ export class SearchOrchestratorService {
         sources: [WPP_2024_URL],
         intent: 'lookup',
         confidence: 1,
-        explanation: '已识别联合国 WPP 2024 年度人口预测需求，直接读取官方结构化数据。',
+        explanation:
+          '已识别联合国 WPP 2024 年度人口预测需求，直接读取官方结构化数据。',
       },
       sources: [
         {
@@ -777,7 +879,9 @@ export class SearchOrchestratorService {
       usedExa: false,
       sourceIds: [persistedSource.id],
       sourceScores: {},
-      cacheExpiresAt: new Date(Date.now() + this.retrievalCacheTtlSeconds * 1000),
+      cacheExpiresAt: new Date(
+        Date.now() + this.retrievalCacheTtlSeconds * 1000,
+      ),
       reportMarkdown: response.answer,
       resultJson: response,
     });
@@ -786,15 +890,36 @@ export class SearchOrchestratorService {
     return response;
   }
 
-  private validateAnnualRequest(mode: ResearchSearchMode, filters: Partial<ResearchFilters> | undefined, input: AnnualRequirements) {
+  private validateAnnualRequest(
+    mode: ResearchSearchMode,
+    filters: Partial<ResearchFilters> | undefined,
+    input: AnnualRequirements,
+  ) {
     const parsed = annualRequirementsSchema.safeParse(input);
-    if (!parsed.success || mode !== 'mixed' || Object.values(filters ?? {}).some((value) => value?.length))
-      throw new BadRequestException('年度需求无效，或同时设置了筛选条件。请确认需求范围后重试。');
+    if (
+      !parsed.success ||
+      mode !== 'mixed' ||
+      Object.values(filters ?? {}).some((value) => value?.length)
+    )
+      throw new BadRequestException(
+        '年度需求无效，或同时设置了筛选条件。请确认需求范围后重试。',
+      );
     const scope = parsed.data;
-    if (scope.entities.some((entity) => scope.metrics.some((metric) => entity.kind !== annualMetricEntityKind(metric))) ||
-        (scope.metrics.includes('regional_goods_trade_to_gdp') &&
-          !(scope.metrics.includes('regional_gdp_current_cny') && scope.metrics.includes('regional_goods_trade_total'))))
-      throw new BadRequestException('请检查实体类型与指标，计算比值需同时选择 GDP 和货物进出口总额。');
+    if (
+      scope.entities.some((entity) =>
+        scope.metrics.some(
+          (metric) => entity.kind !== annualMetricEntityKind(metric),
+        ),
+      ) ||
+      (scope.metrics.includes('regional_goods_trade_to_gdp') &&
+        !(
+          scope.metrics.includes('regional_gdp_current_cny') &&
+          scope.metrics.includes('regional_goods_trade_total')
+        ))
+    )
+      throw new BadRequestException(
+        '请检查实体类型与指标，计算比值需同时选择 GDP 和货物进出口总额。',
+      );
     const entities = scope.entities.map((entity) => {
       if (entity.kind === 'country') {
         const code = countryCode(entity.code) ?? countryCode(entity.name);
@@ -803,93 +928,204 @@ export class SearchOrchestratorService {
         const name = canonicalQueryRegion(entity.name);
         if (name) return { ...entity, code: name, name };
       }
-      throw new BadRequestException(`未识别年度需求中的实体「${entity.name}」。`);
+      throw new BadRequestException(
+        `未识别年度需求中的实体「${entity.name}」。`,
+      );
     });
     if (new Set(entities.map((entity) => entity.code)).size !== entities.length)
       throw new BadRequestException('年度需求中包含重复实体。');
-    if (scope.sources.some((source) => {
-      const url = new URL(source);
-      return !['http:', 'https:'].includes(url.protocol) || !!url.username || !!url.password || !!url.port;
-    })) throw new BadRequestException('年度需求来源须为公开 HTTP 或 HTTPS 地址。');
-    return { ...scope, entities, years: [...new Set(scope.years)].sort((a, b) => a - b), metrics: [...new Set(scope.metrics)] };
+    if (
+      scope.sources.some((source) => {
+        const url = new URL(source);
+        return (
+          !['http:', 'https:'].includes(url.protocol) ||
+          !!url.username ||
+          !!url.password ||
+          !!url.port
+        );
+      })
+    )
+      throw new BadRequestException(
+        '年度需求来源须为公开 HTTP 或 HTTPS 地址。',
+      );
+    return {
+      ...scope,
+      entities,
+      years: [...new Set(scope.years)].sort((a, b) => a - b),
+      metrics: [...new Set(scope.metrics)],
+    };
   }
 
-  private async searchAnnual(userId: string, query: string, filters: ResearchFilters, scope: AnnualRequirements, fingerprint: string, model?: string, jobId?: string, planSupplementalSources?: () => Promise<ResearchSourcePlan | undefined>): Promise<ResearchSearchResponse> {
+  private async searchAnnual(
+    userId: string,
+    query: string,
+    filters: ResearchFilters,
+    scope: AnnualRequirements,
+    fingerprint: string,
+    model?: string,
+    jobId?: string,
+    planSupplementalSources?: () => Promise<ResearchSourcePlan | undefined>,
+  ): Promise<ResearchSearchResponse> {
     const service = this.annualResearch!;
     const id = jobId ? `annual-${jobId}` : undefined;
-    const scopeFingerprint = createHash('sha256').update(JSON.stringify([fingerprint, scope])).digest('hex');
-    const checkpoint = id ? `search:annual-retrieval:v1:${id}:${scopeFingerprint}` : undefined;
+    const scopeFingerprint = createHash('sha256')
+      .update(JSON.stringify([fingerprint, scope]))
+      .digest('hex');
+    const checkpoint = id
+      ? `search:annual-retrieval:v1:${id}:${scopeFingerprint}`
+      : undefined;
     const runId = await this.repository.createRun({
-      id, query, fingerprint: scopeFingerprint, filters, userId,
+      id,
+      query,
+      fingerprint: scopeFingerprint,
+      filters,
+      userId,
     });
     try {
-      let stored: Awaited<ReturnType<AnnualResearchService['retrieve']>> | undefined;
+      let stored:
+        Awaited<ReturnType<AnnualResearchService['retrieve']>> | undefined;
       if (checkpoint) {
         try {
           const saved = await this.redis.get(checkpoint);
           if (saved) stored = JSON.parse(saved) as typeof stored;
         } catch {
-          this.logger.warn(`Annual retrieval checkpoint unavailable for ${runId}`);
+          this.logger.warn(
+            `Annual retrieval checkpoint unavailable for ${runId}`,
+          );
         }
       }
-      const retrieved = stored ?? await service.retrieve(userId, scope, planSupplementalSources);
+      const retrieved =
+        stored ??
+        (await service.retrieve(userId, scope, planSupplementalSources));
       if (checkpoint && !stored) {
-        await this.redis.set(checkpoint, JSON.stringify(retrieved), this.searchJobTtlSeconds)
-          .catch(() => this.logger.warn(`Annual retrieval checkpoint could not be saved for ${runId}`));
+        await this.redis
+          .set(checkpoint, JSON.stringify(retrieved), this.searchJobTtlSeconds)
+          .catch(() =>
+            this.logger.warn(
+              `Annual retrieval checkpoint could not be saved for ${runId}`,
+            ),
+          );
       }
       const { coverage, observations, sources, trace } = retrieved;
-      const snapshot = await service.saveObservations(userId, scope, observations);
+      const snapshot = await service.saveObservations(
+        userId,
+        scope,
+        observations,
+      );
       const relationships = annualRelationshipQuery.test(query)
         ? describeAnnualRelationship(scope, observations)
         : [];
       const officialGroup = officialCountryGroup(query);
-      const group = officialGroup &&
+      const group =
+        officialGroup &&
         officialGroup.countryCodes.length === scope.entities.length &&
-        scope.entities.every((entity) =>
-          entity.kind === 'country' && officialGroup.countryCodes.includes(entity.code),
+        scope.entities.every(
+          (entity) =>
+            entity.kind === 'country' &&
+            officialGroup.countryCodes.includes(entity.code),
         )
-        ? officialGroup.group
-        : undefined;
+          ? officialGroup.group
+          : undefined;
       const answer = [
         `已核验 ${coverage.verified} / ${coverage.expected} 项年度数据。各年份的数值、来源与缺口见年度覆盖。`,
-        ...(observations.some((row) => row.citation && 'periodSelection' in row.citation && row.citation.periodSelection === 'Q4_year_end')
-          ? ['外债补充来源为世界银行 QEDS SDDS：使用各年第四季度末的全经济体外债总额（美元）。原始频率为季度，本次按年末余额比较，未对季度求和或平均。'] : []),
-        ...(observations.some((row) => row.citation && 'evidence' in row.citation && row.citation.evidence &&
-          typeof row.citation.evidence === 'object' && 'periodSelection' in row.citation.evidence && row.citation.evidence.periodSelection === 'year_end_stock')
-          ? ['部分存量指标由模型识别原始季度/月度字段并选取年末余额；各项保留原始期间与单元格引用，未对季度求和或平均。'] : []),
+        ...(observations.some(
+          (row) =>
+            row.citation &&
+            'periodSelection' in row.citation &&
+            row.citation.periodSelection === 'Q4_year_end',
+        )
+          ? [
+              '外债补充来源为世界银行 QEDS SDDS：使用各年第四季度末的全经济体外债总额（美元）。原始频率为季度，本次按年末余额比较，未对季度求和或平均。',
+            ]
+          : []),
+        ...(observations.some(
+          (row) =>
+            row.citation &&
+            'evidence' in row.citation &&
+            row.citation.evidence &&
+            typeof row.citation.evidence === 'object' &&
+            'periodSelection' in row.citation.evidence &&
+            row.citation.evidence.periodSelection === 'year_end_stock',
+        )
+          ? [
+              '部分存量指标由模型识别原始季度/月度字段并选取年末余额；各项保留原始期间与单元格引用，未对季度求和或平均。',
+            ]
+          : []),
         ...(group ? [`${group.basis}，包括${group.members.join('、')}。`] : []),
         ...relationships,
-        ...(relationships.length ? ['长期共同趋势会影响水平相关性。因果关系需要另外验证。'] : []),
+        ...(relationships.length
+          ? ['长期共同趋势会影响水平相关性。因果关系需要另外验证。']
+          : []),
       ].join('\n\n');
-      const published = service.toSources(snapshot ? [snapshot, ...sources] : sources);
+      const published = service.toSources(
+        snapshot ? [snapshot, ...sources] : sources,
+      );
       const usedExa = trace.rounds.some((round) => round.queries.length > 0);
       const result: ResearchSearchResponse = {
-        runId, query, mode: 'mixed', filters, model, requirements: scope, coverage, retrievalTrace: trace,
-        cacheHit: false, cachedAt: null, usedExa, exaConfigured: usedExa,
-        matchedLocally: (trace.rounds[0]?.hits ?? 0) > 0, answer, sources: published,
+        runId,
+        query,
+        mode: 'mixed',
+        filters,
+        model,
+        requirements: scope,
+        coverage,
+        retrievalTrace: trace,
+        cacheHit: false,
+        cachedAt: null,
+        usedExa,
+        exaConfigured: usedExa,
+        matchedLocally: (trace.rounds[0]?.hits ?? 0) > 0,
+        answer,
+        sources: published,
         plan: {
           ...(group ? { entityGroups: [group] } : {}),
-          countries: scope.entities.filter((item) => item.kind === 'country').map((item) => item.name),
-          regions: scope.entities.filter((item) => item.kind === 'region').map((item) => item.name),
-          entities: scope.entities.map((item) => item.name), timeRanges: scope.years.map(String),
-          indicators: scope.metrics.map((metric) => annualMetricLabels[metric]), sources: scope.sources,
-          confidence: 1, intent: 'lookup', explanation: '按明确的年度、实体、指标和来源范围取数。',
+          countries: scope.entities
+            .filter((item) => item.kind === 'country')
+            .map((item) => item.name),
+          regions: scope.entities
+            .filter((item) => item.kind === 'region')
+            .map((item) => item.name),
+          entities: scope.entities.map((item) => item.name),
+          timeRanges: scope.years.map(String),
+          indicators: scope.metrics.map((metric) => annualMetricLabels[metric]),
+          sources: scope.sources,
+          confidence: 1,
+          intent: 'lookup',
+          explanation: '按明确的年度、实体、指标和来源范围取数。',
         },
         stages: [
-          { key: 'plan', label: '年度数据需求', status: 'completed', detail: '已按实体、年度和指标展开查询范围。' },
-          { key: 'database', label: '年度数据核验', status: 'completed', detail: answer },
+          {
+            key: 'plan',
+            label: '年度数据需求',
+            status: 'completed',
+            detail: '已按实体、年度和指标展开查询范围。',
+          },
+          {
+            key: 'database',
+            label: '年度数据核验',
+            status: 'completed',
+            detail: answer,
+          },
         ],
       };
       await this.repository.completeRun({
-        id: runId, matchedLocally: result.matchedLocally, usedExa,
-        sourceIds: published.map((source) => source.id), sourceScores: {},
-        cacheExpiresAt: new Date(Date.now() + this.retrievalCacheTtlSeconds * 1000),
-        reportMarkdown: answer, resultJson: result,
+        id: runId,
+        matchedLocally: result.matchedLocally,
+        usedExa,
+        sourceIds: published.map((source) => source.id),
+        sourceScores: {},
+        cacheExpiresAt: new Date(
+          Date.now() + this.retrievalCacheTtlSeconds * 1000,
+        ),
+        reportMarkdown: answer,
+        resultJson: result,
       });
       if (checkpoint) await this.redis.del(checkpoint).catch(() => undefined);
       return result;
     } catch (error) {
-      await this.repository.failRun(runId, error instanceof Error ? error.message : String(error)).catch(() => undefined);
+      await this.repository
+        .failRun(runId, error instanceof Error ? error.message : String(error))
+        .catch(() => undefined);
       throw error;
     }
   }

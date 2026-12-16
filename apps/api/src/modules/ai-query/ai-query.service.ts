@@ -605,7 +605,17 @@ export class AiQueryService {
       );
       const internationalApiRequested =
         plannedApiSources.length > 0 || selectedApiSource;
-      if (!webConfigured && !officialRequested && !internationalApiRequested) {
+      const hasDirectSiteTargets =
+        !!this.siteDataDiscovery &&
+        sourcePlan.sources.some(
+          (source) => !!publicResearchPageUrl(source.websiteUrl),
+        );
+      if (
+        !webConfigured &&
+        !officialRequested &&
+        !internationalApiRequested &&
+        !hasDirectSiteTargets
+      ) {
         stages.push({
           key: 'exa',
           label: '外部搜索补充',

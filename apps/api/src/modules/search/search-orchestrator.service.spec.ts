@@ -14,34 +14,137 @@ const query =
   '联合国2024年版的全球人口预测数据：澳大利亚与法国，1950-2100年，每年的人口总量数据、每年的人口总和生育率、每年的新生人口数据、每年的移民人口数据';
 
 describe('SearchOrchestratorService WPP route', () => {
+  it.each(['unsupported', 'unavailable', 'error', 'incomplete'])(
+    'continues model-planned web research when the direct route is %s',
+    async (scenario) => {
+      const query = '从联合国网站查找中国、美国、印度的城市化程度数据1950-2020';
+      const filters = normalizeFilters();
+      const resolution = {
+        metrics: [],
+        entities: [],
+        concepts: [],
+        dimensions: [],
+        intent: 'metric_query' as const,
+        confidence: 1,
+        time: { type: 'RANGE' as const, start: '1950', end: '2020' },
+        discovery: {
+          dataset: 'un_wpp_2024',
+          metrics: ['城市化程度'],
+          metricMappings: [
+            {
+              code:
+                scenario === 'unsupported'
+                  ? 'degree_of_urbanization'
+                  : 'population_total',
+              name: '城市化程度',
+            },
+          ],
+          entities: ['中国', '美国', '印度'],
+          dimensions: [],
+          dataNeeds: [],
+          websites: [],
+        },
+      };
+      const prepared = {
+        optimizedQuery: query,
+        resolution,
+        plan: buildResearchQueryPlan({
+          originalQuery: query,
+          optimizedQuery: query,
+          filters,
+          resolution,
+        }),
+      };
+      const aiQuery = {
+        prepareQueryIntent: jest.fn().mockResolvedValue(prepared),
+        prepareQuerySources: jest.fn().mockResolvedValue(prepared),
+      };
+      const wpp = {
+        retrieveQuerySource:
+          scenario === 'error'
+            ? jest
+                .fn()
+                .mockRejectedValue(new Error('official download unavailable'))
+            : jest
+                .fn()
+                .mockResolvedValue(
+                  scenario === 'incomplete'
+                    ? { source: { structuredData: [] } }
+                    : undefined,
+                ),
+      };
+      const external = {
+        getStatus: jest.fn().mockReturnValue({ aiSearch: false }),
+        search: jest.fn().mockResolvedValue({
+          sources: [],
+          stages: [],
+          answer: '',
+          usedExa: true,
+        }),
+      };
+      const repository = {
+        createRun: jest.fn().mockResolvedValue('fallback-run'),
+        completeRun: jest.fn().mockResolvedValue(undefined),
+      };
+      const service = new SearchOrchestratorService(
+        {
+          search: jest.fn().mockResolvedValue({
+            sources: [],
+            stages: [],
+            answer: '',
+            localCoverageComplete: false,
+          }),
+        } as never,
+        external as never,
+        aiQuery as never,
+        repository as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        {} as never,
+        { get: jest.fn(() => undefined) } as never,
+        {} as never,
+        { reportReady: jest.fn() } as never,
+        { get: jest.fn().mockResolvedValue(null), set: jest.fn() } as never,
+        {} as never,
+        {} as never,
+        undefined,
+        undefined,
+        wpp as never,
+      );
+
+      const result = await service['searchUnmetered']('user-1', query);
+
+      expect(result.runId).toBe('fallback-run');
+      expect(aiQuery.prepareQuerySources).toHaveBeenCalledWith(
+        query,
+        filters,
+        prepared,
+        [],
+      );
+      expect(external.search).toHaveBeenCalled();
+      if (scenario === 'unsupported')
+        expect(wpp.retrieveQuerySource).not.toHaveBeenCalled();
+      else expect(wpp.retrieveQuerySource).toHaveBeenCalled();
+    },
+  );
+
   it('returns direct WPP observations without invoking external search', async () => {
-    const rows = [
-      {
-        country: 'Australia',
-        countryCode: 'AUS',
-        year: 1950,
-        indicator: '人口总量',
-        indicatorCode: 'population_total',
-        value: 8_176_750,
-        unit: '人',
-        sourceUrl: WPP_2024_URL,
-      },
-      {
-        country: 'Australia',
-        countryCode: 'AUS',
-        year: 2100,
-        indicator: '人口总量',
-        indicatorCode: 'population_total',
-        value: 43_143_685,
-        unit: '人',
-        sourceUrl: WPP_2024_URL,
-      },
-    ];
+    const rows = Array.from({ length: 151 }, (_, index) => ({
+      country: 'Australia',
+      countryCode: 'AUS',
+      year: 1950 + index,
+      indicator: '人口总量',
+      indicatorCode: 'population_total',
+      value: 8_176_750 + index,
+      unit: '人',
+      sourceUrl: WPP_2024_URL,
+    }));
     const wpp = {
       retrieveQuerySource: jest.fn().mockResolvedValue({
         scope: {
           countries: [{ code: 'AUS', name: '澳大利亚' }],
-          years: ['1950', '2100'],
+          years: rows.map((row) => String(row.year)),
           metrics: [
             {
               code: 'population_total',
@@ -97,14 +200,21 @@ describe('SearchOrchestratorService WPP route', () => {
         optimizedQuery: query,
         plan: {},
         resolution: {
-          metrics: [], entities: [], concepts: [], dimensions: [],
-          intent: 'metric_query', confidence: 1,
+          metrics: [],
+          entities: [],
+          concepts: [],
+          dimensions: [],
+          intent: 'metric_query',
+          confidence: 1,
           time: { type: 'RANGE', start: '1950', end: '2100' },
           discovery: {
             dataset: 'un_wpp_2024',
             metrics: ['人口总量'],
             metricMappings: [{ code: 'population_total', name: '人口总量' }],
-            entities: ['澳大利亚'], dimensions: [], dataNeeds: [], websites: [],
+            entities: ['澳大利亚'],
+            dimensions: [],
+            dataNeeds: [],
+            websites: [],
           },
         },
       }),
@@ -138,12 +248,14 @@ describe('SearchOrchestratorService WPP route', () => {
 
     const result = await search('user-1', query, undefined, 'mixed');
 
-    expect(wpp.retrieveQuerySource).toHaveBeenCalledWith(expect.objectContaining({
-      years: expect.arrayContaining(['1950', '2100']),
-    }));
+    expect(wpp.retrieveQuerySource).toHaveBeenCalledWith(
+      expect.objectContaining({
+        years: expect.arrayContaining(['1950', '2100']),
+      }),
+    );
     expect(external.search).not.toHaveBeenCalled();
     expect(result.sources).toHaveLength(1);
-    expect(result.sources[0]?.recordCount).toBe(2);
+    expect(result.sources[0]?.recordCount).toBe(151);
     expect(result.plan.timeRanges).toEqual(['1950-2100']);
     expect(repository.createRun).toHaveBeenCalledWith(
       expect.objectContaining({
