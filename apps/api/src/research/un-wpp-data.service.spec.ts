@@ -2,7 +2,7 @@ import {
   UnWppDataService,
   WPP_2024_URL,
   isWppSource,
-  wpp2024QueryScope,
+  wpp2024ScopeFromResolution,
 } from './un-wpp-data.service';
 import type { SourceEntity } from './research.types';
 
@@ -13,8 +13,17 @@ jest.setTimeout(30_000);
 
 describe('UnWppDataService', () => {
   const service = new UnWppDataService();
-  it('recognizes the WPP 2024 request and expands its full annual scope', () => {
-    const scope = wpp2024QueryScope(query);
+  it('builds the WPP 2024 scope from the LLM semantic resolution', () => {
+    const scope = wpp2024ScopeFromResolution({
+      metrics: [], entities: [], concepts: [], dimensions: [],
+      intent: 'metric_query', confidence: 1,
+      time: { type: 'RANGE', start: '1950', end: '2100' },
+      discovery: {
+        dataset: 'un_wpp_2024',
+        metrics: ['population_total', 'tfr', 'births', 'net_migration'],
+        entities: ['澳大利亚', '法国'], dimensions: [], dataNeeds: [], websites: [],
+      },
+    });
 
     expect(scope?.countries.map(({ code }) => code).sort()).toEqual([
       'AUS',
@@ -29,7 +38,11 @@ describe('UnWppDataService', () => {
       'population_total',
       'tfr',
     ]);
-    expect(wpp2024QueryScope(`${query}，高方案`)).toBeUndefined();
+    expect(wpp2024ScopeFromResolution({
+      metrics: [], entities: [], concepts: [], dimensions: [], intent: 'metric_query', confidence: 1,
+      time: { type: 'RANGE', start: '1950', end: '2100' },
+      discovery: { metrics: [], entities: [], dimensions: [], dataNeeds: [], websites: [] },
+    })).toBeUndefined();
   });
 
   it('recognizes UN population portal results and hydrates recent births from WPP', async () => {
@@ -67,9 +80,14 @@ describe('UnWppDataService', () => {
     const fetchSpy = jest
       .spyOn(global, 'fetch')
       .mockRejectedValue(new Error('network access disabled in this test'));
+    const scope = wpp2024ScopeFromResolution({
+      metrics: [], entities: [], concepts: [], dimensions: [], intent: 'metric_query', confidence: 1,
+      time: { type: 'RANGE', start: '1950', end: '2100' },
+      discovery: { dataset: 'un_wpp_2024', metrics: ['population_total', 'tfr', 'births', 'net_migration'], entities: ['澳大利亚', '法国'], dimensions: [], dataNeeds: [], websites: [] },
+    });
     let result: Awaited<ReturnType<UnWppDataService['retrieveQuerySource']>>;
     try {
-      result = await service.retrieveQuerySource(query);
+      result = await service.retrieveQuerySource(scope!);
       expect(fetchSpy).not.toHaveBeenCalled();
     } finally {
       fetchSpy.mockRestore();

@@ -492,6 +492,9 @@ export class SemanticResolutionService {
       ...(parsed.discovery || discoveryEntities.length
         ? {
             discovery: {
+              ...(parsed.discovery?.dataset
+                ? { dataset: parsed.discovery.dataset }
+                : {}),
               metrics: parsed.discovery?.metrics ?? [],
               dimensions: parsed.discovery?.dimensions ?? [],
               dataNeeds: parsed.discovery?.dataNeeds ?? [],

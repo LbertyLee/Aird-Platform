@@ -43,6 +43,8 @@ export type ResolvedEntityGroup = {
 
 /** Request-scoped research needs, never database IDs or verified evidence. */
 export type ResearchDiscovery = {
+  /** LLM-selected official dataset adapter for source-specific structured retrieval. */
+  dataset?: 'un_wpp_2024';
   metrics: string[];
   entities: string[];
   /** AI-identified analytical dimensions that are not present in the catalog. */

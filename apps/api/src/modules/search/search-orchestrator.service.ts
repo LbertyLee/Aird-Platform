@@ -42,7 +42,7 @@ import { toResearchSourceResponse } from '../../research/query-evidence-sources.
 import {
   UnWppDataService,
   WPP_2024_URL,
-  wpp2024QueryScope,
+  wpp2024ScopeFromResolution,
 } from '../../research/un-wpp-data.service';
 import {
   ExaContentHydrationService,
@@ -401,50 +401,6 @@ export class SearchOrchestratorService {
     const hasFilters = Object.values(normalizedFilters).some(
       (values) => values.length > 0,
     );
-    if (mode === 'mixed' && !requirements && !hasFilters && this.unWpp) {
-      if (wpp2024QueryScope(normalizedQuery)) {
-        const wppCacheKey = `${baseCacheKey}:wpp-2024-direct-v1`;
-        if (jobId) {
-          const completed = researchSearchResponseSchema.safeParse(
-            await this.repository.readCompletedRunResult(`wpp-${jobId}`, userId),
-          );
-          if (completed.success) return completed.data;
-        }
-        const cachedWpp = forceRefresh
-          ? null
-          : await this.readCachedResult(wppCacheKey);
-        if (cachedWpp)
-          return {
-            ...cachedWpp,
-            filters: normalizedFilters,
-            ...(model ? { model } : {}),
-            cacheHit: true,
-            cachedAt: new Date().toISOString(),
-          };
-        await reportResearchProgress({
-          stage: 'planning',
-          message: '已识别联合国 WPP 2024 年度人口数据需求',
-        });
-        await reportResearchProgress({
-          stage: 'searching',
-          message: '正在读取并核验联合国官方年度数据',
-        });
-        const wppQuery = await this.unWpp.retrieveQuerySource(normalizedQuery);
-        if (!wppQuery)
-          throw new ServiceUnavailableException(
-            '联合国 WPP 2024 年度数据需求无法解析，请检查国家、年份和指标。',
-          );
-        return this.searchWpp2024(
-          userId,
-          normalizedQuery,
-          normalizedFilters,
-          model,
-          wppQuery,
-          wppCacheKey,
-          jobId,
-        );
-      }
-    }
     const cacheKey = baseCacheKey +
       (explicitScope ? ':annual-confirmed:' + createHash('sha256').update(JSON.stringify(explicitScope)).digest('hex') : '');
     const cached = forceRefresh ? null : await this.readCachedResult(cacheKey);
@@ -469,6 +425,55 @@ export class SearchOrchestratorService {
         this.logger.warn('Research planning failed; using the explicit annual scope.');
       }
       mark('prepareQuery', prepareStartedAt);
+    }
+    if (
+      mode === 'mixed' &&
+      !requirements &&
+      !hasFilters &&
+      this.unWpp &&
+      prepared?.resolution.discovery?.dataset === 'un_wpp_2024'
+    ) {
+      const wppScope = wpp2024ScopeFromResolution(prepared.resolution);
+      if (!wppScope)
+        throw new BadRequestException(
+          '已识别联合国 WPP 2024 数据需求，但模型未能解析出受支持的指标、国家或年份。',
+        );
+      const wppCacheKey = `${baseCacheKey}:wpp-2024-direct-v2`;
+      if (jobId) {
+        const completed = researchSearchResponseSchema.safeParse(
+          await this.repository.readCompletedRunResult(`wpp-${jobId}`, userId),
+        );
+        if (completed.success) return completed.data;
+      }
+      const cachedWpp = forceRefresh
+        ? null
+        : await this.readCachedResult(wppCacheKey);
+      if (cachedWpp)
+        return {
+          ...cachedWpp,
+          filters: normalizedFilters,
+          ...(model ? { model } : {}),
+          cacheHit: true,
+          cachedAt: new Date().toISOString(),
+        };
+      await reportResearchProgress({
+        stage: 'searching',
+        message: '正在读取并核验联合国官方年度数据',
+      });
+      const wppQuery = await this.unWpp.retrieveQuerySource(wppScope);
+      if (!wppQuery)
+        throw new ServiceUnavailableException(
+          '联合国 WPP 2024 官方年度数据暂时无法读取，请稍后重试。',
+        );
+      return this.searchWpp2024(
+        userId,
+        normalizedQuery,
+        normalizedFilters,
+        model,
+        wppQuery,
+        wppCacheKey,
+        jobId,
+      );
     }
     const scope = explicitScope ?? fallbackScope ?? (
       canInferAnnual && prepared

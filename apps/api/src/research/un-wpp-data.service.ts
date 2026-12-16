@@ -7,9 +7,12 @@ import { createGunzip } from 'node:zlib';
 import { parse } from 'csv-parse';
 import { pipeline } from 'node:stream/promises';
 import ExcelJS from 'exceljs';
-import { QUERY_COUNTRIES } from '../common/utils/query-countries';
-import { inferQueryCountries } from '../common/utils/query-countries';
-import { explicitYearRangePeriods } from '../common/utils/recent-years';
+import {
+  QUERY_COUNTRIES,
+  countryCode,
+  countryChineseName,
+} from '../common/utils/query-countries';
+import type { SemanticResolution } from '../modules/semantic/semantic.types';
 import { StructuredDataStore } from './structured-data-store';
 import type { SourceEntity } from './research.types';
 import { WPP_METRICS } from './population-metrics';
@@ -54,32 +57,64 @@ export function isWppSource(source: SourceEntity): boolean {
   }
 }
 
-export function wpp2024QueryScope(query: string): WppQueryScope | undefined {
-  const text = query.normalize('NFKC');
+export function wpp2024ScopeFromResolution(
+  resolution: SemanticResolution,
+): WppQueryScope | undefined {
+  if (resolution.discovery?.dataset !== 'un_wpp_2024') return undefined;
+  const metricCodes = new Set(
+    [
+      ...resolution.metrics.map((metric) => metric.code),
+      ...(resolution.discovery.metrics ?? []),
+    ].map((code) => code.trim().toLowerCase()),
+  );
+  const metrics = WPP_METRICS.filter((metric) =>
+    metricCodes.has(metric.code),
+  );
+  const names = [
+    ...resolution.entities.flatMap((entity) => [entity.code, entity.name]),
+    ...(resolution.discovery.entities ?? []),
+    ...(resolution.entityGroups ?? []).flatMap((group) => group.members),
+  ];
+  const countryCodes = new Set(
+    names.map(countryCode).filter((code): code is string => !!code),
+  );
+  const countries = QUERY_COUNTRIES.filter(([code]) =>
+    countryCodes.has(code),
+  ).map(([code]) => ({ code, name: countryChineseName(code) }));
+
+  let firstYear: number;
+  let lastYear: number;
+  if (resolution.time.type === 'YEAR' && resolution.time.value) {
+    firstYear = resolution.time.value;
+    lastYear = resolution.time.value;
+  } else if (
+    resolution.time.type === 'RANGE' &&
+    resolution.time.start &&
+    resolution.time.end
+  ) {
+    firstYear = Number(resolution.time.start);
+    lastYear = Number(resolution.time.end);
+  } else {
+    return undefined;
+  }
   if (
-    /高(?:方案|情景|变体)|低(?:方案|情景|变体)|high\s*(?:variant|fertility|scenario)|low\s*(?:variant|fertility|scenario)|constant\s*fertility|不变生育|恒定生育|零迁移|zero\s*migration/i.test(
-      text,
-    )
+    !Number.isInteger(firstYear) ||
+    !Number.isInteger(lastYear) ||
+    firstYear < 1950 ||
+    lastYear > 2100 ||
+    firstYear > lastYear ||
+    !countries.length ||
+    !metrics.length
   )
     return undefined;
-  const identifiesWpp2024 =
-    /\bWPP\s*[- ]?2024\b|World\s+Population\s+Prospects\s*[-:]?\s*2024|世界人口展望\s*2024|联合国.{0,12}2024年?版.{0,16}(?:全球)?人口(?:预测|展望)|联合国人口司.{0,12}2024.{0,16}(?:全球)?人口(?:预测|展望)/i.test(
-      text,
-    );
-  if (!identifiesWpp2024) return undefined;
 
-  const years = explicitYearRangePeriods(text)?.filter((value) => {
-    const year = Number(value);
-    return year >= 1950 && year <= 2100;
-  });
-  const requestedCountries = new Set(inferQueryCountries(text));
-  const countries = QUERY_COUNTRIES.filter(([, name]) =>
-    requestedCountries.has(name),
-  ).map(([code, name]) => ({ code, name }));
-  const metrics = WPP_METRICS.filter((metric) => metric.pattern.test(text));
-  if (!years?.length || !countries.length || !metrics.length) return undefined;
-
-  return { countries, years, metrics };
+  return {
+    countries,
+    years: Array.from({ length: lastYear - firstYear + 1 }, (_, index) =>
+      String(firstYear + index),
+    ),
+    metrics,
+  };
 }
 
 @Injectable()
@@ -98,13 +133,10 @@ export class UnWppDataService {
     );
   }
 
-  async retrieveQuerySource(query: string): Promise<{
+  async retrieveQuerySource(scope: WppQueryScope): Promise<{
     scope: WppQueryScope;
     source: SourceEntity;
   } | undefined> {
-    const scope = wpp2024QueryScope(query);
-    if (!scope) return undefined;
-
     const placeholder: SourceEntity = {
       id: 'un-wpp-2024-direct-query',
       title: '联合国 WPP 2024 官方年度数据',
@@ -119,7 +151,9 @@ export class UnWppDataService {
     };
     const hydrated = await this.hydrateSources(
       [placeholder],
-      query,
+      `WPP 2024 official medium variant annual population data ${scope.metrics
+        .map((metric) => metric.name)
+        .join(' ')}`,
       scope.countries.map((country) => country.name),
       scope.years,
       scope.metrics.map((metric) => metric.code),

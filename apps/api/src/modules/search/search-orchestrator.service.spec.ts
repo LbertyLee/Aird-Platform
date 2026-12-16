@@ -92,10 +92,26 @@ describe('SearchOrchestratorService WPP route', () => {
     const notifications = {
       reportReady: jest.fn().mockResolvedValue(undefined),
     };
+    const aiQuery = {
+      prepareQueryIntent: jest.fn().mockResolvedValue({
+        optimizedQuery: query,
+        plan: {},
+        resolution: {
+          metrics: [], entities: [], concepts: [], dimensions: [],
+          intent: 'metric_query', confidence: 1,
+          time: { type: 'RANGE', start: '1950', end: '2100' },
+          discovery: {
+            dataset: 'un_wpp_2024',
+            metrics: ['population_total'],
+            entities: ['澳大利亚'], dimensions: [], dataNeeds: [], websites: [],
+          },
+        },
+      }),
+    };
     const service = new SearchOrchestratorService(
       {} as never,
       external as never,
-      {} as never,
+      aiQuery as never,
       repository as never,
       {} as never,
       {} as never,
@@ -121,7 +137,9 @@ describe('SearchOrchestratorService WPP route', () => {
 
     const result = await search('user-1', query, undefined, 'mixed');
 
-    expect(wpp.retrieveQuerySource).toHaveBeenCalledWith(query);
+    expect(wpp.retrieveQuerySource).toHaveBeenCalledWith(expect.objectContaining({
+      years: expect.arrayContaining(['1950', '2100']),
+    }));
     expect(external.search).not.toHaveBeenCalled();
     expect(result.sources).toHaveLength(1);
     expect(result.sources[0]?.recordCount).toBe(2);
