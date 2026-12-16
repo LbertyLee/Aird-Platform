@@ -33,6 +33,7 @@ import {
   alignExternalResultUrl,
   preferredHostsByApex,
   publicResearchWebsite,
+  publicResearchPageUrl,
   externalSearchDomain,
 } from '../../common/utils/external-search-domain';
 import type { ExaResult } from '../../research/research.types';
@@ -57,7 +58,11 @@ import { WorldBankDataService } from '../../research/world-bank-data.service';
 import { InternationalDataApiService } from '../../research/international-data-api.service';
 import { OfficialResearchCoverage } from '../search/official-research-coverage';
 import { reportResearchProgress } from '../search/research-progress';
-import { SiteDataDiscoveryService, needsStructuredDiscovery } from '../../research/site-data-discovery.service';
+import {
+  SiteDataDiscoveryService,
+  needsStructuredDiscovery,
+} from '../../research/site-data-discovery.service';
+import { siteDataDiscoveryTargets } from '../../research/site-data-discovery-targets';
 import { bilingualResearchTerms } from '../search/research-bilingual-terms';
 
 function formatOfficialRows(rows: Array<Record<string, unknown>>): string {
@@ -333,15 +338,16 @@ export class AiQueryService {
           options?.userId,
           normalizedFilters,
         );
-        const usableRows =
-          selectScopedRows(sqlResult?.rows, plan).filter((row) => {
+        const usableRows = selectScopedRows(sqlResult?.rows, plan).filter(
+          (row) => {
             const value = row.value ?? row.metric_value;
             return (
               value != null &&
               String(value).trim() !== '' &&
               Number.isFinite(Number(value))
             );
-          });
+          },
+        );
         if (sqlResult && usableRows.length) {
           sqlHadRows = resolution.metrics.every((metric) =>
             usableRows.some((row) => row.indicatorCode === metric.code),
@@ -660,6 +666,7 @@ export class AiQueryService {
                 reason: evaluation.reason,
                 previousQueries,
               },
+              normalizedFilters,
             );
           } catch {
             /* The deterministic gap plan remains usable if the model is unavailable. */
@@ -678,17 +685,26 @@ export class AiQueryService {
               : gapPlan;
           }
           const seen = new Set<string>();
-          const allowDiscovery = !selectedSourceNames.length && sourcePlan.allowDiscovery;
+          const allowDiscovery =
+            !selectedSourceNames.length && sourcePlan.allowDiscovery;
           return {
             ...next,
             allowDiscovery,
-            ...(allowDiscovery ? { discoveryQueries: {
-              zh: next.discoveryQueries?.zh || `${normalized.slice(0, 300)} ${evaluation.gaps.join(' ').slice(0, 300)} 其他来源 原始数据 下载`,
-              en: next.discoveryQueries?.en || `${normalized.slice(0, 300)} ${evaluation.gaps.join(' ').slice(0, 300)} alternative official sources data table download`,
-            } } : {}),
+            ...(allowDiscovery
+              ? {
+                  discoveryQueries: {
+                    zh:
+                      next.discoveryQueries?.zh ||
+                      `${normalized.slice(0, 300)} ${evaluation.gaps.join(' ').slice(0, 300)} 其他来源 原始数据 下载`,
+                    en:
+                      next.discoveryQueries?.en ||
+                      `${normalized.slice(0, 300)} ${evaluation.gaps.join(' ').slice(0, 300)} alternative official sources data table download`,
+                  },
+                }
+              : {}),
             sources: [...(gapPlan?.sources ?? []), ...next.sources]
               .flatMap((source) => {
-                const websiteUrl = publicResearchWebsite(source.websiteUrl);
+                const websiteUrl = publicResearchPageUrl(source.websiteUrl);
                 const { domain } = externalSearchDomain(websiteUrl);
                 if (
                   !websiteUrl ||
@@ -791,7 +807,15 @@ export class AiQueryService {
           };
           const scopedInternational = internationalResults.flatMap((item) => {
             const rows = selectScopedRows(item.officialData, plan);
-            return rows.length ? [{ ...item, officialData: rows, description: formatOfficialRows(rows) }] : [];
+            return rows.length
+              ? [
+                  {
+                    ...item,
+                    officialData: rows,
+                    description: formatOfficialRows(rows),
+                  },
+                ]
+              : [];
           });
           for (const providerName of new Set(
             scopedInternational.map(
@@ -820,47 +844,84 @@ export class AiQueryService {
             summary.failed += item.value.failed ?? 0;
             summary.skipped += item.value.skipped ?? 0;
           }
-          if (this.siteDataDiscovery && !official.evaluate(null)?.sufficient &&
-              (structuredIntent || needsStructuredDiscovery(normalized))) {
-            const roots = summary.results.flatMap((group) => group.results)
-              .filter((item) => !item.officialData?.length)
-              .map((item) => item.url)
-              .filter((url) => {
-                const domain = externalSearchDomain(url).domain;
-                return Boolean(domain &&
-                  (!allowedDomains.size || [...allowedDomains].some((allowed) =>
-                    domain === allowed || domain.endsWith(`.${allowed}`))));
-              });
-            const targets = [...new Set(roots)].filter((url) => !visitedDownloads.has(url)).slice(0, 4);
+          if (
+            this.siteDataDiscovery &&
+            !official.evaluate(null)?.sufficient &&
+            (structuredIntent || needsStructuredDiscovery(normalized))
+          ) {
+            const searchResults = summary.results.flatMap(
+              (group) => group.results,
+            );
+            const targets = siteDataDiscoveryTargets(
+              currentPlan.sources,
+              searchResults
+                .filter(
+                  (item) =>
+                    !item.officialData?.length && !item.structuredDownload,
+                )
+                .map((item) => item.url),
+              allowedDomains,
+              visitedDownloads,
+            );
             if (targets.length) {
               targets.forEach((url) => visitedDownloads.add(url));
+              this.logger.log(
+                `Site data discovery starting targets=${targets.length} searchResults=${searchResults.length}`,
+              );
               await reportResearchProgress({
                 stage: 'discovering',
-                message: '正在沿检索结果查找并读取原始数据文件',
+                message: '正在按规划来源查找数据目录并读取原始文件',
               });
-              const files = await this.siteDataDiscovery.discover(
-                targets.map((sourceUrl) => ({ sourceUrl })),
-                normalized,
-                { structuredIntent, context: {
-                  ...plan,
-                  terms: bilingualResearchTerms(plan.metrics, sourcePlan, 'metric'),
-                } },
-              ).catch(() => []);
-              summary.results.push({
-                sourceId: '',
-                sourceName: '',
-                results: files.flatMap((file) => {
-                  const rows = selectScopedRows(file.structuredData, plan);
-                  if (!file.sourceUrl || !rows.length) return [];
-                  const content = JSON.stringify(rows);
-                  return [{
+              const files = await this.siteDataDiscovery
+                .discover(
+                  targets.map((sourceUrl) => ({ sourceUrl })),
+                  normalized,
+                  {
+                    structuredIntent,
+                    context: {
+                      ...plan,
+                      terms: bilingualResearchTerms(
+                        plan.metrics,
+                        sourcePlan,
+                        'metric',
+                      ),
+                    },
+                  },
+                )
+                .catch((error: unknown) => {
+                  this.logger.warn(
+                    `Site data discovery failed: ${error instanceof Error ? error.message : String(error)}`,
+                  );
+                  return [];
+                });
+              let matchedRows = 0;
+              const structuredResults = files.flatMap((file) => {
+                const rows = selectScopedRows(file.structuredData, plan);
+                if (!file.sourceUrl || !rows.length) return [];
+                matchedRows += rows.length;
+                const content = JSON.stringify(rows);
+                return [
+                  {
                     title: file.title,
                     url: file.sourceUrl,
                     description: content,
                     extraSnippets: [],
-                    structuredDownload: { ...file, textContent: content, structuredData: rows, recordCount: rows.length },
-                  }];
-                }),
+                    structuredDownload: {
+                      ...file,
+                      textContent: content,
+                      structuredData: rows,
+                      recordCount: rows.length,
+                    },
+                  },
+                ];
+              });
+              this.logger.log(
+                `Site data discovery completed files=${files.length} matchedFiles=${structuredResults.length} matchedRows=${matchedRows}`,
+              );
+              summary.results.push({
+                sourceId: '',
+                sourceName: '',
+                results: structuredResults,
               });
             }
           }
@@ -871,9 +932,11 @@ export class AiQueryService {
             .flatMap((group) => group.results)
             .filter(
               (item) =>
-                item.structuredDownload || (matchesEvidence(
+                item.structuredDownload ||
+                (matchesEvidence(
                   `${item.title}\n${item.description}\n${item.extraSnippets.join('\n')}`,
-                ) && this.isStrongExternalMatch(item, plan)),
+                ) &&
+                  this.isStrongExternalMatch(item, plan)),
             );
           const unique = [
             ...new Map(
@@ -913,7 +976,9 @@ export class AiQueryService {
           if (!model) {
             try {
               model = await this.chat.evaluateResearchEvidence(
-                normalized, sourcePlan.dataNeeds, evidence,
+                normalized,
+                sourcePlan.dataNeeds,
+                evidence,
               );
               if (model) evaluations.set(evaluationKey, model);
             } catch {
@@ -964,9 +1029,10 @@ export class AiQueryService {
       const bestByUrl = new Map<string, (typeof exaResults)[number]>();
       for (const result of exaResults) {
         const key = this.normalizeExternalUrl(result.url);
-        const browsableUrl = result.officialData?.length || result.structuredDownload
-          ? result.url
-          : alignExternalResultUrl(result.url, preferredHosts);
+        const browsableUrl =
+          result.officialData?.length || result.structuredDownload
+            ? result.url
+            : alignExternalResultUrl(result.url, preferredHosts);
         const current = bestByUrl.get(key);
         if (current?.officialData?.length && result.officialData?.length) {
           const rows = [
@@ -984,10 +1050,18 @@ export class AiQueryService {
           });
           continue;
         }
-        const structured = Boolean(result.officialData?.length || result.structuredDownload);
-        const currentStructured = Boolean(current?.officialData?.length || current?.structuredDownload);
-        if (!current || (structured && !currentStructured) ||
-            (structured === currentStructured && (result.score ?? 0) > (current.score ?? 0))) {
+        const structured = Boolean(
+          result.officialData?.length || result.structuredDownload,
+        );
+        const currentStructured = Boolean(
+          current?.officialData?.length || current?.structuredDownload,
+        );
+        if (
+          !current ||
+          (structured && !currentStructured) ||
+          (structured === currentStructured &&
+            (result.score ?? 0) > (current.score ?? 0))
+        ) {
           bestByUrl.set(key, { ...result, url: browsableUrl });
         } else if (!currentStructured) {
           const upgraded = alignExternalResultUrl(current.url, preferredHosts);
@@ -1001,7 +1075,9 @@ export class AiQueryService {
         this.dedupeSimilarExternalResults(afterUrlDedupe);
       const reranked = await this.rerankExternalResults(
         normalized,
-        afterSimilarDedupe.filter((item) => !item.officialData?.length && !item.structuredDownload),
+        afterSimilarDedupe.filter(
+          (item) => !item.officialData?.length && !item.structuredDownload,
+        ),
         resolution,
         normalizedFilters,
         plan,
@@ -1015,7 +1091,9 @@ export class AiQueryService {
           ) && this.isStrongExternalMatch(item, plan),
       );
       const uniqueExaResults = [
-        ...afterUrlDedupe.filter((item) => item.officialData?.length || item.structuredDownload),
+        ...afterUrlDedupe.filter(
+          (item) => item.officialData?.length || item.structuredDownload,
+        ),
         ...relevantExaResults,
       ];
       this.logger.log(
@@ -1069,12 +1147,14 @@ export class AiQueryService {
                         contentMode: 'structured',
                       }
                     : {}),
-                  ...(r.structuredDownload ? {
-                    ...r.structuredDownload.metadata,
-                    structuredData: r.structuredDownload.structuredData,
-                    mimeType: r.structuredDownload.mimeType,
-                    contentMode: 'structured',
-                  } : {}),
+                  ...(r.structuredDownload
+                    ? {
+                        ...r.structuredDownload.metadata,
+                        structuredData: r.structuredDownload.structuredData,
+                        mimeType: r.structuredDownload.mimeType,
+                        contentMode: 'structured',
+                      }
+                    : {}),
                   researchSourcePlan: sourcePlan,
                   researchLoop,
                   ...(discovery ? { researchDiscovery: discovery } : {}),

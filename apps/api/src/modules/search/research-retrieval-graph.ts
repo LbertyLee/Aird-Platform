@@ -20,6 +20,27 @@ export type ResearchIteration = {
   error?: string;
 };
 
+/** Keep distinct page entry points: site-data discovery crawls those paths later. */
+function searchIdentity(source: ResearchSourcePlan['sources'][number]): string {
+  let scope = source.websiteUrl.trim().toLowerCase();
+  try {
+    const url = new URL(scope);
+    url.hash = '';
+    url.search = '';
+    url.hostname = url.hostname.replace(/^www\./, '');
+    url.pathname = url.pathname.replace(/\/+$/, '') || '/';
+    scope = url.toString();
+  } catch {
+    // Empty scope denotes an explicitly permitted discovery query.
+  }
+  const query = source.query
+    .normalize('NFKC')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ');
+  return `${scope}\n${query}`;
+}
+
 /** Planner -> Searcher -> Evaluator -> Planner; Writer runs only after termination. */
 export async function runResearchRetrievalGraph(input: {
   initialPlan: ResearchSourcePlan;
@@ -64,13 +85,20 @@ export async function runResearchRetrievalGraph(input: {
       } catch {
         proposed = null;
       } finally {
-        logger.log(`Research planner round=${state.round + 1} durationMs=${Date.now() - startedAt}`);
+        logger.log(
+          `Research planner round=${state.round + 1} durationMs=${Date.now() - startedAt}`,
+        );
       }
       if (!proposed || proposed.status !== 'ready')
         return { stopReason: 'planning_unavailable' };
+      const allowDiscovery =
+        input.initialPlan.allowDiscovery && proposed.allowDiscovery;
       const sources = [
-        ...proposed.sources,
-        ...(proposed.allowDiscovery
+        ...proposed.sources.filter(
+          (source) =>
+            source.query.trim() && (source.websiteUrl || allowDiscovery),
+        ),
+        ...(allowDiscovery
           ? [proposed.discoveryQueries?.zh, proposed.discoveryQueries?.en]
               .filter((query): query is string => Boolean(query))
               .map((query) => ({
@@ -79,29 +107,31 @@ export async function runResearchRetrievalGraph(input: {
                 reason: '在定向查询用完后查找补充来源',
               }))
           : []),
-      ]
-        .filter(
-          (source) =>
-            !state.previousQueries.includes(
-              `${source.websiteUrl}\n${source.query.trim().toLowerCase()}`,
-            ),
-        )
-        .filter(
-          (source, index, all) =>
-            all.findIndex(
-              (item) =>
-                item.websiteUrl === source.websiteUrl &&
-                item.query.trim().toLowerCase() ===
-                  source.query.trim().toLowerCase(),
-            ) === index,
-        );
+      ].filter((source) => source.query.trim());
+      const previous = new Set(
+        state.previousQueries.map((value) => {
+          const [websiteUrl, ...query] = value.split('\n');
+          return searchIdentity({
+            websiteUrl,
+            query: query.join('\n'),
+            reason: '',
+          });
+        }),
+      );
+      const fresh = sources.filter((source) => {
+        const identity = searchIdentity(source);
+        if (previous.has(identity)) return false;
+        previous.add(identity);
+        return true;
+      });
       // After an insufficient round, reserve capacity for new-site discovery.
       // A planned site returning pages is not proof that the data gaps are filled.
-      const scoped = sources.filter((source) => source.websiteUrl);
-      const discovery = sources.filter((source) => !source.websiteUrl);
-      const batch = state.round > 0 && discovery.length
-        ? [...scoped.slice(0, 3), ...discovery.slice(0, 2)]
-        : (scoped.length ? scoped : discovery).slice(0, 5);
+      const scoped = fresh.filter((source) => source.websiteUrl);
+      const discovery = fresh.filter((source) => !source.websiteUrl);
+      const batch =
+        state.round > 0 && discovery.length
+          ? [...scoped.slice(0, 3), ...discovery.slice(0, 2)]
+          : (scoped.length ? scoped : discovery).slice(0, 5);
       if (!batch.length) return { stopReason: 'no_new_queries' };
       return {
         plan: { ...proposed, sources: batch },
@@ -135,7 +165,9 @@ export async function runResearchRetrievalGraph(input: {
         };
         error = '本轮检索失败';
       } finally {
-        logger.log(`Research searcher round=${state.round + 1} durationMs=${Date.now() - startedAt}`);
+        logger.log(
+          `Research searcher round=${state.round + 1} durationMs=${Date.now() - startedAt}`,
+        );
       }
       const previous = state.summary;
       return {
@@ -186,7 +218,9 @@ export async function runResearchRetrievalGraph(input: {
       } catch {
         /* Fail closed. */
       } finally {
-        logger.log(`Research evaluator round=${state.round} durationMs=${Date.now() - startedAt}`);
+        logger.log(
+          `Research evaluator round=${state.round} durationMs=${Date.now() - startedAt}`,
+        );
       }
       const evaluationUnavailable = !evaluation;
       if (!evaluation)

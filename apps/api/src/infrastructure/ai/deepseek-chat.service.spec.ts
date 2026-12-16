@@ -174,7 +174,18 @@ describe('DeepSeekChatService prompt contracts', () => {
     const { service, create } = createService(
       '{"intentSummary":"查询用户要求的数据","dataNeeds":[],"sources":[],"allowDiscovery":true,"translations":[],"discoveryQueries":{"zh":"查询","en":"query"}}',
     );
-    await service.planResearchSources('查询某项数据', {} as never, [], []);
+    await service.planResearchSources(
+      '查询某项数据',
+      {} as never,
+      [],
+      [],
+      undefined,
+      {
+        indicators: ['GDP'],
+        countries: ['中国'],
+        timeRanges: ['2020-2024'],
+      } as never,
+    );
 
     const messages = create.mock.calls[0][0].messages as Array<{
       role: string;
@@ -184,7 +195,14 @@ describe('DeepSeekChatService prompt contracts', () => {
       (message) => message.role === 'system',
     )!.content;
     expect(systemPrompt).toContain('根据数据需求优先选择');
+    expect(systemPrompt).toContain('专题目录、数据目录或下载入口URL');
+    expect(systemPrompt).toContain('不要编造页面路径、文件名');
     expect(systemPrompt).toContain('用户明确指定来源时');
+    const userPrompt = messages.find(
+      (message) => message.role === 'user',
+    )!.content;
+    expect(userPrompt).toContain('GDP');
+    expect(userPrompt).toContain('2020-2024');
     expect(systemPrompt).not.toMatch(/WPP|population_total|GDP|国家统计局/);
   });
 

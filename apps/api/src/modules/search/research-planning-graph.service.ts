@@ -4,6 +4,7 @@ import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { DeepSeekChatService } from '../../infrastructure/ai/deepseek-chat.service';
 import {
   publicResearchWebsite,
+  publicResearchPageUrl,
   externalSearchDomain,
 } from '../../common/utils/external-search-domain';
 import { SemanticResolutionService } from '../semantic/semantic-resolution.service';
@@ -86,7 +87,10 @@ export class ResearchPlanningGraphService {
   async prepareSources(
     query: string,
     filters: ResearchFilters,
-    { optimizedQuery, resolution }: {
+    {
+      optimizedQuery,
+      resolution,
+    }: {
       optimizedQuery: string;
       resolution: SemanticResolution;
     },
@@ -103,9 +107,7 @@ export class ResearchPlanningGraphService {
         status: 'active',
         publishStatus: 'published',
         ...externalSourceDatasetWhere(),
-        ...(filters.sources.length
-          ? { name: { in: filters.sources } }
-          : {}),
+        ...(filters.sources.length ? { name: { in: filters.sources } } : {}),
       },
       select: { name: true, websiteUrl: true },
     });
@@ -138,6 +140,7 @@ export class ResearchPlanningGraphService {
             previousQueries: [],
           }
         : undefined,
+      filters,
     );
     this.logger.log(
       `Planning sourceSelection durationMs=${Date.now() - planningStartedAt} sourceCount=${sources.length}`,
@@ -149,6 +152,7 @@ export class ResearchPlanningGraphService {
       sources,
       filters.sources,
       localGaps,
+      filters,
     );
     const regionalSeries = planChinaRegionalSeries(query, resolution, filters);
     if (!planned)
@@ -161,24 +165,41 @@ export class ResearchPlanningGraphService {
         return domain ? [domain] : [];
       }),
     );
-    const seen = new Set<string>();
-    const plannedSources = planned?.sources ?? fallback.sources;
-    const chosen = [
+    const normalizeSources = (candidates: ResearchSourcePlan['sources']) => {
+      const seen = new Set<string>();
+      return candidates.flatMap((source) => {
+        const websiteUrl = publicResearchPageUrl(source.websiteUrl);
+        const { domain } = externalSearchDomain(websiteUrl);
+        const page = websiteUrl ? new URL(websiteUrl) : undefined;
+        const pageScope = page
+          ? `${page.hostname.toLowerCase()}${page.pathname.replace(/\/+$/, '')}${page.search}`
+          : '';
+        const identity = `${pageScope}\n${source.query.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ')}`;
+        if (
+          !websiteUrl ||
+          !domain ||
+          !source.query.trim() ||
+          seen.has(identity)
+        )
+          return [];
+        if (filters.sources.length && !allowedDomains.has(domain)) return [];
+        seen.add(identity);
+        return [{ ...source, websiteUrl }];
+      });
+    };
+    const plannedSources = planned?.sources ?? [];
+    const orderedSources = [
       ...plannedSources.slice(0, 2),
       ...(regionalSeries?.sources ?? []),
       ...plannedSources.slice(2),
-    ]
-      .flatMap((source) => {
-        const websiteUrl = publicResearchWebsite(source.websiteUrl);
-        const { domain } = externalSearchDomain(websiteUrl);
-        const identity = `${domain ?? ''}\n${source.query.trim().toLowerCase()}`;
-        if (!websiteUrl || !domain || seen.has(identity)) return [];
-        if (filters.sources.length && !allowedDomains.has(domain))
-          return [];
-        seen.add(identity);
-        return [{ ...source, websiteUrl }];
-      })
-      .slice(0, 5);
+    ];
+    // A syntactically valid but unusable AI plan must not suppress the bounded fallback.
+    const actionableSources = normalizeSources(orderedSources);
+    const chosen = (
+      actionableSources.length
+        ? actionableSources
+        : normalizeSources(fallback.sources)
+    ).slice(0, 5);
     const resolved: SemanticResolution = {
       ...resolution,
       sourcePlan: {
@@ -215,6 +236,7 @@ export class ResearchPlanningGraphService {
     sources: Array<{ name: string; websiteUrl: string | null }>,
     selectedSourceNames: string[],
     localGaps: string[],
+    filters: ResearchFilters,
   ): ResearchSourcePlan {
     const selected = new Set(
       selectedSourceNames.map((name) => name.trim().toLowerCase()),
@@ -222,24 +244,31 @@ export class ResearchPlanningGraphService {
     const sourceCandidates = selectedSourceNames.length
       ? sources.filter((source) => selected.has(source.name.toLowerCase()))
       : (resolution.discovery?.websites ?? []).flatMap((websiteUrl) => {
-          const safeUrl = publicResearchWebsite(websiteUrl);
+          const safeUrl = publicResearchPageUrl(websiteUrl);
           return safeUrl
             ? [{ name: new URL(safeUrl).hostname, websiteUrl: safeUrl }]
             : [];
         });
+    const filterConstraints = Object.entries(filters)
+      .filter(
+        ([key, values]) =>
+          key !== 'libraryIds' && Array.isArray(values) && values.length,
+      )
+      .map(([key, values]) => `${key}: ${(values as string[]).join('、')}`);
     const fallbackQuery = [
+      optimizedQuery.trim() || query.trim(),
+      ...filterConstraints,
       ...localGaps,
-      localGaps.length
-        ? query.trim()
-        : optimizedQuery.trim() || query.trim(),
-    ].join(' ');
+    ]
+      .filter(Boolean)
+      .join(' ');
     return {
       status: 'ready',
       intentSummary: `检索${query.trim().slice(0, 80)}`,
       dataNeeds: resolution.discovery?.dataNeeds ?? [],
       sources: sourceCandidates.slice(0, 5).flatMap((source) => {
         const websiteUrl = source.websiteUrl
-          ? publicResearchWebsite(source.websiteUrl)
+          ? publicResearchPageUrl(source.websiteUrl)
           : undefined;
         return websiteUrl
           ? [

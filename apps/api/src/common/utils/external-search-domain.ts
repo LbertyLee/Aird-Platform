@@ -18,6 +18,19 @@ export function publicResearchWebsite(value: string): string | undefined {
   }
 }
 
+/** Validate a model-proposed public page URL while preserving its useful path. */
+export function publicResearchPageUrl(value: string): string | undefined {
+  if (!publicResearchWebsite(value)) return undefined;
+  try {
+    const input = value.trim();
+    const url = new URL(/^[a-z][a-z\d+.-]*:\/\//i.test(input) ? input : `https://${input}`);
+    url.hash = '';
+    return url.toString();
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Converts a configured website into the hostname accepted by Exa's
  * includeDomains filter.  Exa rejects intranet hosts such as `localhost`,

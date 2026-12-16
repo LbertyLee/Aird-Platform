@@ -1,4 +1,4 @@
-import { mapCountryCode, mapCountryDisplayName } from './utils/analysis-visualization';
+import { displayEntityName, mapCountryCode, mapCountryDisplayName } from './utils/analysis-visualization';
 import { expect, it } from 'vitest';
 import { groupLocationOptions } from './location-options';
 
@@ -41,4 +41,7 @@ it('uses the same Chinese territory label for map output and recognizes the new 
   expect(mapCountryCode('中国台湾')).toBe('TWN');
   expect(mapCountryDisplayName('HKG')).toBe('中国香港');
   expect(mapCountryDisplayName('MAC')).toBe('中国澳门');
+  expect(displayEntityName('Russian Federation')).toBe('俄罗斯');
+  expect(displayEntityName('United States')).toBe('美国');
+  expect(displayEntityName('not a country')).toBe('not a country');
 });

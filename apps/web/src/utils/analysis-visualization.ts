@@ -116,6 +116,12 @@ export function mapCountryDisplayName(code: string): string {
   return country?.name_zh || country?.name_en || code;
 }
 
+/** Use localized country labels for raw country names returned by data sources. */
+export function displayEntityName(entity: string): string {
+  const code = mapCountryCode(entity);
+  return code ? mapCountryDisplayName(code) : entity;
+}
+
 export function unmappedMapEntities(entities: string[]): string[] {
   return entities.filter((entity) => !mapCountryCode(entity));
 }
@@ -567,7 +573,7 @@ export function visualTableSvg(
   const height = 70 + rows.length * 30;
   const cell = (value: unknown, x: number, y: number) =>
     `<text x="${x}" y="${y}" fill="#243b50" font-family="Arial, sans-serif" font-size="12">${escapeMarkup(value)}</text>`;
-  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="white"/>${cell(dataset.name, 12, 20)}${cell('国家/地区', 12, 50)}${periods.map((period, index) => cell(period, 180 + index * 90, 50)).join('')}${rows.map((row, index) => `${cell(row.entity, 12, 80 + index * 30)}${row.values.map((value, column) => cell(formatVisualValue(value), 180 + column * 90, 80 + index * 30)).join('')}`).join('')}</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}"><rect width="100%" height="100%" fill="white"/>${cell(dataset.name, 12, 20)}${cell('国家/地区', 12, 50)}${periods.map((period, index) => cell(period, 180 + index * 90, 50)).join('')}${rows.map((row, index) => `${cell(displayEntityName(row.entity), 12, 80 + index * 30)}${row.values.map((value, column) => cell(formatVisualValue(value), 180 + column * 90, 80 + index * 30)).join('')}`).join('')}</svg>`;
 }
 
 export function downloadVisualBlob(blob: Blob, name: string) {

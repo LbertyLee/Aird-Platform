@@ -2,7 +2,11 @@ import type { ResearchSearchResponse, ResearchSource } from '@agent/contracts';
 import type { AnalysisSession } from '../api/data-analysis';
 import { renderMarkdown } from '../utils/markdown';
 import AnalysisVisual from './AnalysisVisual';
-import { defaultPresentation } from '../utils/analysis-visualization';
+import {
+  datasetsFromSources,
+  defaultPresentation,
+  displayEntityName,
+} from '../utils/analysis-visualization';
 import { formatResearchNumber } from '@agent/contracts';
 import { sourceCardTitle } from '../utils/source-display-text';
 
@@ -31,16 +35,25 @@ export default function ResearchReport({
   ].sort();
   const conflicts = summary.filter((x) => x.conflict);
   const local = result.sources.filter((x) => x.origin !== 'exa');
-  const dataset = analysis?.visualDatasets?.[0];
+  const dataset =
+    analysis?.visualDatasets?.[0] ?? datasetsFromSources(result.sources)[0];
+  const datasetObservations = dataset?.points.filter(
+    (point) => point.value != null && !point.conflict,
+  ) ?? [];
+  const entityCount = entities.size || dataset?.entities.length || 0;
+  const indicatorCount = analysis?.availableIndicators.length || (dataset ? 1 : 0);
   const candidateAnswer = result.answerSourceIds?.length
     ? result.answer
     : analysis?.llmSummary || result.answer;
   // Do not show a deterministic answer when document extraction produced no
   // usable observations. This prevents a ranking claim beside “有效观测 0”.
-  const hasUsableData = Boolean(analysis && usableObservations.length > 0);
+  const hasUsableData =
+    usableObservations.length > 0 || datasetObservations.length > 0;
   const answer =
-    hasUsableData && !isStructuredDump(candidateAnswer) ? candidateAnswer : '';
-  const observedSummary = hasUsableData
+    usableObservations.length > 0 && !isStructuredDump(candidateAnswer)
+      ? candidateAnswer
+      : '';
+  const observedSummary = usableObservations.length
     ? summary.filter((item) => item.value != null)
     : [];
   if (busy) return null;
@@ -96,6 +109,20 @@ export default function ResearchReport({
               </li>
             ))}
           </ul>
+        ) : datasetObservations.length ? (
+          <>
+            <p>
+              已从结构化来源提取 {datasetObservations.length} 条数值；这些数据尚未经过跨来源核验。
+            </p>
+            <ul>
+              {datasetObservations.slice(0, 6).map((point) => (
+                <li key={`${point.entity}:${point.period}`}>
+                  {displayEntityName(point.entity)} · {point.period}：
+                  {formatResearchNumber(point.value!)} {dataset?.unit}
+                </li>
+              ))}
+            </ul>
+          </>
         ) : (
           <p>
             {busy
@@ -110,7 +137,7 @@ export default function ResearchReport({
         <h2>
           <b>2</b> 关键数据解读
         </h2>
-        {hasUsableData && summary.length ? (
+        {usableObservations.length > 0 && summary.length ? (
           <ul>
             {summary.slice(0, 8).map((item) => (
               <li key={item.key}>
@@ -139,6 +166,10 @@ export default function ResearchReport({
               </li>
             ))}
           </ul>
+        ) : datasetObservations.length ? (
+          <p>
+            当前可视化数据包含 {datasetObservations.length} 条有效数值；这些数值尚未进入逐来源观测汇总。
+          </p>
         ) : (
           <p>
             {busy
@@ -153,10 +184,14 @@ export default function ResearchReport({
         </h2>
         <p>
           {analysis
-            ? usableObservations.length === 0
+            ? usableObservations.length === 0 && datasetObservations.length === 0
               ? '数据解析未产生有效观测，无法进行趋势、差异或排名分析。'
-              : `已提取 ${usableObservations.length} 条有效观测（共 ${observations.length} 条记录），覆盖 ${entities.size} 个实体、${periods.length} 个时间点和 ${analysis.availableIndicators.length} 个指标。${conflicts.length ? `其中 ${conflicts.length} 组存在来源冲突，请结合来源口径核验。` : '当前提取结果未标记数值冲突；单一来源的数值仍需补充独立证据。'}`
-            : '数据处理完成后展示覆盖范围、差异与可视化。'}
+              : usableObservations.length
+                ? `已提取 ${usableObservations.length} 条有效观测（共 ${observations.length} 条记录），覆盖 ${entities.size} 个实体、${periods.length} 个时间点和 ${analysis.availableIndicators.length} 个指标。${conflicts.length ? `其中 ${conflicts.length} 组存在来源冲突，请结合来源口径核验。` : '当前提取结果未标记数值冲突；单一来源的数值仍需补充独立证据。'}`
+                : `当前结构化数据表包含 ${datasetObservations.length} 条有效数值；这些数值已可视化，但尚未进入研究观测汇总和交叉验证。`
+            : datasetObservations.length
+              ? `已从结构化来源读取 ${datasetObservations.length} 条数据，可查看数值表；交叉来源的研究分析尚未执行。`
+              : '数据处理完成后展示覆盖范围、差异与可视化。'}
         </p>
         {hasUsableData && dataset && (
           <div className="research-inline-chart">
@@ -192,9 +227,9 @@ export default function ResearchReport({
       <div className="research-report-kpis">
         {[
           ['检索来源', result.sources.length],
-          ['有效观测', usableObservations.length],
-          ['覆盖实体', entities.size],
-          ['分析指标', analysis?.availableIndicators.length ?? 0],
+          ['有效数据', usableObservations.length || datasetObservations.length],
+          ['覆盖实体', entityCount],
+          ['分析指标', indicatorCount],
         ].map(([label, value]) => (
           <div key={label}>
             <span>{label}</span>

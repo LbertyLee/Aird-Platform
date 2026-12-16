@@ -10,6 +10,7 @@ import type {
 import {
   buildVisualOption,
   buildComparisonOption,
+  displayEntityName,
   downloadVisualBlob,
   formatVisualValue,
   selectVisualData,
@@ -269,7 +270,7 @@ export default function AnalysisVisual({
                           ],
                       }}
                     />
-                    {row.entity}
+                    {displayEntityName(row.entity)}
                   </th>
                   {row.values.map((value, index) => (
                     <td
