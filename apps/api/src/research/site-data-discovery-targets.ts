@@ -64,15 +64,26 @@ export function siteDataDiscoveryTargets(
       return false;
     }
   };
-  // Use only observed URLs. Search-result catalogue paths should precede
-  // generic planned homepages; topical directories from document hits are a
-  // fallback, not a substitute for an explicitly linked download page.
+  const observedPages = [...plannedPages, ...searchPages];
+  const hasCatalogueUnder = (directory: string) =>
+    observedPages.some((page) => isCatalogue(page) && isUnder(page, directory));
+  const missingCatalogueDirs = documentDirectories.filter(
+    (directory) => !hasCatalogueUnder(directory),
+  );
+  const unscopedPlannedPages = plannedPages.filter(
+    (page) => !isCatalogue(page) && !hasCatalogueUnder(page),
+  );
+  // Use observed URLs first, then probe a small fixed set of conventional
+  // catalogue routes under topical directories. Candidates are same-site and
+  // bounded; the crawler must validate them before treating anything as data.
   const candidates = [
     ...directDownloads,
     ...plannedPages.filter(isCatalogue),
     ...searchPages.filter(isCatalogue),
+    ...missingCatalogueDirs.flatMap(conventionalCatalogueRoutes),
     ...documentDirectories,
     ...plannedPages,
+    ...unscopedPlannedPages.flatMap(conventionalCatalogueRoutes),
     ...searchPages,
   ];
   const targets: string[] = [];
@@ -89,6 +100,33 @@ export function siteDataDiscoveryTargets(
     if (targets.length >= Math.max(1, limit)) break;
   }
   return targets;
+}
+
+function isUnder(pageValue: string, directoryValue: string): boolean {
+  try {
+    const page = new URL(pageValue);
+    const directory = new URL(directoryValue);
+    const prefix = directory.pathname.replace(/\/+$/, '') + '/';
+    return page.origin === directory.origin && page.pathname.startsWith(prefix);
+  } catch {
+    return false;
+  }
+}
+
+function conventionalCatalogueRoutes(value: string): string[] {
+  try {
+    const base = new URL(value);
+    base.search = '';
+    base.hash = '';
+    base.pathname = `${base.pathname.replace(/\/+$/, '')}/`;
+    return ['downloads', 'download', 'datasets', 'data'].map((segment) => {
+      const candidate = new URL(base);
+      candidate.pathname = `${base.pathname}${segment}`;
+      return candidate.toString();
+    });
+  } catch {
+    return [];
+  }
 }
 
 function topicalDirectory(value: string): string | undefined {

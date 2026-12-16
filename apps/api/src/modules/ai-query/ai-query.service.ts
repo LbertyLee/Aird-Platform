@@ -875,8 +875,12 @@ export class AiQueryService {
             );
             if (targets.length) {
               targets.forEach((url) => visitedDownloads.add(url));
+              const targetPaths = targets.map((target) => {
+                const url = new URL(target);
+                return `${url.hostname}${url.pathname}`;
+              });
               this.logger.log(
-                `Site data discovery starting targets=${targets.length} searchResults=${searchResults.length}`,
+                `Site data discovery starting targets=${targets.length} paths=${JSON.stringify(targetPaths)} searchResults=${searchResults.length}`,
               );
               await reportResearchProgress({
                 stage: 'discovering',
