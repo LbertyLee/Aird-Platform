@@ -1756,10 +1756,10 @@ export class AnalysisSessionService {
             extraction.officialReference
           ? '年度观测已由所选联合国来源关联的官方数据文件提供，本文保留为参考资料。'
           : !extraction?.attempted
-            ? extraction?.unavailable
-              ? '未配置大模型，未执行指标抽取；当前仅保留来源正文。'
-              : extraction?.titleOnly
-                ? '未能拉取网页正文（当前仅有标题），无法抽取数值；请重试分析或换用来源。'
+            ? extraction?.titleOnly
+              ? '未获取到可用于指标抽取的有效正文，请重试分析或换用数据文件。'
+              : extraction?.unavailable
+                ? '大模型未就绪，未执行指标抽取；当前仅保留来源正文。'
                 : '该文档没有可供模型抽取的正文内容。'
             : extraction?.failed
               ? '大模型指标抽取失败，已保留来源，可重试分析。'

@@ -1,5 +1,10 @@
 import { CHINA_REGIONS } from './china-regions';
 
+/** Organization names can contain literal region names (联合 in 联合国). */
+export function regionMatchText(query: string): string {
+  return query.replace(/联合国/g, ' ');
+}
+
 /** Match names independently of the semantic catalog, including cities without 市. */
 export function inferQueryRegions(query: string): string[] {
   const matches: string[] = [];

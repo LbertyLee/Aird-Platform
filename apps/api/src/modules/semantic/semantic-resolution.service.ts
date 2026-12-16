@@ -4,7 +4,10 @@ import { DeepSeekChatService } from '../../infrastructure/ai/deepseek-chat.servi
 import { countryCode } from '../../common/utils/query-countries';
 import { WPP_METRICS } from '../../research/population-metrics';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
-import { inferQueryRegions } from '../../common/utils/query-regions';
+import {
+  inferQueryRegions,
+  regionMatchText,
+} from '../../common/utils/query-regions';
 import { externalSourceDatasetWhere } from '../dataset/dataset-scope';
 import { rankIndicatorsForQuery } from '../analysis/indicator-query-rank';
 import {
@@ -447,6 +450,7 @@ export class SemanticResolutionService {
     dictionaries: DictRow[],
     query: string,
   ): SemanticCatalog {
+    const regionText = this.normalizeQueryText(regionMatchText(query));
     return {
       metrics: indicators.map((i) => ({
         code: i.code,
@@ -468,10 +472,7 @@ export class SemanticResolutionService {
           (d) =>
             d.locationKind !== LocationKind.region ||
             [d.code, d.name, ...(d.aliases ?? [])].some((term) =>
-              this.containsTerm(
-                this.normalizeQueryText(query),
-                this.normalizeQueryText(term),
-              ),
+              this.containsTerm(regionText, this.normalizeQueryText(term)),
             ),
         )
         .map((d) => ({
@@ -753,12 +754,15 @@ export class SemanticResolutionService {
       )
       .map((c) => ({ code: c.code, name: c.name, conceptId: c.id }));
 
+    const regionText = regionMatchText(lower);
     const dimensions = dictionaries
       .filter((d) => {
         // 兜底时跳过时间粒度，避免「2025年」误命中「5年」
         if (d.type === 'time_granularity') return false;
+        const scope =
+          d.locationKind === LocationKind.region ? regionText : lower;
         return [d.name, d.code, ...(d.aliases ?? [])].some((c) =>
-          this.containsTerm(lower, this.normalizeQueryText(c)),
+          this.containsTerm(scope, this.normalizeQueryText(c)),
         );
       })
       .map((d) => ({
@@ -801,9 +805,11 @@ export class SemanticResolutionService {
   }
 
   private inferTimeFallback(text: string): ResolvedTime {
-    const range = text.match(/20\d{2}\s*年?\s*[-—~～至到]\s*20\d{2}\s*年?/);
+    const range = text.match(
+      /(?:19|20)\d{2}\s*年?\s*[-—~～至到]\s*(?:19|20)\d{2}\s*年?/,
+    );
     if (range) {
-      const years = range[0].match(/20\d{2}/g);
+      const years = range[0].match(/(?:19|20)\d{2}/g);
       if (years && years.length >= 2) {
         return { type: 'RANGE', start: years[0], end: years[1] };
       }
@@ -813,7 +819,7 @@ export class SemanticResolutionService {
       const { start, end } = recentCompletedYearRange(recentCount);
       return { type: 'RANGE', start, end };
     }
-    const yearMatch = text.match(/20\d{2}/);
+    const yearMatch = text.match(/(?:19|20)\d{2}/);
     if (yearMatch) return { type: 'YEAR', value: Number(yearMatch[0]) };
     return { type: 'UNKNOWN' };
   }

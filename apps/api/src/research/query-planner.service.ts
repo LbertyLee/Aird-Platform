@@ -2,7 +2,10 @@ import { Injectable } from '@nestjs/common';
 import type { ResearchFilters, ResearchQueryPlan } from '@agent/contracts';
 import type { ResearchCatalog } from './research-catalog.service';
 import { containsSearchTerm } from './research-filtering';
-import { inferQueryRegions } from '../common/utils/query-regions';
+import {
+  inferQueryRegions,
+  regionMatchText,
+} from '../common/utils/query-regions';
 import { inferQueryCountries } from '../common/utils/query-countries';
 import {
   parseRecentYearCount,
@@ -29,7 +32,10 @@ export class QueryPlannerService {
     const regions = unique([
       ...inferQueryRegions(query),
       ...filters.regions,
-      ...this.detectCatalogValues(text, catalog.entries.regions),
+      ...this.detectCatalogValues(
+        regionMatchText(text),
+        catalog.entries.regions,
+      ),
     ]);
     const entities = unique([
       ...filters.entities,
@@ -98,10 +104,13 @@ export class QueryPlannerService {
     if (recentCount) {
       ranges.push(recentCompletedRangeLabel(recentCount));
     }
-    const years = text.match(/20\d{2}\s*年?\s*[-—~～至到]\s*20\d{2}\s*年?/g) ?? [];
+    const years =
+      text.match(
+        /(?:19|20)\d{2}\s*年?\s*[-—~～至到]\s*(?:19|20)\d{2}\s*年?/g,
+      ) ?? [];
     ranges.push(
       ...years.map((range) => {
-        const pair = range.match(/20\d{2}/g) ?? [];
+        const pair = range.match(/(?:19|20)\d{2}/g) ?? [];
         return pair.length >= 2 ? `${pair[0]}-${pair[1]}` : range;
       }),
     );

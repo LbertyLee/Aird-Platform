@@ -226,6 +226,38 @@ function page(
   };
 }
 
+it('discovers a relative workbook URL with spaces in a script catalogue', async () => {
+  const { service, parser, fetchBytes } = setup();
+  fetchBytes.mockImplementation(async (url) => {
+    if (url === `${host}/wup/downloads`)
+      return page(
+        '<base href="/wup/"><script src="main.js"></script>',
+        'text/html',
+      );
+    if (url === `${host}/wup/main.js`)
+      return page(
+        '{"name":"WUP2025-F02","url":"assets/Download/Countries and Aggregates/WUP2025-F02-Degree-of-Urbanization_percPop_by_category.xlsx"}',
+        'application/javascript',
+      );
+    if (url.endsWith('.xlsx'))
+      return page(
+        'workbook',
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+    return undefined;
+  });
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/wup/downloads` }],
+    'Degree of Urbanization 1950-2020',
+    { structuredIntent: true },
+  );
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toContain(
+    `${host}/wup/assets/Download/Countries%20and%20Aggregates/WUP2025-F02-Degree-of-Urbanization_percPop_by_category.xlsx`,
+  );
+  expect(result).toHaveLength(1);
+  expect(parser.parseBuffer).toHaveBeenCalled();
+});
+
 it('discovers an extensionless API in a script and flattens paginated rows before parsing', async () => {
   const { service, parser, fetchBytes } = setup();
   fetchBytes.mockImplementation(async (url) => {
@@ -756,15 +788,13 @@ it('sends the population token only to its official API and rejects redirects to
     parser as unknown as DocumentParserService,
     new ConfigService({ UN_POPULATION_API_TOKEN: 'test-token' }),
   );
-  const fetchMock = jest
-    .spyOn(global, 'fetch')
-    .mockImplementation(
-      async () =>
-        new Response(null, {
-          status: 302,
-          headers: { location: 'https://evil.org/api/data' },
-        }),
-    );
+  const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(
+    async () =>
+      new Response(null, {
+        status: 302,
+        headers: { location: 'https://evil.org/api/data' },
+      }),
+  );
   const result = await service.discover(
     [
       {
