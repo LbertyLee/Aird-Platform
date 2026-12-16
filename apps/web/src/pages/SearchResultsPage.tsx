@@ -326,6 +326,7 @@ export default function SearchResultsPage({
     sourceIds: string[];
   } | null>(null);
   const reanalysisAbortRef = useRef<AbortController | null>(null);
+  const reanalysisRunRef = useRef<string | null>(null);
   const analysisRunRef = useRef(result?.runId);
   analysisRunRef.current = pendingSearch ? undefined : result?.runId;
   const locationKeyRef = useRef(locationKey);
@@ -343,6 +344,19 @@ export default function SearchResultsPage({
     setQueryDraft(result?.query ?? '');
     setHighlightedSourceId(undefined);
   }, [result?.runId, result?.query]);
+  useEffect(() => {
+    if (
+      !reanalysisAbortRef.current ||
+      !reanalysisRunRef.current ||
+      result?.runId === reanalysisRunRef.current
+    )
+      return;
+    reanalysisAbortRef.current.abort();
+    reanalysisAbortRef.current = null;
+    reanalysisRunRef.current = null;
+    setReanalyzing(false);
+    setReanalysisStep(0);
+  }, [result?.runId]);
   useEffect(() => {
     analysisAbortRef.current?.abort();
     analysisAbortRef.current = null;
@@ -746,6 +760,7 @@ export default function SearchResultsPage({
     const controller = new AbortController();
     reanalysisAbortRef.current?.abort();
     reanalysisAbortRef.current = controller;
+    reanalysisRunRef.current = previous.runId;
     setReanalyzing(true);
     setReanalysisStep(0);
     setActionError('');
@@ -811,6 +826,9 @@ export default function SearchResultsPage({
         reanalysisAbortRef.current !== controller
       )
         return;
+      reanalysisAbortRef.current = null;
+      reanalysisRunRef.current = null;
+      setReanalyzing(false);
       setSavedAnalysis(undefined);
       onResult({
         ...next,
@@ -832,9 +850,22 @@ export default function SearchResultsPage({
     } finally {
       if (reanalysisAbortRef.current === controller) {
         reanalysisAbortRef.current = null;
+        reanalysisRunRef.current = null;
         setReanalyzing(false);
       }
     }
+  }
+
+  function selectHistoryResult(next: ResearchSearchResponse) {
+    const controller = reanalysisAbortRef.current;
+    if (controller) {
+      reanalysisAbortRef.current = null;
+      reanalysisRunRef.current = null;
+      controller.abort();
+      setReanalyzing(false);
+      setReanalysisStep(0);
+    }
+    onHistorySelect(next);
   }
 
   function highlightCitationSource(source: ResearchSource) {
@@ -976,7 +1007,7 @@ export default function SearchResultsPage({
                       : ''
                   }
                   title={item.query}
-                  onClick={() => onHistorySelect(item.result)}
+                  onClick={() => selectHistoryResult(item.result)}
                   disabled={running}
                 >
                   <span>{item.query}</span>

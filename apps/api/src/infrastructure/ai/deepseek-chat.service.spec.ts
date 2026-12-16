@@ -69,6 +69,8 @@ describe('DeepSeekChatService prompt contracts', () => {
     )!.content;
 
     expect(systemPrompt).toContain('metricMappings');
+    expect(systemPrompt).toContain('每个不同指标概念恰好一项');
+    expect(systemPrompt).toContain('不能被当成多个不同指标');
     expect(systemPrompt).toContain('metrics 目录');
     expect(systemPrompt).not.toMatch(
       /WPP|population_total|人口总量|GDP|国家统计局/,

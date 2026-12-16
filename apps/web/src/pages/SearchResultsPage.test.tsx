@@ -26,6 +26,7 @@ import {
   SearchClientTimeoutError,
   createAnalysisSession,
   getAnalysisSession,
+  getResearchHistory,
   getRecentAnalysisSessions,
   type AnalysisSession,
 } from '../api/data-analysis';
@@ -360,7 +361,10 @@ function Page({
       }}
       pendingSearch={pending}
       onClearPending={() => setPending(null)}
-      onHistorySelect={vi.fn()}
+      onHistorySelect={(next) => {
+        setResult(next);
+        setIds([]);
+      }}
       onAnalysisPending={vi.fn()}
       onAnalysisReady={vi.fn()}
       onSearchFailed={vi.fn()}
@@ -565,6 +569,52 @@ it('重新分析真正重新检索，保留旧来源和取消勾选状态，再�
         .querySelector('input') as HTMLInputElement
     ).checked,
   ).toBe(false);
+});
+
+it('重新分析期间切换到其他任务后，取消旧请求并展示所选任务数据', async () => {
+  const search = deferred<ResearchSearchResponse>();
+  const otherTask: ResearchSearchResponse = {
+    ...initial,
+    runId: 'other-task',
+    query: '其他任务的问题',
+    answer: '其他任务的报告内容',
+    sources: [source('other-source')],
+  };
+  vi.mocked(searchDataAnalysisAsync).mockReturnValueOnce(search.promise);
+  vi.mocked(getResearchHistory).mockResolvedValue([
+    {
+      id: otherTask.runId,
+      query: otherTask.query,
+      createdAt: '2026-12-01T00:00:00Z',
+      result: otherTask,
+    },
+  ]);
+  render(
+    <MemoryRouter>
+      <Page />
+    </MemoryRouter>,
+  );
+  await waitFor(() => expect(getResearchHistory).toHaveBeenCalled());
+
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: '重新分析' }) as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByRole('button', { name: '重新分析' }));
+  await screen.findByRole('region', { name: '重新分析进度' });
+  fireEvent.click(await screen.findByRole('button', { name: /其他任务的问题/ }));
+
+  expect(await screen.findByText(otherTask.answer)).toBeTruthy();
+  expect(screen.queryByRole('region', { name: '重新分析进度' })).toBeNull();
+  await act(async () => {
+    search.resolve({ ...initial, runId: 'stale-reanalysis' });
+  });
+  expect(screen.getByText(otherTask.answer)).toBeTruthy();
+  expect(screen.queryByText('原初步报告')).toBeNull();
+  expect(carryResearchSources).not.toHaveBeenCalled();
+  expect(generateResearchReport).not.toHaveBeenCalled();
 });
 
 it('重新分析等待超时后退出加载并说明服务端任务状态可能未结束', async () => {

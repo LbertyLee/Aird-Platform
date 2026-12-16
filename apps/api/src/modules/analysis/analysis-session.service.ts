@@ -305,7 +305,12 @@ export class AnalysisSessionService {
       : selectedSources.flatMap((source) =>
           source.id ===
             (mapping?.success ? mapping.data.sourceId : undefined) ||
-          source.origin === 'upload'
+          source.origin === 'upload' ||
+          // Annual snapshots were already verified and scoped when the search
+          // run created them. The lightweight re-analysis plan has no semantic
+          // metric resolution, so applying its label filter here can discard
+          // every row when a canonical code and the user's wording differ.
+          source.metadata?.annualSnapshot === true
             ? [source]
             : scopeStructuredSource(source, queryPlan),
         );

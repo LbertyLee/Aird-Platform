@@ -360,7 +360,7 @@ export class DeepSeekChatService {
                       `上一次解析缺少这些结构化字段：${options.repairMissing.join('、')}。请重新完整解析原问题，优先把每个自然语言指标映射到业务目录或所选数据集目录中的规范代码，并返回 metricMappings；补齐国家实体和时间范围，不要返回空数组。`,
                     ]
                   : []),
-                '7. 对问题中的每个指标都进行语义归一化，不能依赖用户原词与目录名称完全一致。优先映射到业务目录中的规范指标 code；如果已选择数据集，则优先从该数据集的 metrics 目录选择 code。输出 discovery.metricMappings 数组，每项含 code 和标准 name；目录内使用其 code/name，目录外使用稳定、简洁的 snake_case 语义 code 和规范名称，不要编造数据库 ID。discovery.metrics 保留指标原文或便于检索的描述，不能代替 metricMappings。所有指标都应归一化，不限于人口或其他特定领域。',
+                '7. 对问题中的每个不同指标概念都进行语义归一化，不能依赖用户原词与目录名称完全一致。优先映射到业务目录中的规范指标 code；如果已选择数据集，则优先从该数据集的 metrics 目录选择 code。输出 discovery.metricMappings 数组，每个不同指标概念恰好一项，含 code 和标准 name；目录内使用其 code/name，目录外使用稳定、简洁的 snake_case 语义 code 和规范名称，不要编造数据库 ID。discovery.metrics 保留指标原文或便于检索的同义词，可包含多个检索表达，但这些表达不能被当成多个不同指标；metricMappings 是规范指标及指标数量的依据。所有指标都应归一化，不限于任何特定领域。',
                 '8. 根据问题与来源目录判断现有网站是否覆盖研究需求；缺少合适来源或存在目录外需求时，在 discovery.websites 推荐最多5个真实、权威、直接相关的公开网站（只返回域名或首页URL，不能编造数据页面）。目录充分覆盖时 discovery 的普通描述数组可为空；dataset 按下一条规则单独判断。网站只是待检索候选，不是已核实证据；不确定网站时留空，由搜索引擎发现。',
                 '9. 若用户明确指定某个来源版本或数据集，将 discovery.dataset 设为目录中对应的 dataset code；没有指定数据集时不要推断专用数据集。被选数据集的指标映射必须使用其 metrics 目录中的规范 code。',
                 '10. discovery.entities最多32个，metricMappings、metrics、dimensions、dataNeeds各最多8个，必须服务于用户问题，不要任意扩展主题。用户指定的筛选条件优先。实体一个对象一个名称；时间使用 time 的 YEAR/RANGE。',

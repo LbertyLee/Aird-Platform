@@ -181,7 +181,30 @@ export class SemanticResolutionService {
       );
     }
 
-    const parsed = await this.chat.parseSemanticQuery(text, catalog);
+    let parsed = await this.chat.parseSemanticQuery(text, catalog);
+    if (
+      parsed?.discovery?.metrics.length &&
+      !parsed.discovery.metricMappings?.length &&
+      !parsed.discovery.dataset
+    ) {
+      const repaired = await this.chat.parseSemanticQuery(text, catalog, {
+        repairMissing: ['每个不同指标概念对应的规范 metricMappings'],
+      });
+      if (repaired?.discovery?.metricMappings?.length) {
+        parsed = {
+          ...parsed,
+          discovery: {
+            ...parsed.discovery,
+            metricMappings: repaired.discovery.metricMappings,
+          },
+        };
+        this.logger.warn('Semantic repair completed for missing metric mappings');
+      } else {
+        throw new BadRequestException(
+          '无法规范化问题中的指标，请补充指标名称或统计口径后重试。',
+        );
+      }
+    }
     if (!parsed) this.logger.warn('大模型语义解析失败，回退到目录兜底匹配');
     let resolution = parsed
       ? this.ground(parsed, indicators, entities, concepts, dictionaries, text)
@@ -321,6 +344,10 @@ export class SemanticResolutionService {
             ).values(),
           ],
           discovery: {
+            ...(resolution.discovery?.dataset
+              ? { dataset: resolution.discovery.dataset }
+              : {}),
+            metricMappings: resolution.discovery?.metricMappings ?? [],
             metrics: resolution.discovery?.metrics ?? [],
             entities: [
               ...new Set([

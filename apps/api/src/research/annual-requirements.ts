@@ -330,6 +330,9 @@ export function inferAnnualRequirements(
     return;
 
   const resolveTerm = (term: string) => {
+    const code = term.trim().toLowerCase();
+    if (Object.hasOwn(annualMetricLabels, code))
+      return [code as AnnualMetric];
     const matched = matchMetrics(term, regional);
     return matched.length
       ? matched
@@ -342,9 +345,12 @@ export function inferAnnualRequirements(
       queryMetrics.some((metric) => !selectedMetrics.flat().includes(metric)))
   )
     return;
+  const discoveryMetricGroups = resolution?.discovery?.metricMappings?.length
+    ? resolution.discovery.metricMappings.map(({ code, name }) => [code, name])
+    : (resolution?.discovery?.metrics ?? []).map((metric) => [metric]);
   const semanticMetrics = [
     ...(resolution?.metrics ?? []).map((metric) => [metric.code, metric.name]),
-    ...(resolution?.discovery?.metrics ?? []).map((metric) => [metric]),
+    ...discoveryMetricGroups,
   ].map((terms) => {
     if (
       isTradeRatio &&

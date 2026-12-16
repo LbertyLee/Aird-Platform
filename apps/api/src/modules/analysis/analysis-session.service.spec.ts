@@ -107,4 +107,102 @@ describe('AnalysisSessionService country coverage', () => {
     );
     expect(create).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps verified annual snapshots when the lightweight metric label does not match', async () => {
+    const query = '查找中国、日本 external debt 2015-2025';
+    const source: SourceEntity = {
+      id: 'annual-snapshot',
+      origin: 'local',
+      storageType: 'structured',
+      title: '已核验年度数据',
+      sourceUrl: null,
+      createdAt: new Date().toISOString(),
+      mimeType: 'application/json',
+      excerpt: '',
+      textContent: 'verified annual observations',
+      recordCount: 2,
+      metadata: { annualSnapshot: true, dataOwner: 'user-1' },
+      structuredData: [
+        {
+          entity: '中国',
+          entityCode: 'CHN',
+          year: 2015,
+          indicator: '外债存量总额（现价美元）',
+          indicatorCode: 'external_debt_stocks_usd',
+          value: 1_000,
+          unit: '美元',
+          sourceUrl: 'https://api.worldbank.org/v2/country/CHN',
+          verification: 'verified',
+        },
+        {
+          entity: '日本',
+          entityCode: 'JPN',
+          year: 2015,
+          indicator: '外债存量总额（现价美元）',
+          indicatorCode: 'external_debt_stocks_usd',
+          value: 2_000,
+          unit: '美元',
+          sourceUrl: 'https://api.worldbank.org/v2/country/JPN',
+          verification: 'verified',
+        },
+      ],
+    };
+    const indicator = {
+      id: 'external-debt',
+      code: 'external_debt_stocks_usd',
+      name: '外债存量总额',
+      unit: '美元',
+      definition: '',
+      aliases: [],
+    };
+    const service = new AnalysisSessionService(
+      {
+        researchRun: {
+          findFirst: jest.fn().mockResolvedValue({
+            query,
+            sourceIds: [source.id],
+            filters: { indicators: ['external debt'] },
+            // New mixed search runs can lack annual requirements/coverage even
+            // when they include a verified annual snapshot as a source.
+            resultJson: {},
+          }),
+        },
+        analysisSession: {
+          findFirst: jest.fn().mockResolvedValue({
+            resultJson: { pipelineVersion: 12, status: 'ready' },
+          }),
+          create: jest.fn().mockResolvedValue({
+            id: 'analysis-with-snapshot',
+            createdAt: new Date(),
+          }),
+        },
+        indicator: { findMany: jest.fn().mockResolvedValue([indicator]) },
+      } as never,
+      { getSourcesByIds: jest.fn().mockResolvedValue([source]) } as never,
+      {
+        resolveAccessibleKnowledgeIds: jest.fn().mockResolvedValue(new Set()),
+      } as never,
+      {
+        summarizeAnalysis: jest.fn().mockResolvedValue('外债数据'),
+        translateDisplayNames: jest.fn().mockResolvedValue({}),
+      } as never,
+      { ensureFullText: jest.fn(async (sources) => sources) } as never,
+      { hydrateSources: jest.fn(async (sources) => sources) } as never,
+    );
+
+    const result = await service.create('user-1', {
+      runId: 'mixed-run',
+      query,
+      sourceIds: [source.id],
+    });
+
+    expect(result.observations).toHaveLength(2);
+    expect(result.observations.map((item) => item.entity)).toEqual([
+      '中国',
+      '日本',
+    ]);
+    expect(result.observations.map((item) => item.value)).toEqual([
+      1_000, 2_000,
+    ]);
+  });
 });
