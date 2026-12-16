@@ -57,18 +57,19 @@ export function siteDataDiscoveryTargets(
 
   const isCatalogue = (value: string) => {
     try {
-      return /\/(?:downloads?|datasets?|catalog(?:ue)?|data)(?:\/|$)/i.test(new URL(value).pathname);
-    } catch { return false; }
+      return /\/(?:downloads?|datasets?|catalog(?:ue)?|data)(?:\/|$)/i.test(
+        new URL(value).pathname,
+      );
+    } catch {
+      return false;
+    }
   };
-  const isTopical = (value: string) => {
-    try { return new URL(value).pathname.replace(/\/+$/, '').length > 0; }
-    catch { return false; }
-  };
-  // Use only observed URLs. Download pages and topical roots must not be crowded
-  // out by generic search hits when the crawl has only a handful of root slots.
+  // Use only observed URLs. Search-result catalogue paths should precede
+  // generic planned homepages; topical directories from document hits are a
+  // fallback, not a substitute for an explicitly linked download page.
   const candidates = [
     ...directDownloads,
-    ...plannedPages.filter(isTopical),
+    ...plannedPages.filter(isCatalogue),
     ...searchPages.filter(isCatalogue),
     ...documentDirectories,
     ...plannedPages,

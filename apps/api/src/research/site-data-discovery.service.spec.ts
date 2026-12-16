@@ -1,6 +1,9 @@
 import { ConfigService } from '@nestjs/config';
 import { DocumentParserService } from './document-parser.service';
-import { SiteDataDiscoveryService, needsStructuredDiscovery } from './site-data-discovery.service';
+import {
+  SiteDataDiscoveryService,
+  needsStructuredDiscovery,
+} from './site-data-discovery.service';
 import { lookup } from 'node:dns/promises';
 import { selectScopedRows } from './structured-coverage';
 import type { ResearchQueryPlan } from '../modules/search/research-query-plan';
@@ -12,19 +15,32 @@ const host = 'https://stats.gov.cn';
 function setup(maxPages = 8) {
   const parser = {
     parseBuffer: jest.fn().mockResolvedValue({
-      storageType: 'structured', structuredData: [{ year: 2020, births: 1200 }],
-      textContent: '2020,1200', recordCount: 1,
+      storageType: 'structured',
+      structuredData: [{ year: 2020, births: 1200 }],
+      textContent: '2020,1200',
+      recordCount: 1,
     }),
   };
   const config = new ConfigService({ SITE_DISCOVERY_MAX_PAGES: maxPages });
-  const service = new SiteDataDiscoveryService(parser as unknown as DocumentParserService, config);
-  const fetchBytes = jest.spyOn(service as unknown as {
-    fetchBytes(url: string): Promise<{ buffer: Buffer; headers: Headers } | undefined>;
-  }, 'fetchBytes');
+  const service = new SiteDataDiscoveryService(
+    parser as unknown as DocumentParserService,
+    config,
+  );
+  const fetchBytes = jest.spyOn(
+    service as unknown as {
+      fetchBytes(
+        url: string,
+      ): Promise<{ buffer: Buffer; headers: Headers } | undefined>;
+    },
+    'fetchBytes',
+  );
   return { service, parser, fetchBytes };
 }
 
-afterEach(() => { jest.useRealTimers(); jest.restoreAllMocks(); });
+afterEach(() => {
+  jest.useRealTimers();
+  jest.restoreAllMocks();
+});
 
 it('overlaps independent directory requests and preserves ranked files and limits', async () => {
   jest.useFakeTimers();
@@ -32,145 +48,273 @@ it('overlaps independent directory requests and preserves ranked files and limit
   let active = 0;
   let peak = 0;
   fetchBytes.mockImplementation(async (url) => {
-    if (url.endsWith('.csv')) return { buffer: Buffer.from('year,births\n2020,1200'), headers: new Headers({ 'content-type': 'text/csv' }) };
+    if (url.endsWith('.csv'))
+      return {
+        buffer: Buffer.from('year,births\n2020,1200'),
+        headers: new Headers({ 'content-type': 'text/csv' }),
+      };
     active++;
     peak = Math.max(peak, active);
     await new Promise((resolve) => setTimeout(resolve, 100));
     active--;
-    const html = url === `${host}/`
-      ? [1, 2, 3, 4].map((n) => `<a href="/data/${n}">数据</a>`).join('')
-      : `<a href="${url}.csv">下载数据</a>`;
-    return { buffer: Buffer.from(html), headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }) };
+    const html =
+      url === `${host}/`
+        ? [1, 2, 3, 4].map((n) => `<a href="/data/${n}">数据</a>`).join('')
+        : `<a href="${url}.csv">下载数据</a>`;
+    return {
+      buffer: Buffer.from(html),
+      headers: new Headers({ 'content-type': 'text/html; charset=utf-8' }),
+    };
   });
   const startedAt = Date.now();
-  const task = service.discover([{ sourceUrl: `${host}/` }], '中国近10年人口出生数量', { structuredIntent: true });
+  const task = service.discover(
+    [{ sourceUrl: `${host}/` }],
+    '中国近10年人口出生数量',
+    { structuredIntent: true },
+  );
   await jest.runAllTimersAsync();
   const results = await task;
   expect(Date.now() - startedAt).toBe(300); // Serial traversal required 500 ms.
   expect(peak).toBe(3);
-  expect(results.map((item) => item.sourceUrl)).toEqual([1, 2, 3, 4].map((n) => `${host}/data/${n}.csv`));
+  expect(results.map((item) => item.sourceUrl)).toEqual(
+    [1, 2, 3, 4].map((n) => `${host}/data/${n}.csv`),
+  );
 });
 
 it('reserves the page budget and rejects duplicate, off-site and disallowed links', async () => {
   const { service, fetchBytes } = setup(2);
   fetchBytes.mockImplementation(async (url) => ({
-    buffer: Buffer.from(url === `${host}/`
-      ? '<a href="/data/1">数据</a><a href="/data/1">数据</a><a href="/data/2">数据</a><a href="https://example.com/data">数据</a><a href="/blocked.csv">数据</a>'
-      : '<a href="/births.csv">下载</a>'),
+    buffer: Buffer.from(
+      url === `${host}/`
+        ? '<a href="/data/1">数据</a><a href="/data/1">数据</a><a href="/data/2">数据</a><a href="https://example.com/data">数据</a><a href="/blocked.csv">数据</a>'
+        : '<a href="/births.csv">下载</a>',
+    ),
     headers: new Headers({ 'content-type': 'text/html' }),
   }));
   await service.discover([{ sourceUrl: `${host}/` }], '出生数量', {
-    structuredIntent: true, allowUrl: (url) => !url.endsWith('blocked.csv'),
+    structuredIntent: true,
+    allowUrl: (url) => !url.endsWith('blocked.csv'),
   });
   expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
-    `${host}/`, `${host}/data/1`, `${host}/births.csv`,
+    `${host}/`,
+    `${host}/data/1`,
+    `${host}/births.csv`,
   ]);
 });
 
 it('opens an observed download catalogue before reports without needing model navigation', async () => {
-  const parser = { parseBuffer: jest.fn().mockResolvedValue({
-    storageType: 'structured', structuredData: [{ year: 2020, value: 12 }],
-    textContent: '2020,12', recordCount: 1,
-  }) };
-  const adaptive = { configured: true, fromBuffer: jest.fn().mockResolvedValue(undefined) };
-  const service = new SiteDataDiscoveryService(parser as never,
-    new ConfigService({ SITE_DISCOVERY_MAX_PAGES: 2 }), adaptive as never);
-  const fetchBytes = jest.spyOn(service as any, 'fetchBytes').mockImplementation(async (url: any) => {
-    if (url === `${host}/topic/`) return page(
-      '<a href="/topic/reports">Urban annual reports</a><a href="/topic/downloads">Downloads</a>', 'text/html');
-    if (url === `${host}/topic/downloads`) return page(
-      '<a href="/files/urban-share.xlsx">Urban population shares 1950–2050</a>', 'text/html');
-    if (url.endsWith('.xlsx')) return page('workbook', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
-    return page('<p>No observations</p>', 'text/html');
-  });
+  const parser = {
+    parseBuffer: jest.fn().mockResolvedValue({
+      storageType: 'structured',
+      structuredData: [{ year: 2020, value: 12 }],
+      textContent: '2020,12',
+      recordCount: 1,
+    }),
+  };
+  const adaptive = {
+    configured: true,
+    fromBuffer: jest.fn().mockResolvedValue(undefined),
+  };
+  const service = new SiteDataDiscoveryService(
+    parser as never,
+    new ConfigService({ SITE_DISCOVERY_MAX_PAGES: 2 }),
+    adaptive as never,
+  );
+  const fetchBytes = jest
+    .spyOn(service as any, 'fetchBytes')
+    .mockImplementation(async (url: any) => {
+      if (url === `${host}/topic/`)
+        return page(
+          '<a href="/topic/reports">Urban annual reports</a><a href="/topic/downloads">Downloads</a>',
+          'text/html',
+        );
+      if (url === `${host}/topic/downloads`)
+        return page(
+          '<a href="/files/urban-share.xlsx">Urban population shares 1950–2050</a>',
+          'text/html',
+        );
+      if (url.endsWith('.xlsx'))
+        return page(
+          'workbook',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+      return page('<p>No observations</p>', 'text/html');
+    });
 
-  const results = await service.discover([{ sourceUrl: `${host}/topic/` }], 'urban population data 1950-2020');
+  const results = await service.discover(
+    [{ sourceUrl: `${host}/topic/` }],
+    'urban population data 1950-2020',
+  );
 
-  expect(results.map((item) => item.sourceUrl)).toContain(`${host}/files/urban-share.xlsx`);
-  expect(fetchBytes.mock.calls.map(([url]) => url)).not.toContain(`${host}/topic/reports`);
-  expect(adaptive.fromBuffer.mock.calls.every((args: unknown[]) => args[1] !== 'page.html')).toBe(true);
+  expect(results.map((item) => item.sourceUrl)).toContain(
+    `${host}/files/urban-share.xlsx`,
+  );
+  expect(fetchBytes.mock.calls.map(([url]) => url)).not.toContain(
+    `${host}/topic/reports`,
+  );
+  expect(
+    adaptive.fromBuffer.mock.calls.every(
+      (args: unknown[]) => args[1] !== 'page.html',
+    ),
+  ).toBe(true);
   expect(parser.parseBuffer).toHaveBeenCalled();
 });
 
 it('does not fetch after the caller deadline', async () => {
   const { service, fetchBytes } = setup();
-  expect(await service.discover([{ sourceUrl: `${host}/` }], '出生数量', {
-    structuredIntent: true, deadline: Date.now() - 1,
-  })).toEqual([]);
+  expect(
+    await service.discover([{ sourceUrl: `${host}/` }], '出生数量', {
+      structuredIntent: true,
+      deadline: Date.now() - 1,
+    }),
+  ).toEqual([]);
   expect(fetchBytes).not.toHaveBeenCalled();
 });
 
 it.each([
   '查找 美国、澳大利亚external debt2015-2025',
-  'US external-debt 2020', 'mortality rate 1980–2020',
-  'annual unemployment rate', 'population last 10 years',
-  'download economic data', '2021年地区生产总值排名前20',
-  '2018-2024 renewable electricity generation', '查询2023年光伏装机容量',
-  '全球专利申请量2010-2024', 'annual hospital beds', 'quarterly semiconductor revenue',
-  '2022年各省铁路营业里程排名', 'compare water consumption 2015-2023',
+  'US external-debt 2020',
+  'mortality rate 1980–2020',
+  'annual unemployment rate',
+  'population last 10 years',
+  'download economic data',
+  '2021年地区生产总值排名前20',
+  '2018-2024 renewable electricity generation',
+  '查询2023年光伏装机容量',
+  '全球专利申请量2010-2024',
+  'annual hospital beds',
+  'quarterly semiconductor revenue',
+  '2022年各省铁路营业里程排名',
+  'compare water consumption 2015-2023',
 ])('starts structured discovery for %s', (query) => {
   expect(needsStructuredDiscovery(query)).toBe(true);
 });
 
-it.each(['what is external debt?', 'explain migration policy', 'capital city of Australia', 'explain the 2020 energy policy', '为什么2021年房价上涨'])
-('keeps general questions out of data discovery: %s', (query) => {
+it.each([
+  'what is external debt?',
+  'explain migration policy',
+  'capital city of Australia',
+  'explain the 2020 energy policy',
+  '为什么2021年房价上涨',
+])('keeps general questions out of data discovery: %s', (query) => {
   expect(needsStructuredDiscovery(query)).toBe(false);
 });
 
 it('uses planner intent for an unknown metric without requiring a year or a hardcoded keyword', () => {
-  expect(needsStructuredDiscovery('获取最新的技术指标', { metrics: ['晶圆良率'], intent: 'metric_query' })).toBe(true);
-  expect(needsStructuredDiscovery('wafer yield', { metrics: ['wafer yield'], intent: 'metric_query' })).toBe(true);
+  expect(
+    needsStructuredDiscovery('获取最新的技术指标', {
+      metrics: ['晶圆良率'],
+      intent: 'metric_query',
+    }),
+  ).toBe(true);
+  expect(
+    needsStructuredDiscovery('wafer yield', {
+      metrics: ['wafer yield'],
+      intent: 'metric_query',
+    }),
+  ).toBe(true);
 });
 
-function page(body: unknown, type = 'application/json', extra: Record<string, string> = {}) {
-  return { buffer: Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)), headers: new Headers({ 'content-type': type, ...extra }) };
+function page(
+  body: unknown,
+  type = 'application/json',
+  extra: Record<string, string> = {},
+) {
+  return {
+    buffer: Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)),
+    headers: new Headers({ 'content-type': type, ...extra }),
+  };
 }
 
 it('discovers an extensionless API in a script and flattens paginated rows before parsing', async () => {
   const { service, parser, fetchBytes } = setup();
   fetchBytes.mockImplementation(async (url) => {
-    if (url === `${host}/`) return page('<script src="/assets/main.js"></script>', 'text/html');
-    if (url.endsWith('.js')) return page('const dataUrl="/api/data?year=2020&page=1";', 'application/javascript');
-    if (url.endsWith('page=1')) return page({ data: [{ year: 2020, value: 12 }], nextPage: '?year=2020&page=2' });
+    if (url === `${host}/`)
+      return page('<script src="/assets/main.js"></script>', 'text/html');
+    if (url.endsWith('.js'))
+      return page(
+        'const dataUrl="/api/data?year=2020&page=1";',
+        'application/javascript',
+      );
+    if (url.endsWith('page=1'))
+      return page({
+        data: [{ year: 2020, value: 12 }],
+        nextPage: '?year=2020&page=2',
+      });
     return page({ data: [{ year: 2021, value: 13 }], nextPage: null });
   });
-  const result = await service.discover([{ sourceUrl: `${host}/` }], 'external debt2015-2025');
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'external debt2015-2025',
+  );
   expect(result).toHaveLength(1);
   expect(JSON.parse(parser.parseBuffer.mock.calls[0][2].toString())).toEqual([
-    { year: 2020, value: 12 }, { year: 2021, value: 13 },
+    { year: 2020, value: 12 },
+    { year: 2021, value: 13 },
   ]);
-  expect(result[0].metadata).toMatchObject({ paginationComplete: true, discoveredFrom: `${host}/`, discoveryPageUrls: [
-    `${host}/api/data?year=2020&page=1`, `${host}/api/data?year=2020&page=2`,
-  ] });
+  expect(result[0].metadata).toMatchObject({
+    paginationComplete: true,
+    discoveredFrom: `${host}/`,
+    discoveryPageUrls: [
+      `${host}/api/data?year=2020&page=1`,
+      `${host}/api/data?year=2020&page=2`,
+    ],
+  });
 });
 
 it('discovers a button download without a file extension using its response MIME', async () => {
   const { service, parser, fetchBytes } = setup();
-  fetchBytes.mockImplementation(async (url) => url === `${host}/`
-    ? page('<button data-download-url="/export?format=csv&amp;year=2020">Export</button>', 'text/html')
-    : page('year,value\n2020,123', 'text/csv'));
-  const result = await service.discover([{ sourceUrl: `${host}/` }], 'external debt2020');
+  fetchBytes.mockImplementation(async (url) =>
+    url === `${host}/`
+      ? page(
+          '<button data-download-url="/export?format=csv&amp;year=2020">Export</button>',
+          'text/html',
+        )
+      : page('year,value\n2020,123', 'text/csv'),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'external debt2020',
+  );
   expect(result[0].sourceUrl).toBe(`${host}/export?format=csv&year=2020`);
   expect(parser.parseBuffer.mock.calls[0][1]).toBe('text/csv');
 });
 
 it('parses binary downloads using their content-disposition filename', async () => {
   const { service, parser, fetchBytes } = setup();
-  fetchBytes.mockResolvedValue(page('year,value\n2020,123', 'application/octet-stream', {
-    'content-disposition': "attachment; filename*=UTF-8''external%20debt.csv",
-  }));
-  const result = await service.discover([{ sourceUrl: `${host}/export` }], 'external debt2020');
+  fetchBytes.mockResolvedValue(
+    page('year,value\n2020,123', 'application/octet-stream', {
+      'content-disposition': "attachment; filename*=UTF-8''external%20debt.csv",
+    }),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/export` }],
+    'external debt2020',
+  );
   expect(result[0].title).toBe('external debt.csv');
   expect(parser.parseBuffer.mock.calls[0][1]).toBe('text/csv');
 });
 
 it('prioritizes relevant downloads using accessible labels rather than the first six files', async () => {
   const { service, fetchBytes } = setup(1);
-  fetchBytes.mockImplementation(async (url) => url === `${host}/`
-    ? page([...Array.from({ length: 8 }, (_, i) => `<a href="/${i}.csv">Download</a>`),
-      '<a href="/debt.csv" aria-label="Table 17 Gross external debt liabilities">Download</a>'].join(''), 'text/html')
-    : page('year,value\n2020,123', 'text/csv'));
-  const result = await service.discover([{ sourceUrl: `${host}/` }], 'external debt2020');
+  fetchBytes.mockImplementation(async (url) =>
+    url === `${host}/`
+      ? page(
+          [
+            ...Array.from(
+              { length: 8 },
+              (_, i) => `<a href="/${i}.csv">Download</a>`,
+            ),
+            '<a href="/debt.csv" aria-label="Table 17 Gross external debt liabilities">Download</a>',
+          ].join(''),
+          'text/html',
+        )
+      : page('year,value\n2020,123', 'text/csv'),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'external debt2020',
+  );
   expect(result).toHaveLength(6);
   expect(result[0].sourceUrl).toBe(`${host}/debt.csv`);
 });
@@ -179,81 +323,192 @@ it.each([
   ['查询2023年光伏装机容量数据', '光伏装机容量', undefined],
   ['annual hospital beds 2015-2023', 'Hospital beds', undefined],
   ['patent applications 2010-2024', 'Patent applications', undefined],
-  ['查找晶圆良率2020-2024', 'Wafer yield', { metrics: ['晶圆良率'], terms: ['wafer yield'] }],
-] as const)('ranks arbitrary subjects and planner translations: %s', async (query, subject, context) => {
-  const { service, fetchBytes } = setup(1);
-  fetchBytes.mockImplementation(async (url) => url === `${host}/`
-    ? page(`<ul>${Array.from({ length: 8 }, (_, i) => `<li><h4>Other series</h4><a href="/${i}.csv">Download</a></li>`).join('')}
-      <li><h4>${subject}</h4><a href="/target.csv">Download</a></li></ul>`, 'text/html')
-    : page('year,value\n2023,123', 'text/csv'));
-  const result = await service.discover([{ sourceUrl: `${host}/` }], query, {
-    context: context ? { metrics: [...context.metrics], terms: [...context.terms] } : undefined,
-  });
-  expect(result[0].sourceUrl).toBe(`${host}/target.csv`);
-});
+  [
+    '查找晶圆良率2020-2024',
+    'Wafer yield',
+    { metrics: ['晶圆良率'], terms: ['wafer yield'] },
+  ],
+] as const)(
+  'ranks arbitrary subjects and planner translations: %s',
+  async (query, subject, context) => {
+    const { service, fetchBytes } = setup(1);
+    fetchBytes.mockImplementation(async (url) =>
+      url === `${host}/`
+        ? page(
+            `<ul>${Array.from({ length: 8 }, (_, i) => `<li><h4>Other series</h4><a href="/${i}.csv">Download</a></li>`).join('')}
+      <li><h4>${subject}</h4><a href="/target.csv">Download</a></li></ul>`,
+            'text/html',
+          )
+        : page('year,value\n2023,123', 'text/csv'),
+    );
+    const result = await service.discover([{ sourceUrl: `${host}/` }], query, {
+      context: context
+        ? { metrics: [...context.metrics], terms: [...context.terms] }
+        : undefined,
+    });
+    expect(result[0].sourceUrl).toBe(`${host}/target.csv`);
+  },
+);
 
 it('follows a relevant subject directory even when its label and path do not say data', async () => {
   const { service, fetchBytes } = setup(2);
   fetchBytes.mockImplementation(async (url) => {
-    if (url === `${host}/`) return page('<a href="/data/other">Other statistics</a><a href="/topics/patents">Patent applications</a>', 'text/html');
-    if (url.endsWith('/patents')) return page('<a href="/patents.csv">Download</a>', 'text/html');
+    if (url === `${host}/`)
+      return page(
+        '<a href="/data/other">Other statistics</a><a href="/topics/patents">Patent applications</a>',
+        'text/html',
+      );
+    if (url.endsWith('/patents'))
+      return page('<a href="/patents.csv">Download</a>', 'text/html');
     return page('year,value\n2023,123', 'text/csv');
   });
-  const result = await service.discover([{ sourceUrl: `${host}/` }], 'patent applications 2020-2024');
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'patent applications 2020-2024',
+  );
   expect(result[0].sourceUrl).toBe(`${host}/patents.csv`);
-  expect(fetchBytes.mock.calls.map(([url]) => url)).not.toContain(`${host}/data/other`);
+  expect(fetchBytes.mock.calls.map(([url]) => url)).not.toContain(
+    `${host}/data/other`,
+  );
 });
 
 it.each([
-  { subject: 'renewable capacity', columns: ['country', 'year', 'renewable capacity'], data: [['China', 2023, 100]] },
-  { subject: 'hospital beds', fields: ['country', 'year', 'hospital beds'], rows: [['China', 2023, 200]] },
-])('parses column-oriented tables for $subject through the real parser', async (body) => {
-  const service = new SiteDataDiscoveryService(new DocumentParserService(undefined!), new ConfigService());
-  jest.spyOn(service as any, 'fetchBytes').mockResolvedValue(page({ payload: body }));
-  const result = await service.discover([{ sourceUrl: `${host}/api/data` }], `annual ${body.subject} 2023`);
-  expect(result[0].recordCount).toBe(1);
-  expect(result[0].structuredData).toEqual([expect.objectContaining({ country: 'China', year: 2023 })]);
-});
+  {
+    subject: 'renewable capacity',
+    columns: ['country', 'year', 'renewable capacity'],
+    data: [['China', 2023, 100]],
+  },
+  {
+    subject: 'hospital beds',
+    fields: ['country', 'year', 'hospital beds'],
+    rows: [['China', 2023, 200]],
+  },
+])(
+  'parses column-oriented tables for $subject through the real parser',
+  async (body) => {
+    const service = new SiteDataDiscoveryService(
+      new DocumentParserService(undefined!),
+      new ConfigService(),
+    );
+    jest
+      .spyOn(service as any, 'fetchBytes')
+      .mockResolvedValue(page({ payload: body }));
+    const result = await service.discover(
+      [{ sourceUrl: `${host}/api/data` }],
+      `annual ${body.subject} 2023`,
+    );
+    expect(result[0].recordCount).toBe(1);
+    expect(result[0].structuredData).toEqual([
+      expect.objectContaining({ country: 'China', year: 2023 }),
+    ]);
+  },
+);
 
 it('extracts unrelated kinds of inline HTML tables and preserves units, headers and missing values', async () => {
   const { service, fetchBytes } = setup(1);
-  fetchBytes.mockResolvedValue(page(`<title>Energy statistics</title>
+  fetchBytes.mockResolvedValue(
+    page(
+      `<title>Energy statistics</title>
     <table><caption>Capacity (MW)</caption><tr><th>Country</th><th>Year</th><th>Solar capacity (MW)</th><th>Wind capacity (MW)</th></tr>
-    <tr><td>China</td><td>2023</td><td>100</td><td>200</td></tr><tr><td>Australia</td><td>2023</td><td></td><td>50</td></tr></table>`, 'text/html'));
-  const result = await service.discover([{ sourceUrl: `${host}/` }], 'renewable capacity 2023');
+    <tr><td>China</td><td>2023</td><td>100</td><td>200</td></tr><tr><td>Australia</td><td>2023</td><td></td><td>50</td></tr></table>`,
+      'text/html',
+    ),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'renewable capacity 2023',
+  );
   expect(result[0].metadata?.provider).toBe('site-html-table');
   expect(result[0].structuredData).toEqual([
-    { Country: 'China', Year: '2023', 'Solar capacity (MW)': '100', 'Wind capacity (MW)': '200', __table: 'Capacity (MW)' },
-    { Country: 'Australia', Year: '2023', 'Solar capacity (MW)': '', 'Wind capacity (MW)': '50', __table: 'Capacity (MW)' },
+    {
+      Country: 'China',
+      Year: '2023',
+      'Solar capacity (MW)': '100',
+      'Wind capacity (MW)': '200',
+      __table: 'Capacity (MW)',
+    },
+    {
+      Country: 'Australia',
+      Year: '2023',
+      'Solar capacity (MW)': '',
+      'Wind capacity (MW)': '50',
+      __table: 'Capacity (MW)',
+    },
   ]);
 });
 
 it('preserves grouped HTML headers and row spans without inventing blank cells', async () => {
   const { service, fetchBytes } = setup(1);
-  fetchBytes.mockResolvedValue(page(`<table>
+  fetchBytes.mockResolvedValue(
+    page(
+      `<table>
     <tr><th rowspan="2">Country</th><th colspan="2">Capacity (MW)</th></tr><tr><th>Solar</th><th>Wind</th></tr>
-    <tr><td rowspan="2">China</td><td>100</td><td>200</td></tr><tr><td>150</td><td>250</td></tr></table>`, 'text/html'));
-  const result = await service.discover([{ sourceUrl: `${host}/` }], 'capacity data');
+    <tr><td rowspan="2">China</td><td>100</td><td>200</td></tr><tr><td>150</td><td>250</td></tr></table>`,
+      'text/html',
+    ),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'capacity data',
+  );
   expect(result[0].structuredData).toEqual([
-    { Country: 'China', 'Capacity (MW) | Solar': '100', 'Capacity (MW) | Wind': '200', __table: '1' },
-    { Country: 'China', 'Capacity (MW) | Solar': '150', 'Capacity (MW) | Wind': '250', __table: '1' },
+    {
+      Country: 'China',
+      'Capacity (MW) | Solar': '100',
+      'Capacity (MW) | Wind': '200',
+      __table: '1',
+    },
+    {
+      Country: 'China',
+      'Capacity (MW) | Solar': '150',
+      'Capacity (MW) | Wind': '250',
+      __table: '1',
+    },
   ]);
 });
 
 it('recognizes a year-column HTML matrix without requiring th tags', async () => {
   const { service, fetchBytes } = setup(1);
-  fetchBytes.mockResolvedValue(page('<table><tr><td>Patent applications</td><td>2022</td><td>2023</td></tr><tr><td>China</td><td>120</td><td>150</td></tr></table>', 'text/html'));
-  const result = await service.discover([{ sourceUrl: `${host}/` }], 'patent applications 2022-2023');
-  expect(result[0].structuredData).toEqual([{ 'Patent applications': 'China', '2022': '120', '2023': '150', __table: '1' }]);
+  fetchBytes.mockResolvedValue(
+    page(
+      '<table><tr><td>Patent applications</td><td>2022</td><td>2023</td></tr><tr><td>China</td><td>120</td><td>150</td></tr></table>',
+      'text/html',
+    ),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'patent applications 2022-2023',
+  );
+  expect(result[0].structuredData).toEqual([
+    {
+      'Patent applications': 'China',
+      '2022': '120',
+      '2023': '150',
+      __table: '1',
+    },
+  ]);
 });
 
 it('does not reuse results ranked for a different semantic metric context', async () => {
   const { service, fetchBytes } = setup(1);
-  fetchBytes.mockImplementation(async (url) => url === `${host}/`
-    ? page('<a href="/solar.csv">Solar capacity</a><a href="/hospital.csv">Hospital beds</a>', 'text/html')
-    : page('year,value\n2023,100', 'text/csv'));
-  const solar = await service.discover([{ sourceUrl: `${host}/` }], 'annual values 2023', { context: { metrics: ['solar capacity'] } });
-  const hospital = await service.discover([{ sourceUrl: `${host}/` }], 'annual values 2023', { context: { metrics: ['hospital beds'] } });
+  fetchBytes.mockImplementation(async (url) =>
+    url === `${host}/`
+      ? page(
+          '<a href="/solar.csv">Solar capacity</a><a href="/hospital.csv">Hospital beds</a>',
+          'text/html',
+        )
+      : page('year,value\n2023,100', 'text/csv'),
+  );
+  const solar = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'annual values 2023',
+    { context: { metrics: ['solar capacity'] } },
+  );
+  const hospital = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'annual values 2023',
+    { context: { metrics: ['hospital beds'] } },
+  );
   expect(solar[0].sourceUrl).toBe(`${host}/solar.csv`);
   expect(hospital[0].sourceUrl).toBe(`${host}/hospital.csv`);
 });
@@ -265,159 +520,333 @@ it.each([
 ])('rejects ambiguous column-oriented JSON: %j', async (body) => {
   const { service, fetchBytes } = setup();
   fetchBytes.mockResolvedValue(page(body));
-  expect(await service.discover([{ sourceUrl: `${host}/api/data` }], 'annual capacity')).toEqual([]);
+  expect(
+    await service.discover(
+      [{ sourceUrl: `${host}/api/data` }],
+      'annual capacity',
+    ),
+  ).toEqual([]);
 });
 
 it('rejects navigation tables and ambiguous duplicate column headers', async () => {
   const { service, fetchBytes } = setup(1);
-  fetchBytes.mockResolvedValue(page('<table><tr><th>Menu</th><th>Link</th></tr><tr><td>Home</td><td>Statistics</td></tr></table><table><tr><th>Value</th><th>Value</th></tr><tr><td>100</td><td>200</td></tr></table>', 'text/html'));
-  expect(await service.discover([{ sourceUrl: `${host}/` }], 'solar capacity data')).toEqual([]);
+  fetchBytes.mockResolvedValue(
+    page(
+      '<table><tr><th>Menu</th><th>Link</th></tr><tr><td>Home</td><td>Statistics</td></tr></table><table><tr><th>Value</th><th>Value</th></tr><tr><td>100</td><td>200</td></tr></table>',
+      'text/html',
+    ),
+  );
+  expect(
+    await service.discover([{ sourceUrl: `${host}/` }], 'solar capacity data'),
+  ).toEqual([]);
 });
 
 it('follows HTTP Link pagination without requiring a JSON next field', async () => {
   const { service, parser, fetchBytes } = setup();
-  fetchBytes.mockResolvedValueOnce(page([{ year: 2020, value: 1 }], 'application/json', {
-    link: '<?page=2>; rel="next"',
-  })).mockResolvedValueOnce(page([{ year: 2021, value: 2 }]));
-  const result = await service.discover([{ sourceUrl: `${host}/api/data?page=1` }], 'external debt2020-2021');
+  fetchBytes
+    .mockResolvedValueOnce(
+      page([{ year: 2020, value: 1 }], 'application/json', {
+        link: '<?page=2>; rel="next"',
+      }),
+    )
+    .mockResolvedValueOnce(page([{ year: 2021, value: 2 }]));
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/api/data?page=1` }],
+    'external debt2020-2021',
+  );
   expect(result[0].metadata?.paginationComplete).toBe(true);
-  expect(JSON.parse(parser.parseBuffer.mock.calls[0][2].toString())).toHaveLength(2);
+  expect(
+    JSON.parse(parser.parseBuffer.mock.calls[0][2].toString()),
+  ).toHaveLength(2);
 });
 
 it('resolves relative script fetches against the document and ignores incomplete JS expressions', async () => {
   const { service, fetchBytes } = setup();
   fetchBytes.mockImplementation(async (url) => {
-    if (url.endsWith('/portal/')) return page('<script src="/assets/main.js"></script>', 'text/html');
-    if (url.endsWith('.js')) return page('fetch("data?year=2020"); fetch("/api/data?country=" + selected);', 'application/javascript');
+    if (url.endsWith('/portal/'))
+      return page('<script src="/assets/main.js"></script>', 'text/html');
+    if (url.endsWith('.js'))
+      return page(
+        'fetch("data?year=2020"); fetch("/api/data?country=" + selected);',
+        'application/javascript',
+      );
     return page([{ year: 2020, value: 123 }]);
   });
-  const result = await service.discover([{ sourceUrl: `${host}/portal/` }], 'external debt2020');
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/portal/` }],
+    'external debt2020',
+  );
   expect(result[0].sourceUrl).toBe(`${host}/portal/data?year=2020`);
-  expect(fetchBytes.mock.calls.map(([url]) => url)).not.toContain(`${host}/api/data?country=`);
+  expect(fetchBytes.mock.calls.map(([url]) => url)).not.toContain(
+    `${host}/api/data?country=`,
+  );
 });
 
 it('handles a JSON API as the initial search result', async () => {
   const { service, parser, fetchBytes } = setup();
   fetchBytes.mockResolvedValue(page({ results: [{ year: 2020, value: 123 }] }));
-  await service.discover([{ sourceUrl: `${host}/series` }], 'external debt2020');
-  expect(JSON.parse(parser.parseBuffer.mock.calls[0][2].toString())).toEqual([{ year: 2020, value: 123 }]);
+  await service.discover(
+    [{ sourceUrl: `${host}/series` }],
+    'external debt2020',
+  );
+  expect(JSON.parse(parser.parseBuffer.mock.calls[0][2].toString())).toEqual([
+    { year: 2020, value: 123 },
+  ]);
 });
 
 it('uses the exact population portal scope for the official endpoint', async () => {
   const { service, fetchBytes } = setup();
-  const root = 'https://population.un.org/dataportal/data/indicators/65/locations/156,840/start/1980/end/2020/table/pivotbylocation';
-  const endpoint = 'https://population.un.org/dataportalapi/api/v1/data/indicators/65/locations/156,840/start/1980/end/2020?pagingInHeader=false';
-  fetchBytes.mockImplementation(async (url) => url === endpoint
-    ? page({ data: [{ locationId: 156, timeLabel: '1980', value: 7.2 }] }) : page('', 'text/html'));
-  const result = await service.discover([{ sourceUrl: root }], 'mortality rate 1980-2020');
+  const root =
+    'https://population.un.org/dataportal/data/indicators/65/locations/156,840/start/1980/end/2020/table/pivotbylocation';
+  const endpoint =
+    'https://population.un.org/dataportalapi/api/v1/data/indicators/65/locations/156,840/start/1980/end/2020?pagingInHeader=false';
+  fetchBytes.mockImplementation(async (url) =>
+    url === endpoint
+      ? page({ data: [{ locationId: 156, timeLabel: '1980', value: 7.2 }] })
+      : page('', 'text/html'),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: root }],
+    'mortality rate 1980-2020',
+  );
   expect(result[0].sourceUrl).toBe(endpoint);
   expect(result[0].metadata?.discoveredFrom).toBe(root);
 });
 
-it.each(['https://evil.org/api/data', 'http://127.0.0.1/api/data', '?page=1', 'http://[invalid'])
-('preserves partial data and flags blocked or cyclic pagination: %s', async (next) => {
-  const { service, fetchBytes } = setup();
-  fetchBytes.mockResolvedValue(page({ data: [{ year: 2020, value: 123 }], next }));
-  const result = await service.discover([{ sourceUrl: `${host}/api/data?page=1` }], 'external debt2020');
-  expect(fetchBytes).toHaveBeenCalledTimes(1);
-  expect(result[0].metadata?.paginationComplete).toBe(false);
-});
+it.each([
+  'https://evil.org/api/data',
+  'http://127.0.0.1/api/data',
+  '?page=1',
+  'http://[invalid',
+])(
+  'preserves partial data and flags blocked or cyclic pagination: %s',
+  async (next) => {
+    const { service, fetchBytes } = setup();
+    fetchBytes.mockResolvedValue(
+      page({ data: [{ year: 2020, value: 123 }], next }),
+    );
+    const result = await service.discover(
+      [{ sourceUrl: `${host}/api/data?page=1` }],
+      'external debt2020',
+    );
+    expect(fetchBytes).toHaveBeenCalledTimes(1);
+    expect(result[0].metadata?.paginationComplete).toBe(false);
+  },
+);
 
 it('bounds API pagination and flags truncation', async () => {
   const { service, fetchBytes } = setup();
   fetchBytes.mockImplementation(async (url) => {
     const index = Number(new URL(url).searchParams.get('page'));
-    return page({ data: [{ year: 2000 + index, value: index }], next: `?page=${index + 1}` });
+    return page({
+      data: [{ year: 2000 + index, value: index }],
+      next: `?page=${index + 1}`,
+    });
   });
-  const result = await service.discover([{ sourceUrl: `${host}/api/data?page=1` }], 'external debt2000-2020');
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/api/data?page=1` }],
+    'external debt2000-2020',
+  );
   expect(fetchBytes).toHaveBeenCalledTimes(5);
   expect(result[0].metadata?.paginationComplete).toBe(false);
 });
 
 it('keeps earlier data when pagination fails and reports an incomplete download', async () => {
   const { service, fetchBytes } = setup();
-  fetchBytes.mockResolvedValueOnce(page({ data: [{ year: 2020, value: 123 }], next: '?page=2' }))
+  fetchBytes
+    .mockResolvedValueOnce(
+      page({ data: [{ year: 2020, value: 123 }], next: '?page=2' }),
+    )
     .mockResolvedValueOnce(undefined);
-  const result = await service.discover([{ sourceUrl: `${host}/api/data?page=1` }], 'external debt2020');
-  expect(result[0].metadata).toMatchObject({ paginationComplete: false, discoveryPageUrls: [`${host}/api/data?page=1`] });
-  await service.discover([{ sourceUrl: `${host}/api/data?page=1` }], 'external debt2020');
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/api/data?page=1` }],
+    'external debt2020',
+  );
+  expect(result[0].metadata).toMatchObject({
+    paginationComplete: false,
+    discoveryPageUrls: [`${host}/api/data?page=1`],
+  });
+  await service.discover(
+    [{ sourceUrl: `${host}/api/data?page=1` }],
+    'external debt2020',
+  );
   expect(fetchBytes).toHaveBeenCalledTimes(3); // Partial results must not suppress a retry via cache.
 });
 
 it('marks missing pagination links incomplete when the API advertises additional rows', async () => {
   const { service, fetchBytes } = setup();
-  fetchBytes.mockResolvedValue(page({ data: [{ year: 2020, value: 123 }], totalRecords: 200 }));
-  const result = await service.discover([{ sourceUrl: `${host}/api/data` }], 'external debt2020');
+  fetchBytes.mockResolvedValue(
+    page({ data: [{ year: 2020, value: 123 }], totalRecords: 200 }),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/api/data` }],
+    'external debt2020',
+  );
   expect(result[0].metadata?.paginationComplete).toBe(false);
 });
 
 it('passes official portal observations through the real parser and downstream scope checks', async () => {
   const parser = new DocumentParserService(undefined!);
   const service = new SiteDataDiscoveryService(parser, new ConfigService());
-  jest.spyOn(service as any, 'fetchBytes').mockResolvedValue(page({ data: [
-    { location: 'China', iso3: 'CHN', timeLabel: '2020', indicator: 'Crude death rate', unitLabel: 'deaths per 1,000 population', value: 7.2 },
-    { location: 'Australia', iso3: 'AUS', timeLabel: '2020', indicator: 'Crude death rate', unitLabel: 'deaths per 1,000 population', value: 6.5 },
-  ] }));
-  const result = await service.discover([{ sourceUrl: `${host}/api/data` }], 'mortality2020');
+  jest.spyOn(service as any, 'fetchBytes').mockResolvedValue(
+    page({
+      data: [
+        {
+          location: 'China',
+          iso3: 'CHN',
+          timeLabel: '2020',
+          indicator: 'Crude death rate',
+          unitLabel: 'deaths per 1,000 population',
+          value: 7.2,
+        },
+        {
+          location: 'Australia',
+          iso3: 'AUS',
+          timeLabel: '2020',
+          indicator: 'Crude death rate',
+          unitLabel: 'deaths per 1,000 population',
+          value: 6.5,
+        },
+      ],
+    }),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/api/data` }],
+    'mortality2020',
+  );
   expect(result[0].recordCount).toBe(2);
   const rows = selectScopedRows(result[0].structuredData, {
-    entities: ['中国'], periods: ['2020'], metrics: ['Crude death rate'], preferredIndicatorCodes: [],
+    entities: ['中国'],
+    periods: ['2020'],
+    metrics: ['Crude death rate'],
+    preferredIndicatorCodes: [],
   } as unknown as ResearchQueryPlan);
   expect(rows).toHaveLength(1);
-  expect(rows[0]).toMatchObject({ countryCode: 'CHN', year: '2020', value: 7.2, unit: 'deaths per 1,000 population' });
+  expect(rows[0]).toMatchObject({
+    countryCode: 'CHN',
+    year: '2020',
+    value: 7.2,
+    unit: 'deaths per 1,000 population',
+  });
 });
 
 it('does not publish API schemas, empty responses or off-site script endpoints as data', async () => {
   const { service, parser, fetchBytes } = setup();
-  fetchBytes.mockImplementation(async (url) => url === `${host}/`
-    ? page('<script>fetch("https://evil.org/api/data");const apiUrl="/api/data";</script>', 'text/html')
-    : page({ data: [{ id: 65, year: 2020, name: 'Indicator metadata' }] }));
-  expect(await service.discover([{ sourceUrl: `${host}/` }], 'mortality1980-2020')).toEqual([]);
+  fetchBytes.mockImplementation(async (url) =>
+    url === `${host}/`
+      ? page(
+          '<script>fetch("https://evil.org/api/data");const apiUrl="/api/data";</script>',
+          'text/html',
+        )
+      : page({ data: [{ id: 65, year: 2020, name: 'Indicator metadata' }] }),
+  );
+  expect(
+    await service.discover([{ sourceUrl: `${host}/` }], 'mortality1980-2020'),
+  ).toEqual([]);
   expect(parser.parseBuffer).not.toHaveBeenCalled();
-  expect(fetchBytes.mock.calls.every(([url]) => url.startsWith(host))).toBe(true);
+  expect(fetchBytes.mock.calls.every(([url]) => url.startsWith(host))).toBe(
+    true,
+  );
 });
 
 it('sends the population token only to its official API and rejects redirects to other hosts', async () => {
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   const parser = { parseBuffer: jest.fn() };
-  const service = new SiteDataDiscoveryService(parser as unknown as DocumentParserService,
-    new ConfigService({ UN_POPULATION_API_TOKEN: 'test-token' }));
-  const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async () =>
-    new Response(null, { status: 302, headers: { location: 'https://evil.org/api/data' } }));
-  const result = await service.discover([{ sourceUrl: 'https://population.un.org/dataportalapi/api/v1/data/indicators/65' }], 'mortality1980-2020');
+  const service = new SiteDataDiscoveryService(
+    parser as unknown as DocumentParserService,
+    new ConfigService({ UN_POPULATION_API_TOKEN: 'test-token' }),
+  );
+  const fetchMock = jest
+    .spyOn(global, 'fetch')
+    .mockImplementation(
+      async () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://evil.org/api/data' },
+        }),
+    );
+  const result = await service.discover(
+    [
+      {
+        sourceUrl:
+          'https://population.un.org/dataportalapi/api/v1/data/indicators/65',
+      },
+    ],
+    'mortality1980-2020',
+  );
   expect(result).toEqual([]);
   expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Authorization: 'Bearer test-token' });
-  fetchMock.mockClear().mockResolvedValue(new Response('[]', { headers: { 'content-type': 'application/json' } }));
-  await service.discover([{ sourceUrl: `${host}/api/data` }], 'external debt2020');
-  expect(fetchMock.mock.calls[0][1]?.headers).not.toHaveProperty('Authorization');
+  expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({
+    Authorization: 'Bearer test-token',
+  });
+  fetchMock
+    .mockClear()
+    .mockResolvedValue(
+      new Response('[]', { headers: { 'content-type': 'application/json' } }),
+    );
+  await service.discover(
+    [{ sourceUrl: `${host}/api/data` }],
+    'external debt2020',
+  );
+  expect(fetchMock.mock.calls[0][1]?.headers).not.toHaveProperty(
+    'Authorization',
+  );
 });
 
 it('rejects private DNS resolutions before making a request', async () => {
-  (lookup as jest.Mock).mockResolvedValue([{ address: '127.0.0.1', family: 4 }]);
-  const service = new SiteDataDiscoveryService({} as DocumentParserService, new ConfigService());
+  (lookup as jest.Mock).mockResolvedValue([
+    { address: '127.0.0.1', family: 4 },
+  ]);
+  const service = new SiteDataDiscoveryService(
+    {} as DocumentParserService,
+    new ConfigService(),
+  );
   const fetchMock = jest.spyOn(global, 'fetch');
-  expect(await service.discover([{ sourceUrl: `${host}/api/data` }], 'external debt2020')).toEqual([]);
+  expect(
+    await service.discover(
+      [{ sourceUrl: `${host}/api/data` }],
+      'external debt2020',
+    ),
+  ).toEqual([]);
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
 it('does not parse authentication errors as data', async () => {
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   const parser = { parseBuffer: jest.fn() };
-  const service = new SiteDataDiscoveryService(parser as unknown as DocumentParserService, new ConfigService());
-  jest.spyOn(global, 'fetch').mockResolvedValue(new Response(null, { status: 401 }));
-  expect(await service.discover([{ sourceUrl: `${host}/api/data` }], 'external debt2020')).toEqual([]);
+  const service = new SiteDataDiscoveryService(
+    parser as unknown as DocumentParserService,
+    new ConfigService(),
+  );
+  jest
+    .spyOn(global, 'fetch')
+    .mockResolvedValue(new Response(null, { status: 401 }));
+  expect(
+    await service.discover(
+      [{ sourceUrl: `${host}/api/data` }],
+      'external debt2020',
+    ),
+  ).toEqual([]);
   expect(parser.parseBuffer).not.toHaveBeenCalled();
 });
 
 it('limits streaming response bytes even without a content-length header', async () => {
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   const parser = { parseBuffer: jest.fn() };
-  const service = new SiteDataDiscoveryService(parser as unknown as DocumentParserService,
-    new ConfigService({ SITE_DISCOVERY_MAX_BYTES: 256_000 }));
-  jest.spyOn(global, 'fetch').mockResolvedValue(new Response(Buffer.alloc(256_001), {
-    headers: { 'content-type': 'application/json' },
-  }));
-  expect(await service.discover([{ sourceUrl: `${host}/api/data` }], 'external debt2020')).toEqual([]);
+  const service = new SiteDataDiscoveryService(
+    parser as unknown as DocumentParserService,
+    new ConfigService({ SITE_DISCOVERY_MAX_BYTES: 256_000 }),
+  );
+  jest.spyOn(global, 'fetch').mockResolvedValue(
+    new Response(Buffer.alloc(256_001), {
+      headers: { 'content-type': 'application/json' },
+    }),
+  );
+  expect(
+    await service.discover(
+      [{ sourceUrl: `${host}/api/data` }],
+      'external debt2020',
+    ),
+  ).toEqual([]);
   expect(parser.parseBuffer).not.toHaveBeenCalled();
 });
