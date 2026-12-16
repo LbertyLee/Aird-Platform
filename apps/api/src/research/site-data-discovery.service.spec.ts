@@ -67,6 +67,31 @@ it('reserves the page budget and rejects duplicate, off-site and disallowed link
   ]);
 });
 
+it('opens an observed download catalogue before reports without needing model navigation', async () => {
+  const parser = { parseBuffer: jest.fn().mockResolvedValue({
+    storageType: 'structured', structuredData: [{ year: 2020, value: 12 }],
+    textContent: '2020,12', recordCount: 1,
+  }) };
+  const adaptive = { configured: true, fromBuffer: jest.fn().mockResolvedValue(undefined) };
+  const service = new SiteDataDiscoveryService(parser as never,
+    new ConfigService({ SITE_DISCOVERY_MAX_PAGES: 2 }), adaptive as never);
+  const fetchBytes = jest.spyOn(service as any, 'fetchBytes').mockImplementation(async (url: any) => {
+    if (url === `${host}/topic/`) return page(
+      '<a href="/topic/reports">Urban annual reports</a><a href="/topic/downloads">Downloads</a>', 'text/html');
+    if (url === `${host}/topic/downloads`) return page(
+      '<a href="/files/urban-share.xlsx">Urban population shares 1950–2050</a>', 'text/html');
+    if (url.endsWith('.xlsx')) return page('workbook', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+    return page('<p>No observations</p>', 'text/html');
+  });
+
+  const results = await service.discover([{ sourceUrl: `${host}/topic/` }], 'urban population data 1950-2020');
+
+  expect(results.map((item) => item.sourceUrl)).toContain(`${host}/files/urban-share.xlsx`);
+  expect(fetchBytes.mock.calls.map(([url]) => url)).not.toContain(`${host}/topic/reports`);
+  expect(adaptive.fromBuffer.mock.calls.every((args: unknown[]) => args[1] !== 'page.html')).toBe(true);
+  expect(parser.parseBuffer).toHaveBeenCalled();
+});
+
 it('does not fetch after the caller deadline', async () => {
   const { service, fetchBytes } = setup();
   expect(await service.discover([{ sourceUrl: `${host}/` }], '出生数量', {

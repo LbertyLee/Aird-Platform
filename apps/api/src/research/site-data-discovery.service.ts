@@ -102,7 +102,7 @@ export class SiteDataDiscoveryService {
     while (queue.length && pages < this.maxPages && Date.now() < navigationDeadline) {
       queue.sort((a, b) => a.depth - b.depth ||
         Number(Boolean(b.modelSelected)) - Number(Boolean(a.modelSelected)) ||
-        discoveryRelevance(query, b.label, b.url, options.context) - discoveryRelevance(query, a.label, a.url, options.context));
+        navigationScore(b, query, options.context) - navigationScore(a, query, options.context));
       // Reserve the page budget before starting requests. Process responses in
       // queue order so network timing cannot change breadth-first prioritization.
       const batch: CrawlLink[] = [];
@@ -134,8 +134,14 @@ export class SiteDataDiscoveryService {
         if (!isHtml(contentType)) continue;
         const html = decodeExternalHtml(new Uint8Array(response.buffer).buffer, contentType);
         const title = stripHtml(html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1] ?? '网页数据表');
+        const observedLinks = [...extractLinks(html, current.url), ...portalDataLinks(html, current.url)];
+        const hasDataRoute = observedLinks.some((link) =>
+          this.sameHost(link.url, hostname) && options.allowUrl?.(link.url) !== false &&
+          (isStructuredUrl(link.url) || isDataCatalogue(link.label, link.url)));
         let modeled: AdaptiveExtraction | undefined;
-        if (this.adaptiveEnabled && this.adaptive?.configured && options.adaptiveBudget!.calls > 0 && options.navigationBudget!.calls > 0 && Date.now() < deadline) {
+        // Follow explicit data links first. Model navigation is a fallback for
+        // ambiguous layouts, not a prerequisite to opening a download catalogue.
+        if (!hasDataRoute && this.adaptiveEnabled && this.adaptive?.configured && options.adaptiveBudget!.calls > 0 && options.navigationBudget!.calls > 0 && Date.now() < deadline) {
           options.navigationBudget!.calls--;
           modeled = await this.adaptive.fromBuffer(Buffer.from(html), 'page.html', 'text/html', current.url,
             query, options.context ?? {}, deadline, options.adaptiveBudget!).catch(() => undefined);
@@ -163,7 +169,7 @@ export class SiteDataDiscoveryService {
           if (options.allowUrl?.(script) !== false) scripts.set(script, current.url);
         }
         const modelLinks = new Set(modeled?.links.map((link) => link.url));
-        for (const link of [...(modeled?.links ?? []), ...extractLinks(html, current.url), ...portalDataLinks(html, current.url)]) {
+        for (const link of [...(modeled?.links ?? []), ...observedLinks]) {
           if (!this.relatedHost(link.url, hostname) || options.allowUrl?.(link.url) === false) continue;
           // Cross-subdomain navigation must be explicitly selected from real links by
           // the model; generic heuristic crawling stays on the original host.
@@ -431,6 +437,14 @@ function extractLinks(html: string, baseUrl: string): Array<{ url: string; label
   for (const link of htmlDataDocument(html, baseUrl).links)
     if (!links.some((existing) => existing.url === link.url)) links.push(link);
   return links;
+}
+
+function isDataCatalogue(label: string, url: string) {
+  return /\b(?:downloads?|datasets?|catalog(?:ue)?|data\s+(?:tables?|files?|bank))\b|下载|数据目录|数据表/i.test(`${label} ${url}`);
+}
+
+function navigationScore(link: CrawlLink, query: string, context?: DataDiscoveryContext) {
+  return (isDataCatalogue(link.label, link.url) ? 100 : 0) + discoveryRelevance(query, link.label, link.url, context);
 }
 
 function isNavigationLink(label: string, url: string) {

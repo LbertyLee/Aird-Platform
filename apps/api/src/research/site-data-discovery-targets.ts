@@ -55,11 +55,24 @@ export function siteDataDiscoveryTargets(
     }
   }
 
+  const isCatalogue = (value: string) => {
+    try {
+      return /\/(?:downloads?|datasets?|catalog(?:ue)?|data)(?:\/|$)/i.test(new URL(value).pathname);
+    } catch { return false; }
+  };
+  const isTopical = (value: string) => {
+    try { return new URL(value).pathname.replace(/\/+$/, '').length > 0; }
+    catch { return false; }
+  };
+  // Use only observed URLs. Download pages and topical roots must not be crowded
+  // out by generic search hits when the crawl has only a handful of root slots.
   const candidates = [
     ...directDownloads,
+    ...plannedPages.filter(isTopical),
+    ...searchPages.filter(isCatalogue),
+    ...documentDirectories,
     ...plannedPages,
     ...searchPages,
-    ...documentDirectories,
   ];
   const targets: string[] = [];
   const seen = new Set<string>();
