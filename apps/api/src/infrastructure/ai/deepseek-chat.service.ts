@@ -269,7 +269,7 @@ export class DeepSeekChatService {
   async parseSemanticQuery(
     query: string,
     catalog: SemanticCatalog,
-    options: { expandEntityGroups?: boolean } = {},
+    options: { expandEntityGroups?: boolean; repairMissing?: string[] } = {},
   ): Promise<LlmSemanticParseResult | null> {
     if (!this.client) return null;
     const catalogJson = JSON.stringify(
@@ -321,9 +321,14 @@ export class DeepSeekChatService {
                 '   若问题含「近N年/最近N年」，RANGE 必须按当前公历推算：end=去年，start=end-N+1（统计用完整公历年，不含当年）；勿使用训练数据里的固定年份。',
                 '5. confidence 为 0~1 的小数。',
                 '6. 只输出 JSON，不要 markdown。',
+                ...(options.repairMissing?.length
+                  ? [
+                      `上一次解析缺少这些结构化字段：${options.repairMissing.join('、')}。请重新完整解析原问题，优先把自然语言指标映射到目录 code 或 discovery.metrics；例如“人口数量/人口总量/总人口”应统一映射为 population_total。补齐国家实体和时间范围，不要返回空数组。`,
+                    ]
+                  : []),
                 '7. 优先匹配业务目录；命中目录时使用目录 code 和标准名称。目录未覆盖的指标、实体或分析维度不得丢弃，也不得强行映射到相近目录项，应分别放入 discovery.metrics / entities / dimensions（字符串数组）；dimensions描述用户需要的分组/切片维度及其取值（如“行业=制造业”）。不要为目录外对象编造目录编码。部分覆盖时目录项放入 codes，目录外需求放入 discovery。',
                 '8. 根据问题与来源目录判断现有网站是否覆盖研究需求；缺少合适来源或存在目录外需求时，在 discovery.websites 推荐最多5个真实、权威、直接相关的公开网站（只返回域名或首页URL，不能编造数据页面）。目录充分覆盖时 discovery 的普通描述数组可为空；dataset 按下一条规则单独判断。网站只是待检索候选，不是已核实证据；不确定网站时留空，由搜索引擎发现。',
-                '9. 若用户明确指定联合国《世界人口展望》2024版（UN WPP 2024）作为数据版本或来源，且未要求本系统不支持的高/低生育等变体，将 discovery.dataset 设为 "un_wpp_2024"；仅有一般人口问题时不要设置。该数据集的指标如能明确对应，discovery.metrics 使用规范代码 population_total、tfr、births、net_migration；实体保留国家标准名称或 ISO3 代码，时间使用 time 的 YEAR/RANGE。不要因用户使用“人口数量”等不同说法而漏掉其语义。',
+                '9. 若用户明确指定联合国《世界人口展望》2024版（UN WPP 2024）作为数据版本或来源，且未要求本系统不支持的高/低生育等变体，将 discovery.dataset 设为 "un_wpp_2024"；仅有一般人口问题时不要设置。必须把自然语言指标转换成该数据集的规范代码：人口数量、人口总量、人口总数、总人口、人口规模、人口预测数量均为 population_total；总和生育率为 tfr；出生人数、新生人口为 births；净移民、净迁移人数为 net_migration。该专用数据集中指标必须返回这些规范代码之一，禁止把原始中文指标名称放入 discovery.metrics。实体使用一个国家一个名称，优先国家标准中文名或 ISO3 代码；时间使用 time 的 YEAR/RANGE。',
                 '10. discovery.entities最多32个，metrics、dimensions、dataNeeds各最多8个，必须服务于用户问题，不要任意扩展主题。用户指定的筛选条件优先。',
                 '11. 集合型对象（如主要经济体、G7、G20、新兴经济体）也是有效研究范围，不能因目录没有同名实体就丢弃。先解释采用的范围，再展开具体国家或地区；目录内成员用entityCodes，目录外成员用discovery.entities，不要把集合名称当成具体国家。显式指定的国家、范围和排除条件优先，不能擅自扩大。',
                 '12. entityGroups记录集合的name、basis（选择依据或默认口径）和members（具体成员名称）。主要经济体未指定口径时，以名义GDP规模和全球经济影响力给出通常的10至15个候选经济体；不能宣称这些候选就是指定年份的前十排名。排名、最新成员及数值要在dataNeeds里注明需要权威来源核实。没有集合型对象时entityGroups为空数组。',

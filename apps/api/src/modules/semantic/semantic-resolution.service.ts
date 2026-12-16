@@ -1,6 +1,8 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { CommonStatus, LocationKind } from '@prisma/client';
 import { DeepSeekChatService } from '../../infrastructure/ai/deepseek-chat.service';
+import { countryCode } from '../../common/utils/query-countries';
+import { WPP_METRICS } from '../../research/population-metrics';
 import { PrismaService } from '../../infrastructure/prisma/prisma.service';
 import { inferQueryRegions } from '../../common/utils/query-regions';
 import { externalSourceDatasetWhere } from '../dataset/dataset-scope';
@@ -142,6 +144,106 @@ export class SemanticResolutionService {
           concepts,
           dictionaries,
         );
+    if (parsed?.discovery?.dataset === 'un_wpp_2024') {
+      const missing: string[] = [];
+      const wppMetricCodes = new Set<string>(
+        WPP_METRICS.map((metric) => metric.code),
+      );
+      const resolvedWppMetrics = [
+        ...resolution.metrics.map((metric) => metric.code),
+        ...(resolution.discovery?.metrics ?? []),
+      ].filter((code) => wppMetricCodes.has(code));
+      if (!resolvedWppMetrics.length)
+        missing.push('指标（例如 population_total）');
+      const resolvedCountries = [
+        ...resolution.entities.flatMap((entity) => [entity.code, entity.name]),
+        ...(resolution.discovery?.entities ?? []),
+        ...(resolution.entityGroups ?? []).flatMap((group) => group.members),
+      ].filter((name) => countryCode(name));
+      if (!resolvedCountries.length)
+        missing.push('国家或地区');
+      if (
+        resolution.time.type === 'UNKNOWN' ||
+        (resolution.time.type === 'RANGE' &&
+          (!resolution.time.start || !resolution.time.end))
+      )
+        missing.push('年份或年份范围');
+      if (missing.length) {
+        const repaired = await this.chat.parseSemanticQuery(text, catalog, {
+          repairMissing: missing,
+        });
+        if (repaired) {
+          const repairedResolution = this.ground(
+            repaired,
+            indicators,
+            entities,
+            concepts,
+            dictionaries,
+            text,
+          );
+          resolution = {
+            ...resolution,
+            ...repairedResolution,
+            metrics: [
+              ...new Map(
+                [...resolution.metrics, ...repairedResolution.metrics].map(
+                  (metric) => [metric.code, metric],
+                ),
+              ).values(),
+            ],
+            entities: [
+              ...new Map(
+                [...resolution.entities, ...repairedResolution.entities].map(
+                  (entity) => [entity.entityId, entity],
+                ),
+              ).values(),
+            ],
+            time:
+              repairedResolution.time.type === 'UNKNOWN'
+                ? resolution.time
+                : repairedResolution.time,
+            discovery: {
+              dataset:
+                repairedResolution.discovery?.dataset ??
+                resolution.discovery?.dataset,
+              metrics: [
+                ...new Set([
+                  ...(resolution.discovery?.metrics ?? []),
+                  ...(repairedResolution.discovery?.metrics ?? []),
+                ]),
+              ],
+              entities: [
+                ...new Set([
+                  ...(resolution.discovery?.entities ?? []),
+                  ...(repairedResolution.discovery?.entities ?? []),
+                ]),
+              ],
+              dimensions: [
+                ...new Set([
+                  ...(resolution.discovery?.dimensions ?? []),
+                  ...(repairedResolution.discovery?.dimensions ?? []),
+                ]),
+              ],
+              dataNeeds: [
+                ...new Set([
+                  ...(resolution.discovery?.dataNeeds ?? []),
+                  ...(repairedResolution.discovery?.dataNeeds ?? []),
+                ]),
+              ],
+              websites: [
+                ...new Set([
+                  ...(resolution.discovery?.websites ?? []),
+                  ...(repairedResolution.discovery?.websites ?? []),
+                ]),
+              ],
+            },
+          };
+          this.logger.warn(
+            `Semantic repair completed for WPP request missing=${missing.join(',')}`,
+          );
+        }
+      }
+    }
     const groupScope = withEntityGroupScope(text, resolution);
     if (
       (entityGroupName(text) || groupScope.entityGroups?.length) &&

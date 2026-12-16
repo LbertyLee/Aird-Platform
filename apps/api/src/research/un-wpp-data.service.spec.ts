@@ -45,6 +45,23 @@ describe('UnWppDataService', () => {
     })).toBeUndefined();
   });
 
+  it('maps the LLM-normalized population quantity metric to the official series', () => {
+    const scope = wpp2024ScopeFromResolution({
+      metrics: [], entities: [], concepts: [], dimensions: [],
+      intent: 'metric_query', confidence: 1,
+      time: { type: 'RANGE', start: '1950', end: '2100' },
+      discovery: {
+        dataset: 'un_wpp_2024',
+        metrics: ['population_total'],
+        entities: ['CHN', 'USA', 'IND'],
+        dimensions: [], dataNeeds: [], websites: [],
+      },
+    });
+    expect(scope?.metrics.map(({ code }) => code)).toEqual(['population_total']);
+    expect(scope?.countries.map(({ code }) => code)).toEqual(['CHN', 'USA', 'IND']);
+    expect(scope?.years).toHaveLength(151);
+  });
+
   it('recognizes UN population portal results and hydrates recent births from WPP', async () => {
     const portal: SourceEntity = {
       id: 'un-population-portal',
