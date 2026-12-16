@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { CommonStatus, LocationKind } from '@prisma/client';
 import { DeepSeekChatService } from '../../infrastructure/ai/deepseek-chat.service';
 import { countryCode } from '../../common/utils/query-countries';
@@ -59,6 +59,41 @@ type DictRow = {
   locationKind: LocationKind | null;
 };
 
+function missingDatasetRequirements(
+  dataset: NonNullable<SemanticCatalog['datasets']>[number],
+  resolution: SemanticResolution,
+): string[] {
+  const missing: string[] = [];
+  const datasetMetricCodes = new Set(
+    dataset.metrics.map((metric) => metric.code),
+  );
+  const resolvedDatasetMetrics = [
+    ...resolution.metrics.map((metric) => metric.code),
+    ...(resolution.discovery?.metricMappings ?? []).map(
+      (metric) => metric.code,
+    ),
+  ].filter((code) => datasetMetricCodes.has(code));
+  if (dataset.required?.includes('metrics') && !resolvedDatasetMetrics.length)
+    missing.push('指标到所选数据集目录代码的映射');
+
+  const resolvedCountries = [
+    ...resolution.entities.flatMap((entity) => [entity.code, entity.name]),
+    ...(resolution.discovery?.entities ?? []),
+    ...(resolution.entityGroups ?? []).flatMap((group) => group.members),
+  ].filter((name) => countryCode(name));
+  if (dataset.required?.includes('entities') && !resolvedCountries.length)
+    missing.push('国家或地区');
+
+  if (
+    dataset.required?.includes('time') &&
+    (resolution.time.type === 'UNKNOWN' ||
+      (resolution.time.type === 'RANGE' &&
+        (!resolution.time.start || !resolution.time.end)))
+  )
+    missing.push('年份或年份范围');
+  return missing;
+}
+
 /**
  * Semantic Layer 解析：由大模型理解自然语言，再对照业务目录落地 code。
  * 未配置 LLM 时退化为目录子串匹配兜底。
@@ -110,6 +145,19 @@ export class SemanticResolutionService {
       text,
     );
     catalog.sources = sources;
+    catalog.datasets = [
+      {
+        code: 'un_wpp_2024',
+        name: '联合国世界人口展望 2024',
+        description: '年度人口观测，采用官方中方案序列。',
+        required: ['metrics', 'entities', 'time'],
+        metrics: WPP_METRICS.map((metric) => ({
+          code: metric.code,
+          name: metric.name,
+          unit: metric.unit,
+        })),
+      },
+    ];
 
     if (!this.chat.isReady()) {
       this.logger.warn(
@@ -144,30 +192,11 @@ export class SemanticResolutionService {
           concepts,
           dictionaries,
         );
-    if (parsed?.discovery?.dataset === 'un_wpp_2024') {
-      const missing: string[] = [];
-      const wppMetricCodes = new Set<string>(
-        WPP_METRICS.map((metric) => metric.code),
-      );
-      const resolvedWppMetrics = [
-        ...resolution.metrics.map((metric) => metric.code),
-        ...(resolution.discovery?.metrics ?? []),
-      ].filter((code) => wppMetricCodes.has(code));
-      if (!resolvedWppMetrics.length)
-        missing.push('指标（例如 population_total）');
-      const resolvedCountries = [
-        ...resolution.entities.flatMap((entity) => [entity.code, entity.name]),
-        ...(resolution.discovery?.entities ?? []),
-        ...(resolution.entityGroups ?? []).flatMap((group) => group.members),
-      ].filter((name) => countryCode(name));
-      if (!resolvedCountries.length)
-        missing.push('国家或地区');
-      if (
-        resolution.time.type === 'UNKNOWN' ||
-        (resolution.time.type === 'RANGE' &&
-          (!resolution.time.start || !resolution.time.end))
-      )
-        missing.push('年份或年份范围');
+    const selectedDataset = catalog.datasets?.find(
+      (dataset) => dataset.code === parsed?.discovery?.dataset,
+    );
+    if (selectedDataset) {
+      const missing = missingDatasetRequirements(selectedDataset, resolution);
       if (missing.length) {
         const repaired = await this.chat.parseSemanticQuery(text, catalog, {
           repairMissing: missing,
@@ -212,6 +241,14 @@ export class SemanticResolutionService {
                   ...(repairedResolution.discovery?.metrics ?? []),
                 ]),
               ],
+              metricMappings: [
+                ...(resolution.discovery?.metricMappings ?? []),
+                ...(repairedResolution.discovery?.metricMappings ?? []),
+              ].filter(
+                (metric, index, values) =>
+                  values.findIndex((item) => item.code === metric.code) ===
+                  index,
+              ),
               entities: [
                 ...new Set([
                   ...(resolution.discovery?.entities ?? []),
@@ -239,9 +276,17 @@ export class SemanticResolutionService {
             },
           };
           this.logger.warn(
-            `Semantic repair completed for WPP request missing=${missing.join(',')}`,
+            `Semantic repair completed for selected dataset missing=${missing.join(',')}`,
           );
         }
+        const stillMissing = missingDatasetRequirements(
+          selectedDataset,
+          resolution,
+        );
+        if (stillMissing.length)
+          throw new BadRequestException(
+            `无法解析所选数据集所需字段：${stillMissing.join('、')}。请补充查询条件后重试。`,
+          );
       }
     }
     const groupScope = withEntityGroupScope(text, resolution);
@@ -597,6 +642,7 @@ export class SemanticResolutionService {
               ...(parsed.discovery?.dataset
                 ? { dataset: parsed.discovery.dataset }
                 : {}),
+              metricMappings: parsed.discovery?.metricMappings ?? [],
               metrics: parsed.discovery?.metrics ?? [],
               dimensions: parsed.discovery?.dimensions ?? [],
               dataNeeds: parsed.discovery?.dataNeeds ?? [],

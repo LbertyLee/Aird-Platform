@@ -43,8 +43,10 @@ export type ResolvedEntityGroup = {
 
 /** Request-scoped research needs, never database IDs or verified evidence. */
 export type ResearchDiscovery = {
-  /** LLM-selected official dataset adapter for source-specific structured retrieval. */
-  dataset?: 'un_wpp_2024';
+  /** LLM-selected dataset adapter from the runtime dataset catalog. */
+  dataset?: string;
+  /** Model-normalized indicator mapping; the source phrase remains available for display. */
+  metricMappings?: Array<{ code: string; name: string }>;
   metrics: string[];
   entities: string[];
   /** AI-identified analytical dimensions that are not present in the catalog. */
@@ -103,6 +105,13 @@ export type SemanticCatalog = {
   entities: SemanticCatalogItem[];
   concepts: SemanticCatalogItem[];
   dimensions: SemanticCatalogItem[];
+  datasets?: Array<{
+    code: string;
+    name: string;
+    description?: string;
+    required?: Array<'metrics' | 'entities' | 'time'>;
+    metrics: Array<{ code: string; name: string; unit: string }>;
+  }>;
 };
 
 /** Evidence adequacy, evaluated against every original subgoal. */

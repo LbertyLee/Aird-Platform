@@ -102,7 +102,8 @@ describe('SearchOrchestratorService WPP route', () => {
           time: { type: 'RANGE', start: '1950', end: '2100' },
           discovery: {
             dataset: 'un_wpp_2024',
-            metrics: ['population_total'],
+            metrics: ['人口总量'],
+            metricMappings: [{ code: 'population_total', name: '人口总量' }],
             entities: ['澳大利亚'], dimensions: [], dataNeeds: [], websites: [],
           },
         },

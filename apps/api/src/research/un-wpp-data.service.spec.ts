@@ -15,13 +15,26 @@ describe('UnWppDataService', () => {
   const service = new UnWppDataService();
   it('builds the WPP 2024 scope from the LLM semantic resolution', () => {
     const scope = wpp2024ScopeFromResolution({
-      metrics: [], entities: [], concepts: [], dimensions: [],
-      intent: 'metric_query', confidence: 1,
+      metrics: [],
+      entities: [],
+      concepts: [],
+      dimensions: [],
+      intent: 'metric_query',
+      confidence: 1,
       time: { type: 'RANGE', start: '1950', end: '2100' },
       discovery: {
         dataset: 'un_wpp_2024',
-        metrics: ['population_total', 'tfr', 'births', 'net_migration'],
-        entities: ['澳大利亚', '法国'], dimensions: [], dataNeeds: [], websites: [],
+        metrics: ['人口总量', '总和生育率', '新生人口', '净迁移人数'],
+        metricMappings: [
+          { code: 'population_total', name: '人口总量' },
+          { code: 'tfr', name: '总和生育率' },
+          { code: 'births', name: '出生人数' },
+          { code: 'net_migration', name: '净迁移人数' },
+        ],
+        entities: ['澳大利亚', '法国'],
+        dimensions: [],
+        dataNeeds: [],
+        websites: [],
       },
     });
 
@@ -38,28 +51,75 @@ describe('UnWppDataService', () => {
       'population_total',
       'tfr',
     ]);
-    expect(wpp2024ScopeFromResolution({
-      metrics: [], entities: [], concepts: [], dimensions: [], intent: 'metric_query', confidence: 1,
-      time: { type: 'RANGE', start: '1950', end: '2100' },
-      discovery: { metrics: [], entities: [], dimensions: [], dataNeeds: [], websites: [] },
-    })).toBeUndefined();
+    expect(
+      wpp2024ScopeFromResolution({
+        metrics: [],
+        entities: [],
+        concepts: [],
+        dimensions: [],
+        intent: 'metric_query',
+        confidence: 1,
+        time: { type: 'RANGE', start: '1950', end: '2100' },
+        discovery: {
+          metrics: [],
+          entities: [],
+          dimensions: [],
+          dataNeeds: [],
+          websites: [],
+        },
+      }),
+    ).toBeUndefined();
   });
 
   it('maps the LLM-normalized population quantity metric to the official series', () => {
     const scope = wpp2024ScopeFromResolution({
-      metrics: [], entities: [], concepts: [], dimensions: [],
-      intent: 'metric_query', confidence: 1,
+      metrics: [],
+      entities: [],
+      concepts: [],
+      dimensions: [],
+      intent: 'metric_query',
+      confidence: 1,
       time: { type: 'RANGE', start: '1950', end: '2100' },
       discovery: {
         dataset: 'un_wpp_2024',
-        metrics: ['population_total'],
+        metrics: ['人口数量'],
+        metricMappings: [{ code: 'population_total', name: '人口总量' }],
         entities: ['CHN', 'USA', 'IND'],
-        dimensions: [], dataNeeds: [], websites: [],
+        dimensions: [],
+        dataNeeds: [],
+        websites: [],
       },
     });
-    expect(scope?.metrics.map(({ code }) => code)).toEqual(['population_total']);
-    expect(scope?.countries.map(({ code }) => code)).toEqual(['CHN', 'USA', 'IND']);
+    expect(scope?.metrics.map(({ code }) => code)).toEqual([
+      'population_total',
+    ]);
+    expect(scope?.countries.map(({ code }) => code)).toEqual([
+      'CHN',
+      'USA',
+      'IND',
+    ]);
     expect(scope?.years).toHaveLength(151);
+  });
+
+  it('does not infer dataset series from unnormalized natural-language metrics', () => {
+    const scope = wpp2024ScopeFromResolution({
+      metrics: [],
+      entities: [],
+      concepts: [],
+      dimensions: [],
+      intent: 'metric_query',
+      confidence: 1,
+      time: { type: 'RANGE', start: '1950', end: '2100' },
+      discovery: {
+        dataset: 'un_wpp_2024',
+        metrics: ['人口总量', '新生人口'],
+        entities: ['CHN'],
+        dimensions: [],
+        dataNeeds: [],
+        websites: [],
+      },
+    });
+    expect(scope).toBeUndefined();
   });
 
   it('recognizes UN population portal results and hydrates recent births from WPP', async () => {
@@ -76,7 +136,9 @@ describe('UnWppDataService', () => {
       createdAt: new Date().toISOString(),
     };
     expect(isWppSource(portal)).toBe(true);
-    const years = Array.from({ length: 10 }, (_, index) => String(2016 + index));
+    const years = Array.from({ length: 10 }, (_, index) =>
+      String(2016 + index),
+    );
     const [hydrated] = await service.hydrateSources(
       [portal],
       '中国近10年人口出生数量',
@@ -88,8 +150,15 @@ describe('UnWppDataService', () => {
     expect(hydrated.metadata?.analysisProvider).toBe('un-wpp-2024');
     expect(rows).toHaveLength(8);
     expect(rows.map((row) => row.year)).toEqual(years.slice(0, 8).map(Number));
-    expect(rows.every((row) => typeof row.value === 'number' && row.indicatorCode === 'births')).toBe(true);
-    expect(rows.find((row) => row.year === 2023)?.estimateType).toBe('estimate');
+    expect(
+      rows.every(
+        (row) =>
+          typeof row.value === 'number' && row.indicatorCode === 'births',
+      ),
+    ).toBe(true);
+    expect(rows.find((row) => row.year === 2023)?.estimateType).toBe(
+      'estimate',
+    );
     expect(rows.some((row) => row.estimateType === 'projection')).toBe(false);
   });
 
@@ -98,9 +167,27 @@ describe('UnWppDataService', () => {
       .spyOn(global, 'fetch')
       .mockRejectedValue(new Error('network access disabled in this test'));
     const scope = wpp2024ScopeFromResolution({
-      metrics: [], entities: [], concepts: [], dimensions: [], intent: 'metric_query', confidence: 1,
+      metrics: [],
+      entities: [],
+      concepts: [],
+      dimensions: [],
+      intent: 'metric_query',
+      confidence: 1,
       time: { type: 'RANGE', start: '1950', end: '2100' },
-      discovery: { dataset: 'un_wpp_2024', metrics: ['population_total', 'tfr', 'births', 'net_migration'], entities: ['澳大利亚', '法国'], dimensions: [], dataNeeds: [], websites: [] },
+      discovery: {
+        dataset: 'un_wpp_2024',
+        metrics: ['人口总量', '总和生育率', '新生人口', '净迁移人数'],
+        metricMappings: [
+          { code: 'population_total', name: '人口总量' },
+          { code: 'tfr', name: '总和生育率' },
+          { code: 'births', name: '出生人数' },
+          { code: 'net_migration', name: '净迁移人数' },
+        ],
+        entities: ['澳大利亚', '法国'],
+        dimensions: [],
+        dataNeeds: [],
+        websites: [],
+      },
     });
     let result: Awaited<ReturnType<UnWppDataService['retrieveQuerySource']>>;
     try {

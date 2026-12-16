@@ -1,7 +1,11 @@
 import { createReadStream } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
-import { Injectable, Logger, ServiceUnavailableException } from '@nestjs/common';
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from '@nestjs/common';
 import { Readable, Transform } from 'node:stream';
 import { createGunzip } from 'node:zlib';
 import { parse } from 'csv-parse';
@@ -64,12 +68,12 @@ export function wpp2024ScopeFromResolution(
   const metricCodes = new Set(
     [
       ...resolution.metrics.map((metric) => metric.code),
-      ...(resolution.discovery.metrics ?? []),
+      ...(resolution.discovery.metricMappings ?? []).map(
+        (metric) => metric.code,
+      ),
     ].map((code) => code.trim().toLowerCase()),
   );
-  const metrics = WPP_METRICS.filter((metric) =>
-    metricCodes.has(metric.code),
-  );
+  const metrics = WPP_METRICS.filter((metric) => metricCodes.has(metric.code));
   const names = [
     ...resolution.entities.flatMap((entity) => [entity.code, entity.name]),
     ...(resolution.discovery.entities ?? []),
@@ -133,10 +137,13 @@ export class UnWppDataService {
     );
   }
 
-  async retrieveQuerySource(scope: WppQueryScope): Promise<{
-    scope: WppQueryScope;
-    source: SourceEntity;
-  } | undefined> {
+  async retrieveQuerySource(scope: WppQueryScope): Promise<
+    | {
+        scope: WppQueryScope;
+        source: SourceEntity;
+      }
+    | undefined
+  > {
     const placeholder: SourceEntity = {
       id: 'un-wpp-2024-direct-query',
       title: '联合国 WPP 2024 官方年度数据',
@@ -199,12 +206,7 @@ export class UnWppDataService {
     const years = periods
       .map(Number)
       .filter((year) => Number.isInteger(year) && year >= 1950 && year <= 2100);
-    if (
-      !metrics.length ||
-      !countries.length ||
-      !years.length
-    )
-      return sources;
+    if (!metrics.length || !countries.length || !years.length) return sources;
     // Never silently substitute the medium scenario for another explicitly requested variant.
     if (
       /高(?:方案|情景|变体)|低(?:方案|情景|变体)|high\s*(?:variant|fertility|scenario)|low\s*(?:variant|fertility|scenario)|constant\s*fertility|不变生育|恒定生育|零迁移|zero\s*migration/i.test(
@@ -217,7 +219,10 @@ export class UnWppDataService {
     ].sort();
     // A generic historical lookup must not gain projected births merely because
     // search returned a UN portal page. WPP 2024 estimates end in 2023.
-    const allowsProjection = /wpp|世界人口展望|world\s+population\s+prospects|预测|projection|forecast/i.test(query);
+    const allowsProjection =
+      /wpp|世界人口展望|world\s+population\s+prospects|预测|projection|forecast/i.test(
+        query,
+      );
     const selectedYears = [...new Set(years)]
       .filter((year) => allowsProjection || year <= 2023)
       .sort((a, b) => a - b);
@@ -241,14 +246,21 @@ export class UnWppDataService {
         ),
       );
     };
-    if (sources.some((source) =>
-      hasOfficialSnapshot(source) && coversRequestedRows(source.structuredData),
-    )) return sources;
-    const candidates = sources.filter((source) =>
-      hasOfficialSnapshot(source) ||
-      (isWppSource(source) &&
-        (source.structuredData == null ||
-          (Array.isArray(source.structuredData) && !source.structuredData.length))),
+    if (
+      sources.some(
+        (source) =>
+          hasOfficialSnapshot(source) &&
+          coversRequestedRows(source.structuredData),
+      )
+    )
+      return sources;
+    const candidates = sources.filter(
+      (source) =>
+        hasOfficialSnapshot(source) ||
+        (isWppSource(source) &&
+          (source.structuredData == null ||
+            (Array.isArray(source.structuredData) &&
+              !source.structuredData.length))),
     );
     if (!candidates.length) return sources;
     try {
@@ -302,7 +314,9 @@ export class UnWppDataService {
       );
       const ownerId = candidates[0].id;
       if (hasOfficialSnapshot(candidates[0]) && !coversRequestedRows(rows))
-        throw new Error('official file did not cover the requested snapshot scope');
+        throw new Error(
+          'official file did not cover the requested snapshot scope',
+        );
       return sources.map((source) =>
         source.id === ownerId
           ? {
@@ -439,32 +453,44 @@ export class UnWppDataService {
       headerRow.eachCell((cell, column) => {
         if (typeof cell.value === 'string') columns.set(cell.value, column);
       });
-      const required = [columnNames.code, columnNames.location, columnNames.year,
-        ...metricColumns.values()];
+      const required = [
+        columnNames.code,
+        columnNames.location,
+        columnNames.year,
+        ...metricColumns.values(),
+      ];
       if (required.some((name) => !columns.has(name)))
         throw new Error(`WPP workbook ${sheet.name} schema mismatch`);
 
       worksheet.eachRow({ includeEmpty: false }, (row, rowNumber) => {
         if (rowNumber < 18) return;
-        const code = this.workbookText(row.getCell(columns.get(columnNames.code)!).value);
+        const code = this.workbookText(
+          row.getCell(columns.get(columnNames.code)!).value,
+        );
         const year = Number(row.getCell(columns.get(columnNames.year)!).value);
         if (
           !selectedCountries.has(code) ||
           !selectedYears.has(year) ||
           year < sheet.min ||
           year > sheet.max
-        ) return;
+        )
+          return;
         const key = `${code}/${year}`;
-        if (seen.has(key)) throw new Error(`duplicate WPP workbook row: ${key}`);
+        if (seen.has(key))
+          throw new Error(`duplicate WPP workbook row: ${key}`);
         seen.add(key);
         const item: AnnualRow = {
-          country: this.workbookText(row.getCell(columns.get(columnNames.location)!).value),
+          country: this.workbookText(
+            row.getCell(columns.get(columnNames.location)!).value,
+          ),
           countryCode: code,
           year,
           variant: sheet.variant,
         };
         for (const [metricColumn, field] of metricColumns) {
-          const value = this.workbookNumber(row.getCell(columns.get(field)!).value);
+          const value = this.workbookNumber(
+            row.getCell(columns.get(field)!).value,
+          );
           if (value !== undefined) item[metricColumn] = value;
         }
         rows.push(item);
@@ -474,7 +500,8 @@ export class UnWppDataService {
   }
 
   private workbookText(value: ExcelJS.CellValue): string {
-    if (typeof value === 'string' || typeof value === 'number') return String(value);
+    if (typeof value === 'string' || typeof value === 'number')
+      return String(value);
     if (value && typeof value === 'object' && 'text' in value)
       return String(value.text);
     return '';
