@@ -278,6 +278,38 @@ it('logs page, script, candidate, download and parse stages without query string
   expect(diagnostics).not.toContain('do-not-log');
 });
 
+it.each([
+  '<base href="../"><a href="files/urban-share.xlsx">Urban population shares</a>',
+  '<base href=../><a href=files/urban-share.xlsx>Urban population shares</a>',
+  '<base href="../"><button data-download-url="files/urban-share.xlsx">Download</button>',
+])(
+  'resolves document download controls using the HTML base: %s',
+  async (html) => {
+    const { service, fetchBytes } = setup();
+    const root = `${host}/portal/downloads/`;
+    const file = `${host}/portal/files/urban-share.xlsx`;
+    fetchBytes.mockImplementation(async (url) => {
+      if (url === root) return page(html, 'text/html');
+      if (url === file)
+        return page(
+          'workbook',
+          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        );
+      return undefined;
+    });
+    const result = await service.discover(
+      [{ sourceUrl: root }],
+      'Urban population shares',
+      { structuredIntent: true },
+    );
+    const fetched = fetchBytes.mock.calls.map(([url]) => url);
+    expect(fetched).toContain(file);
+    expect(fetched).not.toContain(`${root}files/urban-share.xlsx`);
+    expect(fetched).not.toContain(`${host}/files/urban-share.xlsx`);
+    expect(result).toHaveLength(1);
+  },
+);
+
 it('discovers a relative workbook URL with spaces in a script catalogue', async () => {
   const { service, parser, fetchBytes } = setup();
   fetchBytes.mockImplementation(async (url) => {

@@ -169,7 +169,12 @@ export class AdaptiveDataExtractionService {
         );
         const parsed = planSchema.safeParse(raw);
         if (!parsed.success) {
-          feedback = ['输出不符合提取方案JSON结构，请修复，不能生成数值或代码'];
+          feedback = [
+            '输出不符合提取方案JSON结构，请根据以下字段错误修复，不能生成数值或代码',
+            ...parsed.error.issues
+              .slice(0, 12)
+              .map((issue) => `${issue.path.join('.')}: ${issue.message}`),
+          ];
           continue;
         }
         const { rows, errors } = executeDataPlan(
@@ -331,6 +336,7 @@ export function executeDataPlan(
       const entityRef = series.entityIndex
         ? fieldRef(series.entityIndex)
         : series.entityRef;
+      let entityCodeRef: string | undefined;
       if (series.entityIndex) {
         const rawEntity = evidence.get(entityRef)?.trim() ?? '';
         const allowed = context.entityCodes?.find(
@@ -340,8 +346,27 @@ export function executeDataPlan(
           rawEntity !== series.entityCode &&
           rawEntity !== allowed?.name &&
           countryCode(rawEntity) !== series.entityCode
-        )
-          continue;
+        ) {
+          // A name may use an unfamiliar official spelling. For wide tables,
+          // corroborate it with an explicitly labelled ISO3 cell on the same row.
+          const codeColumn = wide
+            ? grid.rows[series.periodIndex! - 1].findIndex((header) =>
+                /^ISO[\s_-]*3(?:[\s_-]*Code)?$/i.test(header.trim()),
+              )
+            : -1;
+          const codeRef =
+            codeColumn >= 0 ? fieldRef(codeColumn + 1) : undefined;
+          if (
+            wide &&
+            !countryCode(rawEntity) &&
+            codeRef &&
+            evidence.get(codeRef)?.trim() === series.entityCode
+          ) {
+            entityCodeRef = codeRef;
+          } else {
+            continue;
+          }
+        }
       }
       const metricRef = series.metricIndex
         ? fieldRef(series.metricIndex)
@@ -409,6 +434,7 @@ export function executeDataPlan(
           periodRef,
           metricRef,
           entityRef,
+          ...(entityCodeRef ? { entityCodeRef } : {}),
           unitRef,
           frequencyRef: series.frequencyRef,
           ...(series.categoryRef
@@ -450,6 +476,9 @@ function annualFrequencyEvidence(
 }
 
 function explicitUnit(text: string): string {
+  // A unit can be stated explicitly in a longer title or definition.
+  if (/\bper\s*cent\b|\bpercent(?:age)?\b|百分比|百分率/i.test(text))
+    return 'percent';
   // Translate explicit currency/scale labels only; never infer currency from a
   // country, the requested target unit or an unqualified dollar sign.
   if (/美元|\bUSD\b|U\.?S\.?\s*(?:dollars?|\$)/i.test(text)) {

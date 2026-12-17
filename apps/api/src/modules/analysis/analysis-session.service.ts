@@ -279,7 +279,7 @@ export class AnalysisSessionService {
       const result = existing.resultJson as unknown as AnalysisResult;
       if (
         !result.tableMapping &&
-        result.pipelineVersion === 15 &&
+        result.pipelineVersion === 16 &&
         result.status === 'ready'
       )
         return {
@@ -1600,18 +1600,35 @@ export class AnalysisSessionService {
               (observationCounts.get(source.id) ?? 0) + 1,
             );
           }
+          const isModelLayout =
+            value.extractionMethod === 'model_layout' &&
+            typeof value.indicator === 'string' &&
+            value.indicator.trim().length > 0 &&
+            value.citation !== null &&
+            typeof value.citation === 'object' &&
+            typeof (value.citation as Record<string, unknown>).valueRef ===
+              'string';
           if (
-            (source.origin === 'upload' ||
-              source.metadata?.provider === 'site-navigation') &&
-            /^(xlsx?|csv|json)$/.test(String(source.metadata?.format ?? '')) &&
+            (isModelLayout ||
+              ((source.origin === 'upload' ||
+                source.metadata?.provider === 'site-navigation') &&
+                /^(xlsx?|csv|json)$/.test(
+                  String(source.metadata?.format ?? ''),
+                ))) &&
             !inferredIndicator &&
             !matchedMappings.length
           ) {
             const dimensions = periodAndEntity(value);
-            for (const cell of uploadedNumericCells(value, dimensions.period)) {
+            const cells = uploadedNumericCells(value, dimensions.period).filter(
+              (cell) => !isModelLayout || cell.field === 'value',
+            );
+            for (const cell of cells) {
+              const category = categoryOf(value);
               const name =
                 source.metadata?.tableMapping === undefined
-                  ? cell.label
+                  ? isModelLayout && category.category
+                    ? `${cell.label} · ${category.category}`
+                    : cell.label
                   : (source.metadata.tableMapping as ResearchTableMapping)
                       .label;
               const unit = cell.unit ?? '未标注';
@@ -1649,6 +1666,7 @@ export class AnalysisSessionService {
                     typeof value.__originalField === 'string'
                       ? value.__originalField
                       : cell.field,
+                  ...(value.citation ? { evidence: value.citation } : {}),
                 },
               });
               observationCounts.set(
@@ -2147,7 +2165,7 @@ export class AnalysisSessionService {
       `totalMs=${Date.now() - prepareStartedAt} observations=${normalizedObservations.length}`,
     );
     return {
-      pipelineVersion: 15,
+      pipelineVersion: 16,
       query,
       status:
         usableCount &&

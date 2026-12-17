@@ -190,10 +190,12 @@ export class DeepSeekChatService {
               'JSON响应被展开为保留嵌套字段路径的表格；不要依赖固定字段名。国家代码字段为空时可选择country.id或其他有实际值的字段。entityIndex指向实际实体字段的行/列，metricIndex指向实际指标字段，unitIndex指向实际单位字段；缺少该维度字段时不填写。混合多实体数组请分别为每个实体返回series，并用entityIndex逐行筛选；不能把全数组归给第一个国家。',
               '实体可从原文标题确定，但不得从用户要求推定文档属于该实体。metricRef、entityRef、unitRef都须引用能直接支持对应语义的原文ref。unitRef必须指向实际单位文本，不从指标名推断币种；不换汇、不更改量级。',
               '只有指标定义和口径一致时才跨语言映射，一个序列只对应一个请求指标。metricRef须指向原始指标证据，无法确认则跳过。仅当工作表名或单元格明确表示分类时用可选categoryRef引用它。若context提供metricCodes/entityCodes，metricCode/entityCode必须从中选择；否则生成指标snake_case编码和原文实体名称。',
-              'frequency只能annual/quarterly/monthly/point_in_time/unknown，按原文确定。frequencyRef必须引用实际频率/期间列标题等证据。annual必须有Year/Annual/年度/年份等年度证据；季度、月份标签必须保留，不能悄悄改成年份。不能将季度/月度自动加总或平均为年度。',
+              'frequency只能annual/quarterly/monthly/point_in_time/unknown，按原文确定。frequencyRef必须引用实际频率/期间列标题等证据。annual必须有Year/Annual/年度/年份等年度证据，或引用同一表头行中至少两个四位年份之一；季度、月份标签必须保留，不能悄悄改成年份。不能将季度/月度自动加总或平均为年度。',
               'context.allowYearEndStock=true且原文明确为余额、存量、期末position/stock/outstanding时，允许annualSelection="year_end_stock"，并用measureTypeRef引用该存量定义。此操作仅选择原表Q4/12月期末值，不加总、不平均、不换汇；原始frequency仍保持quarterly/monthly/point_in_time。增速、占比、流量不能使用此操作，不明确则annualSelection="none"。',
               'rowLabels只用于定位，正式引用使用其中的ref。样本不足时不要猜数据区域。linkIds选择最可能直接提供所需数值或下载文件的实际链接，最多4个；数据在另一页面时先选链接，不编造序列。',
-              '只输出符合 schema 的 JSON。series 的每项描述一个有原文依据的数据序列；无法可靠识别时返回空 series 并说明原因。',
+              '只输出 JSON，必须包含 series 数组、linkIds 数组（无链接时为空）和 reason 字符串。每个 series 必须包含 tableId（document.grids 中的 id）、axis、valueIndex、start、end、periodIndex（整数或null）、entityCode、entityRef、metricCode、metricRef、unitRef、frequency、frequencyRef。可选字段只有 periodRef、entityIndex、metricIndex、unitIndex、categoryRef、annualSelection、measureTypeRef；没有对应字段时省略。',
+              '输出结构示例（索引、编码和引用仅示意，必须替换为输入中的真实证据）：{"series":[{"tableId":"sheet:0","axis":"wide","valueIndex":2,"start":3,"end":4,"periodIndex":1,"entityCode":"输入context中的实体code","entityRef":"sheet:0:r2:c2","metricCode":"输入context中的指标code","metricRef":"source:title","unitRef":"source:title","frequency":"annual","frequencyRef":"sheet:0:r1:c3","entityIndex":2,"categoryRef":"sheet-name:0"}],"linkIds":[],"reason":"原文支持的布局说明"}。',
+              'context.metricCodes 存在时必须逐字使用其中的 code，不能自行生成或把分类拼进编码。分类只能通过 categoryRef 表达，须核对它确实属于 tableId 指定的表；不要把另一张表的分类套到当前表。查询未限定分类时保留符合指标定义的各原文分类，每个实体、分类分别返回 series。无法可靠识别时返回空 series 并说明原因。',
             ].join('\n'),
           },
           {
@@ -207,7 +209,7 @@ export class DeepSeekChatService {
           },
         ],
       },
-      { timeout: Math.max(1, Math.min(25_000, timeoutMs)), maxRetries: 0 },
+      { timeout: Math.max(1, Math.min(60_000, timeoutMs)), maxRetries: 0 },
     );
     this.recordUsage(response);
     const raw = response.choices[0]?.message?.content;

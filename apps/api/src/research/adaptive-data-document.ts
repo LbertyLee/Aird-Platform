@@ -29,8 +29,27 @@ function descendants(node: Node, name: string): Node[] {
     tag(child) === name ? [child] : descendants(child, name),
   );
 }
+function documentBase(root: Node, fallback: string): string {
+  const first = descendants(root, 'base').find(
+    (node) => attr(node, 'href') !== undefined,
+  );
+  try {
+    const url = new URL(attr(first ?? root, 'href') ?? '', fallback);
+    return /^https?:$/.test(url.protocol) && !url.username && !url.password
+      ? url.href
+      : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export function htmlDocumentBase(html: string, fallback: string): string {
+  return documentBase(parse(html), fallback);
+}
+
 export function htmlDataDocument(html: string, base: string): DataDocument {
   const root = parse(html);
+  base = documentBase(root, base);
   const document: DataDocument = {
     grids: [],
     text: {},

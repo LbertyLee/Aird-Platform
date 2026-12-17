@@ -330,7 +330,9 @@ it('retains all wide sheets and requested entity samples in a large workbook', a
                 : `other-${r}`;
         sheet.addRow([
           r,
-          entity,
+          { CHN: 'China', IND: 'India', USA: 'United States of America' }[
+            entity
+          ] ?? entity,
           '',
           r,
           entity,
@@ -381,7 +383,7 @@ it('retains all wide sheets and requested entity samples in a large workbook', a
     return entities.map((entity) => {
       const row =
         grid.rows.findIndex((cells) => cells.includes(entity.code)) + 1;
-      const entityIndex = header.indexOf('ISO3_Code') + 1;
+      const entityIndex = header.indexOf('Location') + 1;
       return {
         tableId: grid.id,
         axis: 'wide',
@@ -438,6 +440,7 @@ it('retains all wide sheets and requested entity samples in a large workbook', a
       Number(grid.rows[Number(match[2]) - 1][Number(match[3]) - 1]),
     );
     expect(row.category).toBe(document.text[citation.categoryRef]);
+    expect(row.unit).toBe('percent');
     expect(Number(row.year)).toBeGreaterThanOrEqual(1950);
     expect(Number(row.year)).toBeLessThanOrEqual(2020);
   }

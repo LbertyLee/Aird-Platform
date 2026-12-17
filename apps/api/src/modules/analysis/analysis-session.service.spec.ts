@@ -150,6 +150,122 @@ describe('AnalysisSessionService country coverage', () => {
     expect(create).toHaveBeenCalledTimes(1);
   });
 
+  it.each([null, 15])(
+    'creates model-layout chart observations with cached pipeline version %s',
+    async (cachedVersion) => {
+      const query =
+        '从联合国网站查找中国、美国、印度的城市化程度（Degree of Urbanization）数据1950-2020';
+      const categories = ['Rural', 'Towns', 'Cities', 'Cities and Towns'];
+      const rows = ['中国', '美国', '印度'].flatMap((entity, entityIndex) =>
+        categories.flatMap((category, sheet) =>
+          Array.from({ length: 71 }, (_, index) => ({
+            entity,
+            entityCode: ['CHN', 'USA', 'IND'][entityIndex],
+            indicator: '城市化程度',
+            indicatorCode: 'requested_0',
+            year: 1950 + index,
+            period: String(1950 + index),
+            category,
+            value: 25 + entityIndex + index / 100,
+            unit: 'percent',
+            extractionMethod: 'model_layout',
+            citation: {
+              valueRef: `sheet:${sheet}:r${entityIndex + 2}:c${index + 11}`,
+              rawValue: String(25 + entityIndex + index / 100),
+            },
+          })),
+        ),
+      );
+      const source: SourceEntity = {
+        id: 'model-workbook',
+        origin: 'local',
+        storageType: 'structured',
+        title: 'Official workbook',
+        sourceUrl: null,
+        createdAt: new Date().toISOString(),
+        mimeType: 'application/json',
+        excerpt: '',
+        textContent: '',
+        recordCount: rows.length,
+        metadata: { provider: 'site-navigation', format: 'model-layout' },
+        structuredData: rows,
+      };
+      const service = new AnalysisSessionService(
+        {
+          researchRun: {
+            findFirst: jest.fn().mockResolvedValue({
+              query,
+              sourceIds: [source.id],
+              filters: { indicators: ['城市化程度'] },
+              resultJson: {},
+            }),
+          },
+          analysisSession: {
+            findFirst: jest.fn().mockResolvedValue(
+              cachedVersion === null
+                ? null
+                : {
+                    id: 'stale-analysis',
+                    createdAt: new Date(),
+                    resultJson: {
+                      pipelineVersion: cachedVersion,
+                      status: 'ready',
+                      observations: [],
+                      summary: [],
+                    },
+                  },
+            ),
+            create: jest
+              .fn()
+              .mockResolvedValue({ id: 'analysis', createdAt: new Date() }),
+          },
+          indicator: { findMany: jest.fn().mockResolvedValue([]) },
+        } as never,
+        { getSourcesByIds: jest.fn().mockResolvedValue([source]) } as never,
+        {
+          resolveAccessibleKnowledgeIds: jest.fn().mockResolvedValue(new Set()),
+        } as never,
+        {
+          summarizeAnalysis: jest.fn().mockResolvedValue(''),
+          translateDisplayNames: jest.fn().mockResolvedValue({}),
+        } as never,
+        { ensureFullText: jest.fn(async (sources) => sources) } as never,
+        { hydrateSources: jest.fn(async (sources) => sources) } as never,
+      );
+      const result = await service.create('user-1', {
+        runId: 'run',
+        query,
+        sourceIds: [source.id],
+      });
+      expect(result.rows).toHaveLength(852);
+      expect(result.observations).toHaveLength(852);
+      expect(result.summary).toHaveLength(852);
+      expect(result.observations.every((row) => row.unit === 'percent')).toBe(
+        true,
+      );
+      expect(new Set(result.observations.map((row) => row.category))).toEqual(
+        new Set(categories),
+      );
+      expect(result.observations[0]).toMatchObject({
+        indicatorName: '城市化程度 · Rural',
+        value: rows[0].value,
+        citation: { evidence: rows[0].citation },
+      });
+      expect(result.pipelineVersion).toBe(16);
+      expect(result.visualDatasets).toHaveLength(4);
+      for (const dataset of result.visualDatasets ?? []) {
+        expect(dataset.points).toHaveLength(213);
+        expect(
+          dataset.points.every(
+            (point) => !point.conflict && point.value !== null,
+          ),
+        ).toBe(true);
+        expect(dataset.entities).toHaveLength(3);
+        expect(dataset.periods).toHaveLength(71);
+      }
+    },
+  );
+
   it('keeps verified annual snapshots when the lightweight metric label does not match', async () => {
     const query = '查找中国、日本 external debt 2015-2025';
     const source: SourceEntity = {

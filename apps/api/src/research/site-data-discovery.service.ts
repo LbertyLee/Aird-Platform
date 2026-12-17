@@ -22,7 +22,7 @@ import {
   type DataDiscoveryContext,
 } from './data-discovery-intent';
 import { portalHtmlRows } from './portal-html-tables';
-import { htmlDataDocument } from './adaptive-data-document';
+import { htmlDataDocument, htmlDocumentBase } from './adaptive-data-document';
 import {
   AdaptiveDataExtractionService,
   type AdaptiveBudget,
@@ -319,9 +319,10 @@ export class SiteDataDiscoveryService {
           html.match(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i)?.[1] ??
             '网页数据表',
         );
+        const resolvedBase = htmlDocumentBase(html, current.url);
         const observedLinks = [
           ...extractLinks(html, current.url),
-          ...portalDataLinks(html, current.url),
+          ...portalDataLinks(html, resolvedBase),
         ];
         const hasDataRoute = observedLinks.some(
           (link) =>
@@ -889,6 +890,8 @@ function extractLinks(
   html: string,
   baseUrl: string,
 ): Array<{ url: string; label: string }> {
+  const documentUrl = baseUrl;
+  baseUrl = htmlDocumentBase(html, documentUrl);
   const links: Array<{ url: string; label: string }> = [];
   const pattern =
     /<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a\s*>/gi;
@@ -928,7 +931,7 @@ function extractLinks(
     }
   }
   // Standards-compliant HTML parsing also covers unquoted hrefs and entities.
-  for (const link of htmlDataDocument(html, baseUrl).links)
+  for (const link of htmlDataDocument(html, documentUrl).links)
     if (!links.some((existing) => existing.url === link.url)) links.push(link);
   return links;
 }
