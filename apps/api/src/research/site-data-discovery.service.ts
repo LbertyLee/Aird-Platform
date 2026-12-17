@@ -403,13 +403,47 @@ export class SiteDataDiscoveryService {
         }
       });
     }
-    const ordered = [...candidates.values()]
-      .sort(
-        (a, b) =>
-          linkScore(b, query, options.context) -
-          linkScore(a, query, options.context),
-      )
-      .slice(0, 6);
+    const ranked = [...candidates.values()].sort(
+      (a, b) =>
+        linkScore(b, query, options.context) -
+        linkScore(a, query, options.context),
+    );
+    // Include script catalogues before applying the download limit. Only reorder
+    // vetted candidates; a model response can never introduce another URL.
+    if (
+      ranked.length > 1 &&
+      this.adaptiveEnabled &&
+      this.adaptive?.configured &&
+      options.navigationBudget?.calls &&
+      options.adaptiveBudget &&
+      options.adaptiveBudget.calls > 1 &&
+      Date.now() < navigationDeadline
+    ) {
+      options.navigationBudget.calls--;
+      options.adaptiveBudget.calls--;
+      const links = ranked
+        .slice(0, 250)
+        .map(({ url, label }, i) => ({ id: `link:${i}`, url, label }));
+      const choice = await this.adaptive
+        .analyze(
+          {
+            links,
+            grids: [],
+            text: {},
+            truncated: ranked.length > links.length,
+          },
+          query,
+          options.context ?? {},
+          navigationDeadline,
+          { calls: 1 },
+        )
+        .catch(() => undefined);
+      const selected = new Set(choice?.links.map(({ url }) => url));
+      ranked.sort(
+        (a, b) => Number(selected.has(b.url)) - Number(selected.has(a.url)),
+      );
+    }
+    const ordered = ranked.slice(0, 6);
     const inputs = (
       await Promise.all(
         ordered.map((candidate) =>

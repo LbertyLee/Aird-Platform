@@ -628,14 +628,18 @@ export class SearchOrchestratorService {
             });
           })(),
         ]).then(([branch]) => branch);
-      let externalTask: ReturnType<typeof searchExternal> | undefined;
+      // Keep mixed retrieval strictly ordered: finish local retrieval and its
+      // coverage check before deciding whether an external source is needed.
+      // This prevents a web result from winning when the local dataset already
+      // satisfies the user's requested entities, periods, and metrics.
+      let localGaps: string[] = [];
       const [knowledgeBranch] = await Promise.allSettled([
         this.knowledge.search(userId, query, filters, {
           persistHistory: false,
           prepared,
           skipBranchAnswer: true,
-          onLocalCoverageChecked: (complete, localGaps) => {
-            if (!complete) externalTask ??= searchExternal(localGaps);
+          onLocalCoverageChecked: (_complete, gaps) => {
+            localGaps = gaps;
           },
         }),
       ]);
@@ -662,7 +666,7 @@ export class SearchOrchestratorService {
                 exaConfigured: false,
               } as unknown as ResearchSearchResponse,
             }
-          : await (externalTask ?? searchExternal());
+          : await searchExternal(localGaps);
       mark('branches', branchesStartedAt);
       const knowledge =
         knowledgeBranch.status === 'fulfilled' ? knowledgeBranch.value : null;

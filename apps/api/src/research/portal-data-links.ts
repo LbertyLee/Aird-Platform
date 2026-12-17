@@ -35,8 +35,14 @@ export function portalDataLinks(html: string, baseUrl: string) {
   // allow spaces in those values and resolve them against the script/page URL.
   for (const match of html.matchAll(
     /(?:["']?(?:url|href|file|path)["']?)\s*:\s*["']([^"'<>]+\.(?:csv|json|xlsx?)(?:\?[^"']*)?)["']/gi,
-  ))
-    add(match[1], 'portal data download');
+  )) {
+    const prefix = html.slice(Math.max(0, match.index - 800), match.index);
+    const fields = prefix.split(/[{}]/).pop() ?? '';
+    const description = /\bdescription["']?\s*:\s*["']([^"']{1,400})["']/i.exec(
+      fields,
+    );
+    add(match[1], description?.[1] ?? 'portal data download');
+  }
   return [...new Map(links.map((link) => [link.url, link])).values()];
 }
 

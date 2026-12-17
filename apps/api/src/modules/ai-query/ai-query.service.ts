@@ -894,6 +894,10 @@ export class AiQueryService {
                     structuredIntent,
                     context: {
                       ...plan,
+                      metricCodes: plan.metrics.map((label, i) => ({
+                        code: `requested_${i}`,
+                        label,
+                      })),
                       terms: bilingualResearchTerms(
                         plan.metrics,
                         sourcePlan,

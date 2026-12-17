@@ -5,7 +5,10 @@ import {
   needsStructuredDiscovery,
 } from './site-data-discovery.service';
 import { lookup } from 'node:dns/promises';
-import { selectScopedRows } from './structured-coverage';
+import {
+  checkStructuredCoverage,
+  selectScopedRows,
+} from './structured-coverage';
 import type { ResearchQueryPlan } from '../modules/search/research-query-plan';
 
 jest.mock('node:dns/promises', () => ({ lookup: jest.fn() }));
@@ -762,6 +765,44 @@ it('passes official portal observations through the real parser and downstream s
   });
 });
 
+it('counts only the requested metric actually mapped from the source', () => {
+  const plan = {
+    entities: ['中国'],
+    periods: ['2020'],
+    metrics: ['光纤铺设密度', '海床覆盖率'],
+    preferredIndicatorCodes: [],
+  } as unknown as ResearchQueryPlan;
+  const row = {
+    entity: '中国',
+    indicator: plan.metrics[0],
+    year: 2020,
+    value: 12.5,
+    extractionMethod: 'model_layout',
+    category: 'Observed category',
+    citation: { metric: 'Fibre deployment density' },
+    unit: 'km/km²',
+  };
+  const structuredData = [
+    row,
+    { ...row, year: 2021 },
+    { ...row, entity: '巴西' },
+    { ...row, indicator: 'Unrelated metric' },
+    { entity: '中国', '2020': 15 },
+  ];
+  expect(selectScopedRows(structuredData, plan)).toEqual([row]);
+  const source = {
+    storageType: 'structured',
+    metadata: { format: 'model-layout' },
+    structuredData,
+  };
+  expect(
+    checkStructuredCoverage(
+      [source] as unknown as Parameters<typeof checkStructuredCoverage>[0],
+      plan,
+    ),
+  ).toEqual({ complete: false, gaps: ['中国 海床覆盖率 2020 年'] });
+});
+
 it('does not publish API schemas, empty responses or off-site script endpoints as data', async () => {
   const { service, parser, fetchBytes } = setup();
   fetchBytes.mockImplementation(async (url) =>
@@ -879,4 +920,40 @@ it('limits streaming response bytes even without a content-length header', async
     ),
   ).toEqual([]);
   expect(parser.parseBuffer).not.toHaveBeenCalled();
+});
+
+it('lets the model promote an observed catalogue file beyond the download limit', async () => {
+  const { parser } = setup();
+  const adaptive = {
+    configured: true,
+    fromBuffer: jest.fn().mockResolvedValue(undefined),
+    analyze: jest.fn(async ({ links }) => ({
+      links: [links[7], { url: 'https://other.org/forged.csv' }],
+    })),
+  };
+  const service = new SiteDataDiscoveryService(
+    parser as never,
+    new ConfigService(),
+    adaptive as never,
+  );
+  const fetchBytes = jest
+    .spyOn(service as any, 'fetchBytes')
+    .mockImplementation(async (url: any) => {
+      if (url === `${host}/`)
+        return page(
+          Array.from(
+            { length: 8 },
+            (_, i) => `<a href="/file${i}.csv">Download</a>`,
+          ).join(''),
+          'text/html',
+        );
+      return page('year,value\n2020,12', 'text/csv');
+    });
+  await service.discover([{ sourceUrl: `${host}/` }], 'annual data 2020', {
+    structuredIntent: true,
+  });
+  expect(adaptive.analyze).toHaveBeenCalledTimes(1);
+  const urls = fetchBytes.mock.calls.map(([url]) => url);
+  expect(urls[1]).toBe(`${host}/file7.csv`);
+  expect(urls).not.toContain('https://other.org/forged.csv');
 });

@@ -31,6 +31,11 @@ const entityFields = [
   '省份',
   '城市',
   'Country Name',
+  'Location',
+  'Country or Area',
+  'Country/Area',
+  'ISO3_Code',
+  'ISO3 Code',
 ];
 const metricFields = [
   'indicator',
@@ -141,6 +146,8 @@ export function selectScopedRows(
         'estimateType',
         'verification',
         'datasetVersionId',
+        'category',
+        'extractionMethod',
         '__sheet',
         '__originalRow',
         '__originalField',
@@ -171,7 +178,9 @@ export function selectScopedRows(
         return [
           {
             ...base,
-            indicator: labels[0],
+            indicator: labels.find(matchesMetric),
+            ...(values.category != null ? { category: values.category } : {}),
+            ...(values.unit != null ? { unit: values.unit } : {}),
             year: columnYear,
             value,
             __originalField: field,

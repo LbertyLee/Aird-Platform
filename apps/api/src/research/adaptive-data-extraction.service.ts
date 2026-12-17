@@ -1,3 +1,4 @@
+import { parse as parseCsv } from 'csv-parse/sync';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import ExcelJS from 'exceljs';
@@ -6,148 +7,409 @@ import { normalizeUnit } from '../modules/analysis/unit-normalize';
 import { readLegacyExcel } from '../modules/dataset/legacy-office';
 import type { DataDiscoveryContext } from './data-discovery-intent';
 import { countryCode } from '../common/utils/query-countries';
-import { cellReference, documentEvidence, documentPlanningPacket, htmlDataDocument,
-  workbookDataDocument, jsonDataDocument, type DataDocument } from './adaptive-data-document';
+import {
+  cellReference,
+  documentEvidence,
+  documentPlanningPacket,
+  htmlDataDocument,
+  workbookDataDocument,
+  jsonDataDocument,
+  type DataDocument,
+} from './adaptive-data-document';
 
 const index = z.number().int().min(1).max(5000);
 const seriesSchema = z.object({
-  tableId: z.string().max(80), axis: z.enum(['column', 'row']), valueIndex: index,
-  start: index, end: index, periodIndex: index.nullable(), periodRef: z.string().max(100).nullish(),
-  entityCode: z.string().min(1).max(128), entityRef: z.string().max(100),
-  metricCode: z.string().min(1).max(128), metricRef: z.string().max(100), unitRef: z.string().max(100),
-  frequency: z.enum(['annual', 'quarterly', 'monthly', 'point_in_time', 'unknown']),
+  tableId: z.string().max(80),
+  axis: z.enum(['column', 'row']),
+  valueIndex: index,
+  start: index,
+  end: index,
+  periodIndex: index.nullable(),
+  periodRef: z.string().max(100).nullish(),
+  entityCode: z.string().min(1).max(128),
+  entityRef: z.string().max(100),
+  metricCode: z.string().min(1).max(128),
+  metricRef: z.string().max(100),
+  unitRef: z.string().max(100),
+  frequency: z.enum([
+    'annual',
+    'quarterly',
+    'monthly',
+    'point_in_time',
+    'unknown',
+  ]),
   frequencyRef: z.string().max(100),
-  entityIndex: index.optional(), metricIndex: index.optional(), unitIndex: index.optional(),
+  entityIndex: index.optional(),
+  metricIndex: index.optional(),
+  unitIndex: index.optional(),
   annualSelection: z.enum(['none', 'year_end_stock']).default('none'),
+  categoryRef: z.string().max(100).nullish(),
   measureTypeRef: z.string().max(100).optional(),
 });
-const planSchema = z.object({ series: z.array(seriesSchema).max(32), linkIds: z.array(z.string()).max(4), reason: z.string().max(1000) });
+const planSchema = z.object({
+  series: z.array(seriesSchema).max(32),
+  linkIds: z.array(z.string()).max(4),
+  reason: z.string().max(1000),
+});
 export type AdaptiveBudget = { calls: number };
 export type AdaptiveExtraction = {
   rows: Array<Record<string, unknown>>;
   links: Array<{ url: string; label: string }>;
-  diagnostic: { status: string; reason: string; accepted: number; rejected: number; truncated: boolean; attempts: number };
+  diagnostic: {
+    status: string;
+    reason: string;
+    accepted: number;
+    rejected: number;
+    truncated: boolean;
+    attempts: number;
+  };
 };
 
 /** The model interprets layouts; execution copies source cells with provenance. */
 @Injectable()
 export class AdaptiveDataExtractionService {
   constructor(private readonly chat: DeepSeekChatService) {}
-  get configured(): boolean { return this.chat.isReady(); }
+  get configured(): boolean {
+    return this.chat.isReady();
+  }
 
-  async fromBuffer(buffer: Buffer, filename: string, mime: string, sourceUrl: string,
-    query: string, context: DataDiscoveryContext, deadline: number, budget: AdaptiveBudget, sourceTitle?: string): Promise<AdaptiveExtraction | undefined> {
-    if (!this.configured || !budget.calls || Date.now() >= deadline) return undefined;
+  async fromBuffer(
+    buffer: Buffer,
+    filename: string,
+    mime: string,
+    sourceUrl: string,
+    query: string,
+    context: DataDiscoveryContext,
+    deadline: number,
+    budget: AdaptiveBudget,
+    sourceTitle?: string,
+  ): Promise<AdaptiveExtraction | undefined> {
+    if (!this.configured || !budget.calls || Date.now() >= deadline)
+      return undefined;
     let document: DataDocument;
-    if (/json/i.test(mime) || /\.json$/i.test(filename)) document = jsonDataDocument(JSON.parse(buffer.toString('utf8')));
-    else if (/html/i.test(mime)) document = htmlDataDocument(buffer.toString('utf8'), sourceUrl);
-    else if (/\.xlsx?$/i.test(filename) || /spreadsheet|excel/i.test(mime)) {
-      const workbook = /\.xls$/i.test(filename) ? readLegacyExcel(buffer) : new ExcelJS.Workbook();
-      if (!/\.xls$/i.test(filename)) await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
+    if (/json/i.test(mime) || /\.json$/i.test(filename))
+      document = jsonDataDocument(JSON.parse(buffer.toString('utf8')));
+    else if (/html/i.test(mime))
+      document = htmlDataDocument(buffer.toString('utf8'), sourceUrl);
+    else if (/\.csv$/i.test(filename) || /text\/csv/i.test(mime)) {
+      let cells = 0;
+      const rows: string[][] = parseCsv(buffer, {
+        bom: true,
+        relax_column_count: true,
+        to: 5001,
+        max_record_size: 256_000,
+        on_record: (row: string[]) => {
+          cells += row.length;
+          if (cells > 100_000 || row.length > 200)
+            throw new Error('CSV layout budget exceeded');
+          return row;
+        },
+      });
+      document = {
+        grids: [{ id: 'csv:0', rows: rows.slice(0, 5000) }],
+        text: {},
+        links: [],
+        truncated: rows.length > 5000,
+      };
+    } else if (/\.xlsx?$/i.test(filename) || /spreadsheet|excel/i.test(mime)) {
+      const workbook = /\.xls$/i.test(filename)
+        ? readLegacyExcel(buffer)
+        : new ExcelJS.Workbook();
+      if (!/\.xls$/i.test(filename))
+        await workbook.xlsx.load(buffer as unknown as ArrayBuffer);
       document = workbookDataDocument(workbook);
     } else return undefined;
+    document.text['source:filename'] = filename.slice(0, 500);
     if (sourceTitle) document.text['source:title'] = sourceTitle.slice(0, 2000);
     return this.analyze(document, query, context, deadline, budget);
   }
 
-  async analyze(document: DataDocument, query: string, context: DataDiscoveryContext,
-    deadline: number, budget: AdaptiveBudget): Promise<AdaptiveExtraction> {
-    const empty = (status: string, reason: string, attempts = 0): AdaptiveExtraction => ({ rows: [], links: [],
-      diagnostic: { status, reason, attempts, accepted: 0, rejected: 0, truncated: document.truncated } });
-    if (!this.configured) return empty('unavailable', '未配置可用的大模型，保留原始解析结果');
+  async analyze(
+    document: DataDocument,
+    query: string,
+    context: DataDiscoveryContext,
+    deadline: number,
+    budget: AdaptiveBudget,
+  ): Promise<AdaptiveExtraction> {
+    const empty = (
+      status: string,
+      reason: string,
+      attempts = 0,
+    ): AdaptiveExtraction => ({
+      rows: [],
+      links: [],
+      diagnostic: {
+        status,
+        reason,
+        attempts,
+        accepted: 0,
+        rejected: 0,
+        truncated: document.truncated,
+      },
+    });
+    if (!this.configured)
+      return empty('unavailable', '未配置可用的大模型，保留原始解析结果');
     const packet = documentPlanningPacket(document, context.periods);
     let feedback: string[] = [];
     for (let attempt = 1; attempt <= 2; attempt++) {
-      if (budget.calls <= 0 || Date.now() >= deadline) return empty('budget_exhausted', '模型提取预算已耗尽', attempt - 1);
+      if (budget.calls <= 0 || Date.now() >= deadline)
+        return empty('budget_exhausted', '模型提取预算已耗尽', attempt - 1);
       budget.calls--;
       try {
-        const raw = await this.chat.planDataDocument(packet, query, context, deadline - Date.now(), feedback);
+        const raw = await this.chat.planDataDocument(
+          packet,
+          query,
+          context,
+          deadline - Date.now(),
+          feedback,
+        );
         const parsed = planSchema.safeParse(raw);
-        if (!parsed.success) { feedback = ['输出不符合提取方案JSON结构，请修复，不能生成数值或代码']; continue; }
-        const { rows, errors } = executeDataPlan(document, parsed.data, context);
-        const selected = new Set(parsed.data.linkIds.filter((id) => packet.links.some((link) => link.id === id)));
-        const links = document.links.filter((link) => selected.has(link.id)).map(({ url, label }) => ({ url, label }));
-        if (errors.length && !rows.length && !links.length && attempt < 2) { feedback = errors.slice(0, 8); continue; }
-        return { rows, links, diagnostic: { status: errors.length ? 'partial' : rows.length ? 'extracted' : 'no_observations',
-          reason: [parsed.data.reason, ...errors.slice(0, 3)].join('；'), accepted: rows.length,
-          rejected: errors.length, attempts: attempt, truncated: packet.truncated } };
+        if (!parsed.success) {
+          feedback = ['输出不符合提取方案JSON结构，请修复，不能生成数值或代码'];
+          continue;
+        }
+        const { rows, errors } = executeDataPlan(
+          document,
+          parsed.data,
+          context,
+        );
+        const selected = new Set(
+          parsed.data.linkIds.filter((id) =>
+            packet.links.some((link) => link.id === id),
+          ),
+        );
+        const links = document.links
+          .filter((link) => selected.has(link.id))
+          .map(({ url, label }) => ({ url, label }));
+        if (errors.length && !rows.length && !links.length && attempt < 2) {
+          feedback = errors.slice(0, 8);
+          continue;
+        }
+        return {
+          rows,
+          links,
+          diagnostic: {
+            status: errors.length
+              ? 'partial'
+              : rows.length
+                ? 'extracted'
+                : 'no_observations',
+            reason: [parsed.data.reason, ...errors.slice(0, 3)].join('；'),
+            accepted: rows.length,
+            rejected: errors.length,
+            attempts: attempt,
+            truncated: packet.truncated,
+          },
+        };
       } catch {
         // Do not leak API responses/keys into source metadata or retry timeouts indefinitely.
-        return empty('model_failed', '大模型提取请求失败或超时，保留原始来源继续补查', attempt);
+        return empty(
+          'model_failed',
+          '大模型提取请求失败或超时，保留原始来源继续补查',
+          attempt,
+        );
       }
     }
     return empty('invalid_plan', feedback.join('；'), 2);
   }
 }
 
-export function executeDataPlan(document: DataDocument, plan: z.infer<typeof planSchema>, context: DataDiscoveryContext) {
+export function executeDataPlan(
+  document: DataDocument,
+  plan: z.infer<typeof planSchema>,
+  context: DataDiscoveryContext,
+) {
   const evidence = documentEvidence(document);
   const rows: Array<Record<string, unknown>> = [];
   const errors: string[] = [];
   const seen = new Set<string>();
-  const visible = JSON.stringify(documentPlanningPacket(document, context.periods));
+  const visible = JSON.stringify(
+    documentPlanningPacket(document, context.periods),
+  );
   for (const series of plan.series) {
     const grid = document.grids.find((item) => item.id === series.tableId);
-    const refs = [series.entityRef, series.metricRef, series.unitRef, series.frequencyRef,
-      ...(series.annualSelection === 'year_end_stock' ? [series.measureTypeRef ?? ''] : []),
-      ...(series.periodIndex == null ? [series.periodRef ?? ''] : [])];
-    if (!grid || refs.some((ref) => !evidence.has(ref) || !visible.includes(`"${ref}"`)) || series.start > series.end ||
-      (context.metricCodes?.length && !context.metricCodes.some((m) => m.code === series.metricCode)) ||
-      (context.entityCodes?.length && !context.entityCodes.some((e) => e.code === series.entityCode))) {
-      errors.push(`拒绝无效表格、实体/指标编码或证据引用：${series.tableId}`); continue;
+    const refs = [
+      ...(series.categoryRef ? [series.categoryRef] : []),
+      series.entityRef,
+      series.metricRef,
+      series.unitRef,
+      series.frequencyRef,
+      ...(series.annualSelection === 'year_end_stock'
+        ? [series.measureTypeRef ?? '']
+        : []),
+      ...(series.periodIndex == null ? [series.periodRef ?? ''] : []),
+    ];
+    if (
+      !grid ||
+      refs.some((ref) => !evidence.has(ref) || !visible.includes(`"${ref}"`)) ||
+      series.start > series.end ||
+      (context.metricCodes?.length &&
+        !context.metricCodes.some((m) => m.code === series.metricCode)) ||
+      (context.entityCodes?.length &&
+        !context.entityCodes.some((e) => e.code === series.entityCode))
+    ) {
+      errors.push(`拒绝无效表格、实体/指标编码或证据引用：${series.tableId}`);
+      continue;
     }
-    if (series.frequency === 'annual' && (!/annual|year|年度|年份|每年/i.test(evidence.get(series.frequencyRef)!) ||
-        /quarter|month|季度|月度/i.test(evidence.get(series.frequencyRef)!))) {
-      errors.push(`拒绝缺少年度频率证据的序列：${series.tableId}`); continue;
+    if (
+      series.frequency === 'annual' &&
+      (!/annual|year|年度|年份|每年/i.test(
+        evidence.get(series.frequencyRef)!,
+      ) ||
+        /quarter|month|季度|月度/i.test(evidence.get(series.frequencyRef)!))
+    ) {
+      errors.push(`拒绝缺少年度频率证据的序列：${series.tableId}`);
+      continue;
     }
-    if (series.annualSelection === 'year_end_stock' && (!context.allowYearEndStock ||
-      !/存量|余额|期末|年末|\bstocks?\b|\bposition\b|\boutstanding\b/i.test(evidence.get(series.measureTypeRef!)!) ||
-      /增速|增长率|\bgrowth\b|\bratio\b|\bflows?\b|流量|比率|占比/i.test(evidence.get(series.measureTypeRef!)!))) {
-      errors.push(`拒绝缺少明确存量证据或未允许的年末选取：${series.tableId}`); continue;
+    if (
+      series.annualSelection === 'year_end_stock' &&
+      (!context.allowYearEndStock ||
+        !/存量|余额|期末|年末|\bstocks?\b|\bposition\b|\boutstanding\b/i.test(
+          evidence.get(series.measureTypeRef!)!,
+        ) ||
+        /增速|增长率|\bgrowth\b|\bratio\b|\bflows?\b|流量|比率|占比/i.test(
+          evidence.get(series.measureTypeRef!)!,
+        ))
+    ) {
+      errors.push(`拒绝缺少明确存量证据或未允许的年末选取：${series.tableId}`);
+      continue;
     }
     const width = Math.max(0, ...grid.rows.map((row) => row.length));
-    if (series.end > (series.axis === 'column' ? grid.rows.length : width) ||
-      series.valueIndex > (series.axis === 'column' ? width : grid.rows.length) ||
-      [series.periodIndex, series.entityIndex, series.metricIndex, series.unitIndex].some((field) =>
-        field != null && field > (series.axis === 'column' ? width : grid.rows.length))) {
-      errors.push(`拒绝超出原表边界的数据区域：${series.tableId}`); continue;
+    if (
+      series.end > (series.axis === 'column' ? grid.rows.length : width) ||
+      series.valueIndex >
+        (series.axis === 'column' ? width : grid.rows.length) ||
+      [
+        series.periodIndex,
+        series.entityIndex,
+        series.metricIndex,
+        series.unitIndex,
+      ].some(
+        (field) =>
+          field != null &&
+          field > (series.axis === 'column' ? width : grid.rows.length),
+      )
+    ) {
+      errors.push(`拒绝超出原表边界的数据区域：${series.tableId}`);
+      continue;
     }
     for (let i = series.start; i <= series.end && rows.length < 5000; i++) {
-      const valueRef = cellReference(grid.id, series.axis === 'column' ? i : series.valueIndex, series.axis === 'column' ? series.valueIndex : i);
-      const periodRef = series.periodIndex == null ? series.periodRef! : cellReference(grid.id, series.axis === 'column' ? i : series.periodIndex, series.axis === 'column' ? series.periodIndex : i);
+      const valueRef = cellReference(
+        grid.id,
+        series.axis === 'column' ? i : series.valueIndex,
+        series.axis === 'column' ? series.valueIndex : i,
+      );
+      const periodRef =
+        series.periodIndex == null
+          ? series.periodRef!
+          : cellReference(
+              grid.id,
+              series.axis === 'column' ? i : series.periodIndex,
+              series.axis === 'column' ? series.periodIndex : i,
+            );
       const raw = evidence.get(valueRef)?.trim() ?? '';
       const period = evidence.get(periodRef)?.trim() ?? '';
-      const fieldRef = (field: number) => cellReference(grid.id, series.axis === 'column' ? i : field, series.axis === 'column' ? field : i);
-      const entityRef = series.entityIndex ? fieldRef(series.entityIndex) : series.entityRef;
+      const fieldRef = (field: number) =>
+        cellReference(
+          grid.id,
+          series.axis === 'column' ? i : field,
+          series.axis === 'column' ? field : i,
+        );
+      const entityRef = series.entityIndex
+        ? fieldRef(series.entityIndex)
+        : series.entityRef;
       if (series.entityIndex) {
         const rawEntity = evidence.get(entityRef)?.trim() ?? '';
-        const allowed = context.entityCodes?.find((e) => e.code === series.entityCode);
-        if (rawEntity !== series.entityCode && rawEntity !== allowed?.name && countryCode(rawEntity) !== series.entityCode) continue;
+        const allowed = context.entityCodes?.find(
+          (e) => e.code === series.entityCode,
+        );
+        if (
+          rawEntity !== series.entityCode &&
+          rawEntity !== allowed?.name &&
+          countryCode(rawEntity) !== series.entityCode
+        )
+          continue;
       }
-      const metricRef = series.metricIndex ? fieldRef(series.metricIndex) : series.metricRef;
-      if (series.metricIndex && evidence.get(metricRef) !== evidence.get(series.metricRef)) continue;
-      if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(raw) || !period) continue;
+      const metricRef = series.metricIndex
+        ? fieldRef(series.metricIndex)
+        : series.metricRef;
+      if (
+        series.metricIndex &&
+        evidence.get(metricRef) !== evidence.get(series.metricRef)
+      )
+        continue;
+      if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(raw) || !period)
+        continue;
       const key = `${series.metricCode}|${series.entityCode}|${period}|${valueRef}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const unitRef = series.unitIndex ? fieldRef(series.unitIndex) : series.unitRef;
+      const unitRef = series.unitIndex
+        ? fieldRef(series.unitIndex)
+        : series.unitRef;
       const unitText = evidence.get(unitRef) ?? '';
       if (!unitText) continue;
       const originalUnit = raw.endsWith('%') ? '%' : unitText;
-      const unitAmbiguous = /\$/.test(originalUnit) && !/美元|\bUSD\b|U\.?S\.?\s*(?:dollars?|\$)/i.test(originalUnit);
+      const unitAmbiguous =
+        /\$/.test(originalUnit) &&
+        !/美元|\bUSD\b|U\.?S\.?\s*(?:dollars?|\$)/i.test(originalUnit);
       // Only explicit annual labels enter the annual checker. Subannual and
       // point-in-time data remain visible without silently annualizing them.
-      const yearEnd = series.annualSelection === 'year_end_stock' ? yearEndPeriod(period) : undefined;
-      if (series.annualSelection === 'year_end_stock' && yearEnd == null) continue;
-      const year = yearEnd ?? (series.frequency === 'annual' && /^\d{4}年?$/.test(period) ? Number(period.replace(/年$/, '')) : period);
-      rows.push({ countryCode: series.entityCode, entityCode: series.entityCode, entity: context.entityCodes?.find((e) => e.code === series.entityCode)?.name ?? series.entityCode,
-        indicatorCode: series.metricCode, indicator: context.metricCodes?.find((m) => m.code === series.metricCode)?.label ?? evidence.get(series.metricRef),
-        year, period, value: Number(raw.replace(/[,%]/g, '')), unit: unitAmbiguous ? `未确认币种(${originalUnit})` : explicitUnit(originalUnit), originalUnit,
-        frequency: series.frequency, unitAmbiguous, extractionMethod: 'model_layout',
-        ...(yearEnd != null ? { periodSelection: 'year_end_stock', sourcePeriod: period } : {}),
-        citation: { valueRef, periodRef, metricRef, entityRef, unitRef, frequencyRef: series.frequencyRef,
-          ...(yearEnd != null ? { periodSelection: 'year_end_stock', measureTypeRef: series.measureTypeRef } : {}),
-          rawValue: raw, period, metric: evidence.get(metricRef), entity: evidence.get(entityRef), unit: unitText },
+      const yearEnd =
+        series.annualSelection === 'year_end_stock'
+          ? yearEndPeriod(period)
+          : undefined;
+      if (series.annualSelection === 'year_end_stock' && yearEnd == null)
+        continue;
+      const year =
+        yearEnd ??
+        (series.frequency === 'annual' && /^\d{4}年?$/.test(period)
+          ? Number(period.replace(/年$/, ''))
+          : period);
+      rows.push({
+        countryCode: series.entityCode,
+        entityCode: series.entityCode,
+        entity:
+          context.entityCodes?.find((e) => e.code === series.entityCode)
+            ?.name ?? series.entityCode,
+        ...(series.categoryRef
+          ? { category: evidence.get(series.categoryRef) }
+          : {}),
+        indicatorCode: series.metricCode,
+        indicator:
+          context.metricCodes?.find((m) => m.code === series.metricCode)
+            ?.label ?? evidence.get(series.metricRef),
+        year,
+        period,
+        value: Number(raw.replace(/[,%]/g, '')),
+        unit: unitAmbiguous
+          ? `未确认币种(${originalUnit})`
+          : explicitUnit(originalUnit),
+        originalUnit,
+        frequency: series.frequency,
+        unitAmbiguous,
+        extractionMethod: 'model_layout',
+        ...(yearEnd != null
+          ? { periodSelection: 'year_end_stock', sourcePeriod: period }
+          : {}),
+        citation: {
+          valueRef,
+          periodRef,
+          metricRef,
+          entityRef,
+          unitRef,
+          frequencyRef: series.frequencyRef,
+          ...(yearEnd != null
+            ? {
+                periodSelection: 'year_end_stock',
+                measureTypeRef: series.measureTypeRef,
+              }
+            : {}),
+          rawValue: raw,
+          period,
+          metric: evidence.get(metricRef),
+          entity: evidence.get(entityRef),
+          unit: unitText,
+        },
       });
     }
   }
@@ -158,10 +420,18 @@ function explicitUnit(text: string): string {
   // Translate explicit currency/scale labels only; never infer currency from a
   // country, the requested target unit or an unqualified dollar sign.
   if (/美元|\bUSD\b|U\.?S\.?\s*(?:dollars?|\$)/i.test(text)) {
-    const scale = /trillions?/i.test(text) ? '万亿' : /billions?/i.test(text) ? '十亿'
-      : /millions?/i.test(text) ? '百万' : /thousands?/i.test(text) ? '千' : '';
+    const scale = /trillions?/i.test(text)
+      ? '万亿'
+      : /billions?/i.test(text)
+        ? '十亿'
+        : /millions?/i.test(text)
+          ? '百万'
+          : /thousands?/i.test(text)
+            ? '千'
+            : '';
     if (scale) return `${scale}美元`;
-    if (!/per\s*capita|per\s*person|%|ratio|percent|人均|每人|占比/i.test(text)) return '美元';
+    if (!/per\s*capita|per\s*person|%|ratio|percent|人均|每人|占比/i.test(text))
+      return '美元';
   }
   return normalizeUnit(text);
 }
@@ -170,8 +440,10 @@ function yearEndPeriod(period: string): number | undefined {
   // This is execution of a declared stock-selection operation, not a field-name
   // adapter. The model identifies the source period column independently.
   const normalized = period.normalize('NFKC').trim();
-  const quarter = /^(\d{4})\s*[- /]?\s*Q4$/i.exec(normalized) ?? /^Q4\s*[- /]?\s*(\d{4})$/i.exec(normalized)
-    ?? /^(\d{4})年?\s*第?4季度$/.exec(normalized);
+  const quarter =
+    /^(\d{4})\s*[- /]?\s*Q4$/i.exec(normalized) ??
+    /^Q4\s*[- /]?\s*(\d{4})$/i.exec(normalized) ??
+    /^(\d{4})年?\s*第?4季度$/.exec(normalized);
   if (quarter) return Number(quarter[1]);
   const date = /^(\d{4})-12-(?:01|31)(?:T.*)?$/.exec(normalized);
   return date ? Number(date[1]) : undefined;

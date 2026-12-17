@@ -15,7 +15,6 @@ import {
   explicitYearRangePeriods,
   periodsFromRecentYearPhrase,
 } from '../common/utils/recent-years';
-import { metricAliases } from '../modules/search/research-metric-aliases';
 import {
   entityGroupName,
   officialCountryGroup,
@@ -203,7 +202,9 @@ export function inferAnnualRequirements(
 
   const queryCountries = inferQueryCountries(queryWithoutSource);
   const countryTerms =
-    (filters?.countries?.length ? filters.countries : officialGroup?.countryCodes) ??
+    (filters?.countries?.length
+      ? filters.countries
+      : officialGroup?.countryCodes) ??
     (queryCountries.length
       ? queryCountries
       : [
@@ -226,7 +227,8 @@ export function inferAnnualRequirements(
   if (
     regional
       ? sources.includes(worldBank)
-      : sources.includes(nationalStatistics) || alternativeSource.test(queryWithoutSource)
+      : sources.includes(nationalStatistics) ||
+        alternativeSource.test(queryWithoutSource)
   )
     return;
 
@@ -249,9 +251,9 @@ export function inferAnnualRequirements(
   )
     return;
   if (
-    (resolution?.intent === 'analysis' &&
-      !annualRelationshipQuery.test(query) &&
-      !/比值|比重|占比|依存度|对比|比较|趋势|走势|compare|trend/i.test(query))
+    resolution?.intent === 'analysis' &&
+    !annualRelationshipQuery.test(query) &&
+    !/比值|比重|占比|依存度|对比|比较|趋势|走势|compare|trend/i.test(query)
   )
     return;
   const semanticEntities = [
@@ -331,12 +333,8 @@ export function inferAnnualRequirements(
 
   const resolveTerm = (term: string) => {
     const code = term.trim().toLowerCase();
-    if (Object.hasOwn(annualMetricLabels, code))
-      return [code as AnnualMetric];
-    const matched = matchMetrics(term, regional);
-    return matched.length
-      ? matched
-      : metricAliases(term).flatMap((alias) => matchMetrics(alias, regional));
+    if (Object.hasOwn(annualMetricLabels, code)) return [code as AnnualMetric];
+    return matchMetrics(term, regional);
   };
   const selectedMetrics = (filters?.indicators ?? []).map(resolveTerm);
   if (
@@ -379,7 +377,8 @@ export function inferAnnualRequirements(
     )
   )
     return;
-  if (annualRelationshipQuery.test(query) && (regional || metrics.length !== 2)) return;
+  if (annualRelationshipQuery.test(query) && (regional || metrics.length !== 2))
+    return;
   if (!regional && !sources.includes(worldBank)) {
     const explicitSeries = metrics.every(
       (metric) =>
@@ -389,7 +388,9 @@ export function inferAnnualRequirements(
           .includes(worldBankAnnualIndicator(metric)?.code ?? '\0'),
     );
     // A grounded query can default to the known official provider when no source was specified.
-    const canUseDefault = resolution && queryMetrics.length > 0 &&
+    const canUseDefault =
+      resolution &&
+      queryMetrics.length > 0 &&
       metrics.every((metric) => queryMetrics.includes(metric));
     if (!explicitSeries && !canUseDefault) return;
     sources.push(worldBank);

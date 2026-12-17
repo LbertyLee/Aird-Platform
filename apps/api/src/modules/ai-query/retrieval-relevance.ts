@@ -6,10 +6,6 @@ import { termHits } from '../search/research-query-plan';
 import type { SemanticResolution } from '../semantic/semantic.types';
 import { inferQueryRegions } from '../../common/utils/query-regions';
 import { bilingualResearchTerms } from '../search/research-bilingual-terms';
-import {
-  metricAliases,
-  metricTranslationKey,
-} from '../search/research-metric-aliases';
 import { countrySearchAliases } from '../../common/utils/query-countries';
 
 export type DocumentRelevanceScore = {
@@ -162,22 +158,15 @@ export function textMatchesRequestedData(
   const text = content.normalize('NFKC');
   return text.split(/\n{2,}|[。！？]/).some((passage) => {
     if (!textMatchesPlanEntities(passage, plan)) return false;
-    const metrics = plan.metrics.filter((metric) => {
-      if (metricTranslationKey(metric) !== metricTranslationKey('GDP'))
-        return true;
-      return /\bGDP\b|国内生产总值|地区生产总值/i.test(
-        passage.replace(
-          /人均\s*(?:GDP|[国内地区]{2}生产总值)|(?:GDP|[国内地区]{2}生产总值)\s*(?:同比|增速|增长率|增长|per capita|growth)|per capita\s+GDP/gi,
-          '',
-        ),
+    const matched = plan.metrics.some((metric) => {
+      const escaped = metric.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const derived = new RegExp(
+        `(?:人均|per capita)\\s*${escaped}|${escaped}\\s*(?:同比|增速|增长率|增长|per capita|growth)`,
+        'gi',
       );
+      return containsSearchTerm(passage.replace(derived, ''), metric);
     });
-    if (
-      !metrics.length ||
-      !scoreDocumentRelevance(passage, { ...plan, metrics }).matchedMetrics
-        .length
-    )
-      return false;
+    if (!matched) return false;
     return (
       termHits(passage, plan.periods).length > 0 &&
       /\d/.test(
@@ -203,29 +192,21 @@ export function attachRelevanceMetadata(
   };
 }
 
-/** Share metric aliases between the hard matcher and relevance scoring. */
+/** Metric translations come from the query planner, not the entity dictionary. */
 function expandSearchTerms(
   terms: string[],
   kind: 'entity' | 'metric' = 'entity',
 ): string[] {
-  const aliases = dictionaryAliases();
-  const builtins: Record<string, string[]> = {
-    gdp: ['国内生产总值', '地区生产总值', 'gross domestic product'],
-    cpi: ['居民消费价格指数', '消费者价格指数', 'consumer price index'],
-    ppi: ['工业生产者出厂价格指数', 'producer price index'],
-    pmi: ['采购经理指数', 'purchasing managers index'],
-  };
-  const equivalents = [
-    ...Object.entries(builtins),
-    ...Object.entries(aliases),
-  ].map(([alias, names]) => [alias, ...names]);
+  if (kind === 'metric') return terms;
+  const equivalents = Object.entries(dictionaryAliases()).map(
+    ([alias, names]) => [alias, ...names],
+  );
   return [
     ...new Set(
       terms.flatMap((term) => {
         const normalized = term.trim().toLowerCase();
         return [
           normalized,
-          ...(kind === 'metric' ? metricAliases(term) : []),
           ...equivalents.flatMap((group) =>
             group.some((value) => value.toLowerCase() === normalized)
               ? group
