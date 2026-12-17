@@ -971,6 +971,115 @@ it('limits streaming response bytes even without a content-length header', async
   expect(parser.parseBuffer).not.toHaveBeenCalled();
 });
 
+it('shares file downloads across directories and preserves the caller time limit', async () => {
+  (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
+  const { service, parser } = setup();
+  const timeout = jest.spyOn(AbortSignal, 'timeout');
+  const fetchMock = jest
+    .spyOn(global, 'fetch')
+    .mockImplementation(async (url) =>
+      String(url).endsWith('.csv')
+        ? new Response('year,value\n2020,1', {
+            headers: { 'content-type': 'text/csv' },
+          })
+        : new Response('<a href="/annual.csv">Annual data</a>', {
+            headers: { 'content-type': 'text/html' },
+          }),
+    );
+  await service.discover(
+    ['a', 'b'].map((dir) => ({ sourceUrl: `${host}/${dir}` })),
+    'annual data 2020',
+    { structuredIntent: true },
+  );
+  expect(
+    fetchMock.mock.calls.filter(([url]) => String(url).endsWith('.csv')),
+  ).toHaveLength(1);
+  expect(parser.parseBuffer).toHaveBeenCalledTimes(1);
+  expect(timeout).toHaveBeenCalledWith(120_000);
+  timeout.mockClear();
+  await service.discover(
+    [{ sourceUrl: `${host}/other.csv` }],
+    'annual data 2020',
+    { structuredIntent: true, deadline: Date.now() + 3000 },
+  );
+  expect(timeout.mock.calls[0][0]).toBeLessThanOrEqual(3000);
+});
+
+it('finishes a response body slower than seven seconds using default download settings', async () => {
+  jest.useFakeTimers();
+  (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
+  const { service, parser } = setup();
+  jest.spyOn(global, 'fetch').mockImplementation(async (_url, options) => {
+    const signal = options?.signal;
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          const timer = setTimeout(() => {
+            controller.enqueue(new TextEncoder().encode('year,value\n2020,1'));
+            controller.close();
+          }, 8000);
+          signal?.addEventListener(
+            'abort',
+            () => {
+              clearTimeout(timer);
+              controller.error(new Error('aborted'));
+            },
+            { once: true },
+          );
+        },
+      }),
+      { headers: { 'content-type': 'text/csv' } },
+    );
+  });
+  const pending = service.discover(
+    [{ sourceUrl: `${host}/slow.csv` }],
+    'annual data 2020',
+    { structuredIntent: true },
+  );
+  await jest.advanceTimersByTimeAsync(8001);
+  expect(await pending).toHaveLength(1);
+  expect(parser.parseBuffer).toHaveBeenCalledTimes(1);
+});
+
+it('tries other observed candidates if the model-selected file fails', async () => {
+  const { parser } = setup();
+  const adaptive = {
+    configured: true,
+    fromBuffer: jest.fn().mockResolvedValue(undefined),
+    analyze: jest.fn(async ({ links }) => ({ links: [links[0]] })),
+  };
+  const service = new SiteDataDiscoveryService(
+    parser as never,
+    new ConfigService(),
+    adaptive as never,
+  );
+  const fetchBytes = jest
+    .spyOn(service as any, 'fetchBytes')
+    .mockImplementation(async (url: string) => {
+      if (url === `${host}/index.html`)
+        return {
+          buffer: Buffer.from(
+            '<a href="/first.csv">Annual data</a><a href="/second.csv">Annual data</a>',
+          ),
+          headers: new Headers({ 'content-type': 'text/html' }),
+        };
+      if (url.endsWith('first.csv')) return undefined;
+      return {
+        buffer: Buffer.from('year,value\n2020,1'),
+        headers: new Headers({ 'content-type': 'text/csv' }),
+      };
+    });
+  const rows = await service.discover(
+    [{ sourceUrl: `${host}/index.html` }],
+    'annual data 2020',
+    { structuredIntent: true },
+  );
+  expect(rows.map((row) => row.sourceUrl)).toEqual([`${host}/second.csv`]);
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toContain(
+    `${host}/first.csv`,
+  );
+});
+
 const liveWupTest = process.env.RUN_WUP_LIVE_DISCOVERY === '1' ? it : it.skip;
 liveWupTest(
   'discovers and parses the official UN F02 workbook end to end',
@@ -1009,8 +1118,6 @@ liveWupTest(
       parser,
       new ConfigService({
         SITE_DISCOVERY_MAX_PAGES: 8,
-        SITE_DISCOVERY_TIMEOUT_MS: 45_000,
-        SITE_DISCOVERY_ROOT_BUDGET_MS: 90_000,
         SITE_DISCOVERY_MAX_BYTES: 8_000_000,
         SITE_DISCOVERY_MODEL_ENABLED: 'true',
       }),
@@ -1018,7 +1125,7 @@ liveWupTest(
     );
     const sources = await service.discover(
       [{ sourceUrl: 'https://population.un.org/wup/downloads' }],
-      'Degree of Urbanization 1950-2020',
+      '从联合国网站查找中国、美国、印度的城市化程度（Degree of Urbanization）数据1950-2020',
       { structuredIntent: true },
     );
     const f02 = sources.find((source) =>
@@ -1027,11 +1134,20 @@ liveWupTest(
       ),
     );
     expect(f02?.storageType).toBe('structured');
-    expect(f02?.recordCount).toBeGreaterThan(0);
-    expect(Array.isArray(f02?.structuredData)).toBe(true);
+    const rows = f02?.structuredData as Record<string, unknown>[];
+    for (const iso of ['CHN', 'USA', 'IND']) {
+      const country = rows.filter((row) => row.ISO3_Code === iso);
+      expect(country).toHaveLength(4);
+      expect(new Set(country.map((row) => row.__sheet)).size).toBe(4);
+      for (const row of country) {
+        for (let year = 1950; year <= 2020; year++) {
+          expect(String(row[year])).toMatch(/^\d+(?:\.\d+)?$/);
+        }
+      }
+    }
     expect(adaptive.analyze).toHaveBeenCalledTimes(1);
   },
-  120_000,
+  150_000,
 );
 
 it('lets the model promote an observed catalogue file beyond the download limit', async () => {

@@ -60,6 +60,7 @@ export class SiteDataDiscoveryService {
   private readonly maxPages: number;
   private readonly maxDepth: number;
   private readonly timeoutMs: number;
+  private readonly downloadTimeoutMs: number;
   private readonly rootBudgetMs: number;
   private readonly maxBytes: number;
   private readonly populationApiToken: string;
@@ -81,9 +82,15 @@ export class SiteDataDiscoveryService {
       1_000,
       config.get<number>('SITE_DISCOVERY_TIMEOUT_MS') ?? 7_000,
     );
+    this.downloadTimeoutMs = Math.max(
+      1_000,
+      config.get<number>('SITE_DISCOVERY_DOWNLOAD_TIMEOUT_MS') ??
+        config.get<number>('SITE_DISCOVERY_TIMEOUT_MS') ??
+        120_000,
+    );
     this.rootBudgetMs = Math.max(
       5_000,
-      config.get<number>('SITE_DISCOVERY_ROOT_BUDGET_MS') ?? 20_000,
+      config.get<number>('SITE_DISCOVERY_ROOT_BUDGET_MS') ?? 180_000,
     );
     this.maxBytes = Math.max(
       256_000,
@@ -122,6 +129,10 @@ export class SiteDataDiscoveryService {
     const navigationBudget = {
       calls: Math.min(4, Math.max(0, adaptiveBudget.calls - 1)),
     };
+    const sharedDownloads = new Map<
+      string,
+      Promise<CreateSourceInput | undefined>
+    >();
     const results = (
       await Promise.all(
         roots.slice(0, 4).map(async (root) => {
@@ -129,11 +140,16 @@ export class SiteDataDiscoveryService {
           const cached = this.cache.get(cacheKey);
           if (!options.allowUrl && cached && cached.expiresAt > Date.now())
             return cached.inputs;
-          const inputs = await this.discoverRoot(root, query, {
-            ...options,
-            adaptiveBudget,
-            navigationBudget,
-          });
+          const inputs = await this.discoverRoot(
+            root,
+            query,
+            {
+              ...options,
+              adaptiveBudget,
+              navigationBudget,
+            },
+            sharedDownloads,
+          );
           if (
             !options.allowUrl &&
             inputs.length &&
@@ -160,6 +176,7 @@ export class SiteDataDiscoveryService {
     root: string,
     query: string,
     options: DiscoveryOptions,
+    sharedDownloads: Map<string, Promise<CreateSourceInput | undefined>>,
   ): Promise<CreateSourceInput[]> {
     const rootUrl = this.safeUrl(root);
     if (!rootUrl) return [];
@@ -170,7 +187,8 @@ export class SiteDataDiscoveryService {
     );
     // Leave time to download datasets after discovering them in slow directories.
     const navigationDeadline =
-      Date.now() + Math.max(0, Math.floor((deadline - Date.now()) * 0.6));
+      Date.now() +
+      Math.min(35_000, Math.max(0, Math.floor((deadline - Date.now()) * 0.6)));
     const hostname = rootUrl.hostname.toLowerCase();
     const queue: CrawlLink[] = [
       { url: rootUrl.toString(), label: 'search result', depth: 0 },
@@ -181,18 +199,16 @@ export class SiteDataDiscoveryService {
     const titles = new Map<string, string>();
     const inlineSources: CreateSourceInput[] = [];
     const apiEndpoint = populationPortalEndpoint(root);
-    let scriptsInspected = false;
+    const inspectedScripts = new Set<string>();
     const inspectScripts = async (): Promise<boolean> => {
-      if (
-        scriptsInspected ||
-        !scripts.size ||
-        apiEndpoint ||
-        Date.now() >= navigationDeadline
-      )
+      if (!scripts.size || apiEndpoint || Date.now() >= navigationDeadline)
         return false;
       const candidatesBeforeInspection = candidates.size;
-      scriptsInspected = true;
-      const scriptUrls = [...scripts.keys()];
+      const scriptUrls = [...scripts.keys()].filter(
+        (url) => !inspectedScripts.has(url),
+      );
+      if (!scriptUrls.length) return false;
+      scriptUrls.forEach((url) => inspectedScripts.add(url));
       const responses = await Promise.all(
         scriptUrls.map((url) =>
           this.fetchBytes(
@@ -323,7 +339,7 @@ export class SiteDataDiscoveryService {
           this.adaptive?.configured &&
           options.adaptiveBudget!.calls > 0 &&
           options.navigationBudget!.calls > 0 &&
-          Date.now() < deadline
+          Date.now() < navigationDeadline
         ) {
           options.navigationBudget!.calls--;
           modeled = await this.adaptive
@@ -334,7 +350,7 @@ export class SiteDataDiscoveryService {
               current.url,
               query,
               options.context ?? {},
-              deadline,
+              navigationDeadline,
               options.adaptiveBudget!,
             )
             .catch(() => undefined);
@@ -485,7 +501,7 @@ export class SiteDataDiscoveryService {
       ? selectedRanked.slice(0, 4)
       : ranked.slice(0, 6);
     this.logger.log(
-      `site discovery candidates host=${hostname} pages=${pages} pageResponses=${pageResponses} scripts=${scripts.size} scriptResponses=${scriptResponses} candidates=${candidates.size} selected=${ordered.length} names=${
+      `site discovery candidates host=${hostname} pages=${pages} pageResponses=${pageResponses} scripts=${scripts.size} scriptResponses=${scriptResponses} candidates=${candidates.size} selected=${ordered.length} modelSelected=${selected.size} names=${
         ranked
           .slice(0, 12)
           .map(
@@ -495,22 +511,38 @@ export class SiteDataDiscoveryService {
           .join(',') || 'none'
       }`,
     );
-    const downloads = await Promise.all(
-      ordered.map((candidate) => {
-        downloadAttempts++;
-        return this.download(
-          candidate.url,
-          query,
-          root,
-          deadline,
-          options.allowUrl,
-          candidate.label,
-          options.context,
-          options.adaptiveBudget,
-          titles.get(candidate.url),
-        );
-      }),
-    );
+    const fetchBatch = (batch: CrawlLink[]) =>
+      Promise.all(
+        batch.map((candidate) => {
+          const shared = sharedDownloads.get(candidate.url);
+          if (shared) return shared;
+          downloadAttempts++;
+          const pending = this.download(
+            candidate.url,
+            query,
+            root,
+            deadline,
+            options.allowUrl,
+            candidate.label,
+            options.context,
+            options.adaptiveBudget,
+            titles.get(candidate.url),
+          );
+          sharedDownloads.set(candidate.url, pending);
+          return pending;
+        }),
+      );
+    let downloads = await fetchBatch(ordered);
+    if (
+      selectedRanked.length &&
+      !downloads.some(Boolean) &&
+      Date.now() < deadline
+    ) {
+      const remaining = ranked
+        .filter(({ url }) => !selected.has(url))
+        .slice(0, 6 - ordered.length);
+      downloads = await fetchBatch(remaining);
+    }
     const inputs = downloads.filter((input): input is CreateSourceInput =>
       Boolean(input),
     );
@@ -669,7 +701,7 @@ export class SiteDataDiscoveryService {
       };
     } catch (error) {
       const host = this.safeUrl(url)?.hostname ?? 'invalid';
-      this.logger.debug(
+      this.logger.log(
         `site discovery parse stage=error host=${host} file=${this.resourceLabel(url)} error=${this.errorName(error)}`,
       );
       return undefined;
@@ -688,7 +720,7 @@ export class SiteDataDiscoveryService {
     const host = initial?.hostname ?? 'invalid';
     const item = this.resourceLabel(url);
     const report = (outcome: string, extra = '') =>
-      this.logger.debug(
+      this.logger[stage === 'download' ? 'log' : 'debug'](
         `site discovery fetch stage=${stage} host=${host} item=${item} outcome=${outcome} elapsedMs=${Date.now() - startedAt}${extra}`,
       );
     const fail = (outcome: string): undefined => {
@@ -722,7 +754,12 @@ export class SiteDataDiscoveryService {
               ? { Authorization: `Bearer ${this.populationApiToken}` }
               : {}),
           },
-          signal: AbortSignal.timeout(Math.min(this.timeoutMs, remainingMs)),
+          signal: AbortSignal.timeout(
+            Math.min(
+              stage === 'download' ? this.downloadTimeoutMs : this.timeoutMs,
+              remainingMs,
+            ),
+          ),
           redirect: 'manual',
         });
         if (next.status < 300 || next.status >= 400) {
