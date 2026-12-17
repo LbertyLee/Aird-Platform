@@ -46,12 +46,26 @@ const seriesSchema = z.object({
   categoryRef: z.string().max(100).nullish(),
   measureTypeRef: z.string().max(100).optional(),
 });
+const inspectionSchema = z.object({
+  tableId: z.string().max(80),
+  startRow: index,
+  endRow: index,
+  startColumn: index,
+  endColumn: index,
+});
 const planSchema = z.object({
   series: z.array(seriesSchema).max(32),
   linkIds: z.array(z.string()).max(4),
   reason: z.string().max(1000),
+  inspect: z.array(inspectionSchema).max(3).optional(),
 });
 export type AdaptiveBudget = { calls: number };
+
+const MAX_PLAN_ATTEMPTS = 3;
+const MAX_INSPECTION_ROWS = 30;
+const MAX_INSPECTION_COLUMNS = 20;
+const MAX_INSPECTION_CELLS = 600;
+const MAX_INSPECTION_CHARS = 12_000;
 export type AdaptiveExtraction = {
   rows: Array<Record<string, unknown>>;
   links: Array<{ url: string; label: string }>;
@@ -149,13 +163,20 @@ export class AdaptiveDataExtractionService {
     });
     if (!this.configured)
       return empty('unavailable', '未配置可用的大模型，保留原始解析结果');
-    const packet = documentPlanningPacket(
+    const basePacket = documentPlanningPacket(
       document,
       context.periods,
       context.entityCodes?.flatMap(({ code, name }) => [code, name]) ?? [],
     );
+    const visibleRefs = packetEvidenceRefs(basePacket);
+    const inspected = new Map<string, string>();
+    const requestedInspections = new Set<string>();
+    let packet: typeof basePacket & {
+      inspectedEvidence?: Record<string, string>;
+    } = basePacket;
     let feedback: string[] = [];
-    for (let attempt = 1; attempt <= 2; attempt++) {
+    let inspectionChars = 0;
+    for (let attempt = 1; attempt <= MAX_PLAN_ATTEMPTS; attempt++) {
       if (budget.calls <= 0 || Date.now() >= deadline)
         return empty('budget_exhausted', '模型提取预算已耗尽', attempt - 1);
       budget.calls--;
@@ -175,22 +196,57 @@ export class AdaptiveDataExtractionService {
               .slice(0, 12)
               .map((issue) => `${issue.path.join('.')}: ${issue.message}`),
           ];
+          if (budget.calls <= 0 || Date.now() >= deadline)
+            return empty('invalid_plan', feedback.join('；'), attempt);
           continue;
+        }
+        if (parsed.data.inspect?.length) {
+          const result = inspectDocument(
+            document,
+            parsed.data.inspect,
+            requestedInspections,
+            inspectionChars,
+            visibleRefs,
+          );
+          feedback = result.errors;
+          if (result.evidence.size) {
+            for (const [ref, text] of result.evidence) {
+              inspected.set(ref, text);
+              visibleRefs.add(ref);
+            }
+            inspectionChars = result.chars;
+            packet = {
+              ...basePacket,
+              inspectedEvidence: Object.fromEntries(inspected),
+            };
+          }
+          // An inspection response is a request for evidence, not a final plan.
+          // Newly revealed references can only be used after the model sees them.
+          if (attempt < MAX_PLAN_ATTEMPTS) continue;
+          return empty('invalid_plan', '证据查看后已无剩余提取轮次', attempt);
         }
         const { rows, errors } = executeDataPlan(
           document,
           parsed.data,
           context,
+          visibleRefs,
         );
         const selected = new Set(
           parsed.data.linkIds.filter((id) =>
-            packet.links.some((link) => link.id === id),
+            packetLinks(packet).some((link) => link.id === id),
           ),
         );
         const links = document.links
           .filter((link) => selected.has(link.id))
           .map(({ url, label }) => ({ url, label }));
-        if (errors.length && !rows.length && !links.length && attempt < 2) {
+        if (
+          errors.length &&
+          !rows.length &&
+          !links.length &&
+          attempt < MAX_PLAN_ATTEMPTS &&
+          budget.calls > 0 &&
+          Date.now() < deadline
+        ) {
           feedback = errors.slice(0, 8);
           continue;
         }
@@ -219,26 +275,122 @@ export class AdaptiveDataExtractionService {
         );
       }
     }
-    return empty('invalid_plan', feedback.join('；'), 2);
+    return empty('invalid_plan', feedback.join('；'), MAX_PLAN_ATTEMPTS);
   }
+}
+
+function packetEvidenceRefs(
+  packet: ReturnType<typeof documentPlanningPacket>,
+): Set<string> {
+  const refs = new Set(Object.keys(packet.text));
+  for (const grid of packet.grids) {
+    for (const sample of grid.samples)
+      for (const cell of sample.cells) refs.add(cell.ref);
+    for (const row of grid.rowLabels)
+      for (const label of row.labels) refs.add(label.ref);
+  }
+  return refs;
+}
+
+function packetLinks(packet: unknown): Array<{ id: string }> {
+  const links = (packet as { links?: unknown }).links;
+  return Array.isArray(links)
+    ? links.filter(
+        (link): link is { id: string } =>
+          !!link && typeof link === 'object' && typeof link.id === 'string',
+      )
+    : [];
+}
+
+function inspectDocument(
+  document: DataDocument,
+  requests: Array<z.infer<typeof inspectionSchema>>,
+  requested: Set<string>,
+  initialChars: number,
+  visibleRefs: ReadonlySet<string>,
+) {
+  const evidence = new Map<string, string>();
+  const errors: string[] = [];
+  let chars = initialChars;
+  let cells = 0;
+  for (const request of requests) {
+    const key = [
+      request.tableId,
+      request.startRow,
+      request.endRow,
+      request.startColumn,
+      request.endColumn,
+    ].join(':');
+    if (requested.has(key)) {
+      errors.push(`拒绝重复证据查看请求：${request.tableId}`);
+      continue;
+    }
+    requested.add(key);
+    const grid = document.grids.find((item) => item.id === request.tableId);
+    const height = request.endRow - request.startRow + 1;
+    const width = request.endColumn - request.startColumn + 1;
+    if (
+      !grid ||
+      request.startRow > request.endRow ||
+      request.startColumn > request.endColumn ||
+      height > MAX_INSPECTION_ROWS ||
+      width > MAX_INSPECTION_COLUMNS ||
+      height * width > MAX_INSPECTION_CELLS ||
+      request.endRow > grid.rows.length ||
+      request.endColumn > Math.max(0, ...grid.rows.map((row) => row.length))
+    ) {
+      errors.push(`拒绝超出原表边界或预算的证据查看请求：${request.tableId}`);
+      continue;
+    }
+    const previousSize = evidence.size;
+    for (let row = request.startRow; row <= request.endRow; row++) {
+      for (
+        let column = request.startColumn;
+        column <= request.endColumn;
+        column++
+      ) {
+        if (++cells > MAX_INSPECTION_CELLS) {
+          errors.push('拒绝超过证据查看单元格预算的请求');
+          return { evidence, errors, chars };
+        }
+        const text =
+          grid.rows[row - 1]?.[column - 1]?.trim().slice(0, 500) ?? '';
+        const ref = cellReference(grid.id, row, column);
+        if (!text || evidence.has(ref) || visibleRefs.has(ref)) continue;
+        const cost = text.length + ref.length + 8;
+        if (chars + cost > MAX_INSPECTION_CHARS) {
+          errors.push('拒绝超过证据查看字符预算的请求');
+          return { evidence, errors, chars };
+        }
+        evidence.set(ref, text);
+        chars += cost;
+      }
+    }
+    if (evidence.size === previousSize)
+      errors.push(`证据查看未提供新的非空单元格：${request.tableId}`);
+  }
+  return { evidence, errors, chars };
 }
 
 export function executeDataPlan(
   document: DataDocument,
   plan: z.infer<typeof planSchema>,
   context: DataDiscoveryContext,
+  visibleRefs?: ReadonlySet<string>,
 ) {
   const evidence = documentEvidence(document);
   const rows: Array<Record<string, unknown>> = [];
   const errors: string[] = [];
   const seen = new Set<string>();
-  const visible = JSON.stringify(
-    documentPlanningPacket(
-      document,
-      context.periods,
-      context.entityCodes?.flatMap(({ code, name }) => [code, name]) ?? [],
-    ),
-  );
+  const visible =
+    visibleRefs ??
+    packetEvidenceRefs(
+      documentPlanningPacket(
+        document,
+        context.periods,
+        context.entityCodes?.flatMap(({ code, name }) => [code, name]) ?? [],
+      ),
+    );
   for (const series of plan.series) {
     const grid = document.grids.find((item) => item.id === series.tableId);
     const refs = [
@@ -254,7 +406,7 @@ export function executeDataPlan(
     ];
     if (
       !grid ||
-      refs.some((ref) => !evidence.has(ref) || !visible.includes(`"${ref}"`)) ||
+      refs.some((ref) => !evidence.has(ref) || !visible.has(ref)) ||
       series.start > series.end ||
       (series.axis === 'wide' && series.periodIndex == null) ||
       (context.metricCodes?.length &&

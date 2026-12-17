@@ -115,6 +115,31 @@ export function htmlDataDocument(html: string, base: string): DataDocument {
   } else walk(root);
   return document;
 }
+// ExcelJS can return a rich-text object for a hyperlink's display text.
+// Read only the displayed runs; never evaluate the hyperlink or formula.
+function workbookDisplayText(value: unknown): string {
+  if (typeof value === 'string') return value.slice(0, 2000);
+  if (
+    value &&
+    typeof value === 'object' &&
+    'richText' in value &&
+    Array.isArray(value.richText)
+  ) {
+    return value.richText
+      .map((run: unknown) =>
+        run &&
+        typeof run === 'object' &&
+        'text' in run &&
+        typeof run.text === 'string'
+          ? run.text
+          : '',
+      )
+      .join('')
+      .slice(0, 2000);
+  }
+  return '';
+}
+
 export function workbookDataDocument(workbook: ExcelJS.Workbook): DataDocument {
   const document: DataDocument = {
     grids: [],
@@ -136,7 +161,7 @@ export function workbookDataDocument(workbook: ExcelJS.Workbook): DataDocument {
         row.push(
           cell.value instanceof Date
             ? cell.value.toISOString().slice(0, 10)
-            : cell.text.slice(0, 2000),
+            : workbookDisplayText(cell.text),
         );
       }
       if (count > 250_000) break;
@@ -267,6 +292,14 @@ export function documentPlanningPacket(
       row: number;
       cells: Array<{ ref: string; text: string }>;
     }> = [];
+    // Include observed request-period boundaries even when years are numeric
+    // and therefore absent from rowLabels. Never infer a row from a year offset.
+    const periodRows = grid.rows.flatMap((row, index) =>
+      row.some((value) => periods.includes(value.trim())) ? [index] : [],
+    );
+    const periodBoundaries = periodRows.length
+      ? [periodRows[0], periodRows[periodRows.length - 1]]
+      : [];
     const priorityRows = grid.rows
       .map((row, index) => ({
         index,
@@ -282,6 +315,7 @@ export function documentPlanningPacket(
         0,
         ...priorityRows,
         ...Array.from({ length: Math.min(12, grid.rows.length) }, (_, i) => i),
+        ...periodBoundaries,
         grid.rows.length - 1,
       ]),
     ]) {

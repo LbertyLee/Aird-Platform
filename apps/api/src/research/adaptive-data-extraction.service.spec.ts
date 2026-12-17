@@ -14,6 +14,86 @@ import type { DeepSeekChatService } from '../infrastructure/ai/deepseek-chat.ser
 import { readAnnualTableRows } from './annual-observations';
 import { selectScopedRows } from './structured-coverage';
 
+it('preserves rich hyperlink display text without aborting workbook extraction', async () => {
+  const original = new ExcelJS.Workbook();
+  const sheet = original.addWorksheet('Annual trade');
+  sheet.addRow(['U.S. trade', 'Exports', 'Imports']);
+  sheet.addRow([1980, 100, 120]);
+  sheet.getCell('A3').value = {
+    text: { richText: [{ text: 'Official ' }, { text: 'data' }] },
+    hyperlink: 'https://example.org/data',
+  } as unknown as ExcelJS.CellHyperlinkValue;
+  sheet.getCell('B3').value = { formula: 'B2+1', result: 101 };
+  sheet.getCell('C3').value = { richText: [{ text: 'Millions of dollars' }] };
+  const loaded = new ExcelJS.Workbook();
+  await loaded.xlsx.load(await original.xlsx.writeBuffer());
+  expect(workbookDataDocument(loaded).grids[0].rows).toEqual([
+    ['U.S. trade', 'Exports', 'Imports'],
+    ['1980', '100', '120'],
+    ['Official data', '101', 'Millions of dollars'],
+  ]);
+});
+
+it('samples observed numeric request-period boundaries from a long vertical table', () => {
+  const rows = [
+    ['Year', 'Exports'],
+    ...Array.from({ length: 100 }, (_, i) => [String(1950 + i), String(i)]),
+  ];
+  const packet = documentPlanningPacket(
+    { grids: [{ id: 'sheet:0', rows }], text: {}, links: [], truncated: false },
+    Array.from({ length: 46 }, (_, i) => String(1980 + i)),
+  );
+  const samples = packet.grids[0].samples;
+  expect(samples.find((sample) => sample.row === 32)?.cells).toContainEqual({
+    ref: 'sheet:0:r32:c1',
+    text: '1980',
+  });
+  expect(samples.find((sample) => sample.row === 77)?.cells).toContainEqual({
+    ref: 'sheet:0:r77:c1',
+    text: '2025',
+  });
+});
+
+it.each([
+  { frequency: 'annual' },
+  {
+    frequency: 'quarterly',
+    periodSelection: 'year_end_stock',
+    sourcePeriod: '2025Q4',
+  },
+])(
+  'preserves extraction metadata when scoping observations: %j',
+  (metadata) => {
+    const row = {
+      entityCode: 'USA',
+      entity: '美国',
+      indicatorCode: 'exports',
+      indicator: '出口额',
+      year: 2025,
+      value: 100,
+      unit: 'USD',
+      originalUnit: 'Millions of U.S. dollars',
+      unitAmbiguous: false,
+      extractionMethod: 'model_layout',
+      citation: { valueRef: 'sheet:0:r2:c2', rawValue: '100' },
+      ...metadata,
+    };
+    expect(
+      selectScopedRows([row], {
+        originalQuery: '美国出口额2025',
+        searchQuery: '美国出口额2025',
+        entities: ['美国'],
+        metrics: ['出口额'],
+        periods: ['2025'],
+        mustTerms: [],
+        preferredIndicatorCodes: [],
+        intent: 'metric_query',
+        confidence: 1,
+      }),
+    ).toEqual([row]);
+  },
+);
+
 jest.mock('node:dns/promises', () => ({ lookup: jest.fn() }));
 afterEach(() => jest.restoreAllMocks());
 const context = {
@@ -91,6 +171,299 @@ it('interprets irregular valid HTML through a model plan and reads values from o
     readAnnualTableRows(scope, result.rows, 'https://stats.gov.au/'),
   ).toHaveLength(2);
 });
+
+function inspectionDocument() {
+  const document = annualDocument();
+  document.grids[0].rows.push(
+    ...Array.from({ length: 30 }, (_, index) => [String(2022 + index), '30']),
+  );
+  // Only the first two text labels are sampled from an interior row.
+  document.grids[0].rows[19] = ['note', 'footnote', 'Population'];
+  return document;
+}
+
+const inspectionRequest = {
+  tableId: 'table:0',
+  startRow: 20,
+  endRow: 20,
+  startColumn: 3,
+  endColumn: 3,
+};
+
+it('reveals bounded original cells, then accepts only references actually shown', async () => {
+  const { chat, adaptive } = setup();
+  const document = inspectionDocument();
+  const plan = annualPlan();
+  plan.series[0].metricRef = 'table:0:r20:c3';
+  expect(JSON.stringify(documentPlanningPacket(document))).not.toContain(
+    plan.series[0].metricRef,
+  );
+  chat.planDataDocument
+    .mockResolvedValueOnce({
+      series: [],
+      linkIds: [],
+      reason: '需要查看表头',
+      inspect: [inspectionRequest],
+    })
+    .mockResolvedValueOnce(plan);
+  const budget = { calls: 2 };
+  const result = await adaptive.analyze(
+    document,
+    'Australia population 2020-2021',
+    context,
+    Date.now() + 10000,
+    budget,
+  );
+  expect(result.rows.map((row) => row.value)).toEqual([25, 26]);
+  expect(
+    chat.planDataDocument.mock.calls[1][0].inspectedEvidence,
+  ).toMatchObject({
+    'table:0:r20:c3': 'Population',
+  });
+  expect(budget.calls).toBe(0);
+});
+
+it('does not allow a plan to reference cells that were never exposed', async () => {
+  const { chat, adaptive } = setup();
+  const plan = annualPlan();
+  plan.series[0].metricRef = 'table:0:r20:c3';
+  const document = inspectionDocument();
+  expect(JSON.stringify(documentPlanningPacket(document))).not.toContain(
+    plan.series[0].metricRef,
+  );
+  chat.planDataDocument.mockResolvedValue(plan);
+  const result = await adaptive.analyze(
+    document,
+    'population',
+    context,
+    Date.now() + 10000,
+    { calls: 1 },
+  );
+  expect(result.rows).toEqual([]);
+  expect(result.diagnostic.status).toBe('partial');
+});
+
+it('rejects oversized inspection regions and reports the validation feedback', async () => {
+  const { chat, adaptive } = setup();
+  chat.planDataDocument
+    .mockResolvedValueOnce({
+      series: [],
+      linkIds: [],
+      reason: '需要大范围查看',
+      inspect: [
+        {
+          tableId: 'table:0',
+          startRow: 1,
+          endRow: 40,
+          startColumn: 1,
+          endColumn: 2,
+        },
+      ],
+    })
+    .mockResolvedValueOnce({ ...annualPlan(), inspect: undefined });
+  const result = await adaptive.analyze(
+    annualDocument(),
+    'population',
+    context,
+    Date.now() + 10000,
+    { calls: 2 },
+  );
+  expect(result.rows).toHaveLength(2);
+  expect(chat.planDataDocument.mock.calls[1][4]).toContainEqual(
+    expect.stringContaining('超出原表边界或预算'),
+  );
+});
+
+it('repairs a layout after inspecting evidence within the shared call budget', async () => {
+  const { chat, adaptive } = setup();
+  const wrong = annualPlan();
+  wrong.series[0].end = 999;
+  chat.planDataDocument
+    .mockResolvedValueOnce({
+      ...annualPlan(),
+      series: [],
+      inspect: [inspectionRequest],
+    })
+    .mockResolvedValueOnce(wrong)
+    .mockResolvedValueOnce(annualPlan());
+  const budget = { calls: 5 };
+  const result = await adaptive.analyze(
+    inspectionDocument(),
+    'population',
+    context,
+    Date.now() + 10000,
+    budget,
+  );
+  expect(result.rows.map((row) => row.value)).toEqual([25, 26]);
+  expect(result.diagnostic.attempts).toBe(3);
+  expect(budget.calls).toBe(2);
+  expect(chat.planDataDocument.mock.calls[2][4][0]).toContain('超出原表边界');
+});
+
+it.each([
+  { ...inspectionRequest, startRow: 999, endRow: 999 },
+  { ...inspectionRequest, tableId: 'invented' },
+  { ...inspectionRequest, startRow: 21, endRow: 20 },
+  {
+    ...inspectionRequest,
+    startRow: 1,
+    endRow: 1,
+    startColumn: 1,
+    endColumn: 2,
+  },
+])(
+  'reports invalid or already visible inspection regions: %j',
+  async (request) => {
+    const { chat, adaptive } = setup();
+    chat.planDataDocument
+      .mockResolvedValueOnce({
+        ...annualPlan(),
+        series: [],
+        inspect: [request],
+      })
+      .mockResolvedValueOnce(annualPlan());
+    const result = await adaptive.analyze(
+      inspectionDocument(),
+      'population',
+      context,
+      Date.now() + 10000,
+      { calls: 2 },
+    );
+    expect(result.rows).toHaveLength(2);
+    expect(chat.planDataDocument.mock.calls[1][4].length).toBeGreaterThan(0);
+    expect(
+      chat.planDataDocument.mock.calls[1][0].inspectedEvidence,
+    ).toBeUndefined();
+  },
+);
+
+it('rejects repeated inspections and lets the model finish with existing evidence', async () => {
+  const { chat, adaptive } = setup();
+  const request = { ...annualPlan(), series: [], inspect: [inspectionRequest] };
+  chat.planDataDocument
+    .mockResolvedValueOnce(request)
+    .mockResolvedValueOnce(request)
+    .mockResolvedValueOnce(annualPlan());
+  const result = await adaptive.analyze(
+    inspectionDocument(),
+    'population',
+    context,
+    Date.now() + 10000,
+    { calls: 3 },
+  );
+  expect(result.rows).toHaveLength(2);
+  expect(chat.planDataDocument.mock.calls[2][4][0]).toContain('重复');
+});
+
+it.each(['calls', 'deadline'])(
+  'stops inspection when the shared %s budget expires',
+  async (limit) => {
+    const { chat, adaptive } = setup();
+    const deadline = Date.now() + 10000;
+    chat.planDataDocument.mockImplementationOnce(async () => {
+      if (limit === 'deadline')
+        jest.spyOn(Date, 'now').mockReturnValue(deadline);
+      return { ...annualPlan(), inspect: [inspectionRequest] };
+    });
+    const budget = { calls: limit === 'calls' ? 1 : 3 };
+    const result = await adaptive.analyze(
+      inspectionDocument(),
+      'population',
+      context,
+      deadline,
+      budget,
+    );
+    expect(result.rows).toEqual([]);
+    expect(result.diagnostic.status).toBe('budget_exhausted');
+    expect(chat.planDataDocument).toHaveBeenCalledTimes(1);
+    expect(budget.calls).toBe(limit === 'calls' ? 0 : 2);
+  },
+);
+
+it('does not execute a final-round inspection as though the model had seen its response', async () => {
+  const { chat, adaptive } = setup();
+  chat.planDataDocument
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({ ...annualPlan(), inspect: [inspectionRequest] });
+  const result = await adaptive.analyze(
+    inspectionDocument(),
+    'population',
+    context,
+    Date.now() + 10000,
+    { calls: 5 },
+  );
+  expect(result.rows).toEqual([]);
+  expect(result.diagnostic.status).toBe('invalid_plan');
+  expect(chat.planDataDocument).toHaveBeenCalledTimes(3);
+});
+
+it.each(['characters', 'cells'])(
+  'bounds inspection output by %s',
+  async (limit) => {
+    const { chat, adaptive } = setup();
+    const document = inspectionDocument();
+    document.grids[0].rows = Array.from({ length: 100 }, () =>
+      Array.from({ length: 30 }, (_, column) =>
+        limit === 'characters' ? 'x'.repeat(2000) : column === 0 ? '1' : '',
+      ),
+    );
+    const requests =
+      limit === 'characters'
+        ? [
+            {
+              tableId: 'table:0',
+              startRow: 50,
+              endRow: 79,
+              startColumn: 1,
+              endColumn: 20,
+            },
+          ]
+        : [
+            {
+              tableId: 'table:0',
+              startRow: 50,
+              endRow: 79,
+              startColumn: 1,
+              endColumn: 20,
+            },
+            {
+              tableId: 'table:0',
+              startRow: 80,
+              endRow: 99,
+              startColumn: 1,
+              endColumn: 20,
+            },
+          ];
+    chat.planDataDocument
+      .mockResolvedValueOnce({
+        series: [],
+        linkIds: [],
+        reason: '查看',
+        inspect: requests,
+      })
+      .mockResolvedValueOnce({ series: [], linkIds: [], reason: '证据不足' });
+    await adaptive.analyze(
+      document,
+      'population',
+      context,
+      Date.now() + 10000,
+      { calls: 2 },
+    );
+    const evidence = chat.planDataDocument.mock.calls[1][0]
+      .inspectedEvidence as Record<string, string>;
+    expect(Object.keys(evidence).length).toBeLessThanOrEqual(600);
+    expect(JSON.stringify(evidence).length).toBeLessThanOrEqual(12000);
+    expect(Object.values(evidence).every((text) => text.length <= 500)).toBe(
+      true,
+    );
+    expect(chat.planDataDocument.mock.calls[1][4]).toContainEqual(
+      expect.stringContaining(
+        limit === 'characters' ? '字符预算' : '单元格预算',
+      ),
+    );
+  },
+);
 
 it('lets the model repair an out-of-range layout once using validation feedback', async () => {
   const { chat, adaptive } = setup();
