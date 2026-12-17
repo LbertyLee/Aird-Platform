@@ -1,6 +1,39 @@
 import type { SourceEntity } from '../../research/research.types';
-import { AnalysisSessionService } from './analysis-session.service';
+import {
+  AnalysisSessionService,
+  summarizeObservations,
+} from './analysis-session.service';
 import { normalizeObservationUnits } from './unit-normalize';
+
+describe('analysis observation categories', () => {
+  it('keeps categories as independent conflict groups', () => {
+    const base = {
+      sourceId: 'source-1',
+      source: 'workbook',
+      indicatorId: 'metric-1',
+      indicatorCode: 'metric',
+      indicatorName: 'Metric',
+      value: 10,
+      originalValue: 10,
+      unit: '人',
+      entity: '中国',
+      period: '2023',
+      citation: { rowIndex: 2, field: 'B2' },
+    };
+    const result = summarizeObservations([
+      {
+        ...base,
+        category: '城市',
+        citation: { ...base.citation, evidence: 'B2' },
+      },
+      { ...base, category: '农村', value: 20, originalValue: 20 },
+    ]);
+
+    expect(result).toHaveLength(2);
+    expect(result.map((item) => item.category)).toEqual(['城市', '农村']);
+    expect(result.every((item) => !item.conflict)).toBe(true);
+  });
+});
 
 describe('population observation unit conversion', () => {
   it('converts national births reported in 万人 to 人', () => {
@@ -42,6 +75,8 @@ describe('AnalysisSessionService country coverage', () => {
           indicatorCode: 'population_total',
           value: 26_451_124,
           unit: '人',
+          category: '总人口',
+          citation: { valueRef: 'sheet:0:r2:c3', categoryRef: 'sheet-name:0' },
         },
       ],
     };
@@ -95,6 +130,13 @@ describe('AnalysisSessionService country coverage', () => {
 
     expect(result.status).toBe('partial');
     expect(result.observations).toHaveLength(1);
+    expect(result.observations[0]).toMatchObject({
+      category: '总人口',
+      citation: {
+        evidence: { valueRef: 'sheet:0:r2:c3', categoryRef: 'sheet-name:0' },
+      },
+    });
+    expect(result.summary[0]).toMatchObject({ category: '总人口' });
     expect(result.warnings).toEqual(
       expect.arrayContaining([
         expect.stringMatching(

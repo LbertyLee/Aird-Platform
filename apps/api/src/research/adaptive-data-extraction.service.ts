@@ -20,7 +20,7 @@ import {
 const index = z.number().int().min(1).max(5000);
 const seriesSchema = z.object({
   tableId: z.string().max(80),
-  axis: z.enum(['column', 'row']),
+  axis: z.enum(['column', 'row', 'wide']),
   valueIndex: index,
   start: index,
   end: index,
@@ -149,7 +149,11 @@ export class AdaptiveDataExtractionService {
     });
     if (!this.configured)
       return empty('unavailable', '未配置可用的大模型，保留原始解析结果');
-    const packet = documentPlanningPacket(document, context.periods);
+    const packet = documentPlanningPacket(
+      document,
+      context.periods,
+      context.entityCodes?.flatMap(({ code, name }) => [code, name]) ?? [],
+    );
     let feedback: string[] = [];
     for (let attempt = 1; attempt <= 2; attempt++) {
       if (budget.calls <= 0 || Date.now() >= deadline)
@@ -224,7 +228,11 @@ export function executeDataPlan(
   const errors: string[] = [];
   const seen = new Set<string>();
   const visible = JSON.stringify(
-    documentPlanningPacket(document, context.periods),
+    documentPlanningPacket(
+      document,
+      context.periods,
+      context.entityCodes?.flatMap(({ code, name }) => [code, name]) ?? [],
+    ),
   );
   for (const series of plan.series) {
     const grid = document.grids.find((item) => item.id === series.tableId);
@@ -243,6 +251,7 @@ export function executeDataPlan(
       !grid ||
       refs.some((ref) => !evidence.has(ref) || !visible.includes(`"${ref}"`)) ||
       series.start > series.end ||
+      (series.axis === 'wide' && series.periodIndex == null) ||
       (context.metricCodes?.length &&
         !context.metricCodes.some((m) => m.code === series.metricCode)) ||
       (context.entityCodes?.length &&
@@ -253,7 +262,9 @@ export function executeDataPlan(
     }
     if (
       series.frequency === 'annual' &&
-      (!/annual|year|年度|年份|每年/i.test(
+      (!annualFrequencyEvidence(
+        grid,
+        series.frequencyRef,
         evidence.get(series.frequencyRef)!,
       ) ||
         /quarter|month|季度|月度/i.test(evidence.get(series.frequencyRef)!))
@@ -275,19 +286,16 @@ export function executeDataPlan(
       continue;
     }
     const width = Math.max(0, ...grid.rows.map((row) => row.length));
+    const wide = series.axis === 'wide';
+    const rowLimit = series.axis === 'column' ? grid.rows.length : width;
+    const columnLimit = series.axis === 'column' ? width : grid.rows.length;
     if (
-      series.end > (series.axis === 'column' ? grid.rows.length : width) ||
-      series.valueIndex >
-        (series.axis === 'column' ? width : grid.rows.length) ||
-      [
-        series.periodIndex,
-        series.entityIndex,
-        series.metricIndex,
-        series.unitIndex,
-      ].some(
-        (field) =>
-          field != null &&
-          field > (series.axis === 'column' ? width : grid.rows.length),
+      series.end > (wide ? width : rowLimit) ||
+      series.valueIndex > (wide ? grid.rows.length : columnLimit) ||
+      (series.periodIndex != null &&
+        series.periodIndex > (wide ? grid.rows.length : columnLimit)) ||
+      [series.entityIndex, series.metricIndex, series.unitIndex].some(
+        (field) => field != null && field > (wide ? width : columnLimit),
       )
     ) {
       errors.push(`拒绝超出原表边界的数据区域：${series.tableId}`);
@@ -296,11 +304,16 @@ export function executeDataPlan(
     for (let i = series.start; i <= series.end && rows.length < 5000; i++) {
       const valueRef = cellReference(
         grid.id,
-        series.axis === 'column' ? i : series.valueIndex,
-        series.axis === 'column' ? series.valueIndex : i,
+        wide
+          ? series.valueIndex
+          : series.axis === 'column'
+            ? i
+            : series.valueIndex,
+        wide ? i : series.axis === 'column' ? series.valueIndex : i,
       );
-      const periodRef =
-        series.periodIndex == null
+      const periodRef = wide
+        ? cellReference(grid.id, series.periodIndex!, i)
+        : series.periodIndex == null
           ? series.periodRef!
           : cellReference(
               grid.id,
@@ -312,8 +325,8 @@ export function executeDataPlan(
       const fieldRef = (field: number) =>
         cellReference(
           grid.id,
-          series.axis === 'column' ? i : field,
-          series.axis === 'column' ? field : i,
+          wide ? series.valueIndex : series.axis === 'column' ? i : field,
+          wide ? field : series.axis === 'column' ? field : i,
         );
       const entityRef = series.entityIndex
         ? fieldRef(series.entityIndex)
@@ -398,6 +411,12 @@ export function executeDataPlan(
           entityRef,
           unitRef,
           frequencyRef: series.frequencyRef,
+          ...(series.categoryRef
+            ? {
+                categoryRef: series.categoryRef,
+                category: evidence.get(series.categoryRef),
+              }
+            : {}),
           ...(yearEnd != null
             ? {
                 periodSelection: 'year_end_stock',
@@ -414,6 +433,20 @@ export function executeDataPlan(
     }
   }
   return { rows, errors };
+}
+
+function annualFrequencyEvidence(
+  grid: DataDocument['grids'][number],
+  ref: string,
+  value: string,
+): boolean {
+  if (/annual|year|年度|年份|每年/i.test(value)) return true;
+  if (!/^\d{4}$/.test(value.trim())) return false;
+  if (!ref.startsWith(`${grid.id}:`)) return false;
+  const match = /^r(\d+):c\d+$/.exec(ref.slice(grid.id.length + 1));
+  if (!match) return false;
+  const row = grid.rows[Number(match[1]) - 1] ?? [];
+  return row.filter((cell) => /^\d{4}$/.test(cell.trim())).length >= 2;
 }
 
 function explicitUnit(text: string): string {

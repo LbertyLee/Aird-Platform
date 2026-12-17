@@ -64,6 +64,7 @@ import {
 } from '../../research/site-data-discovery.service';
 import { siteDataDiscoveryTargets } from '../../research/site-data-discovery-targets';
 import { bilingualResearchTerms } from '../search/research-bilingual-terms';
+import { countryCode } from '../../common/utils/query-countries';
 
 function formatOfficialRows(rows: Array<Record<string, unknown>>): string {
   return rows
@@ -898,6 +899,20 @@ export class AiQueryService {
                         code: `requested_${i}`,
                         label,
                       })),
+                      entityCodes: [
+                        ...new Map(
+                          plan.entities.map((name) => {
+                            const normalized = name.normalize('NFKC').trim();
+                            return [
+                              countryCode(normalized) ?? normalized,
+                              {
+                                code: countryCode(normalized) ?? normalized,
+                                name: normalized,
+                              },
+                            ] as const;
+                          }),
+                        ).values(),
+                      ],
                       terms: bilingualResearchTerms(
                         plan.metrics,
                         sourcePlan,

@@ -108,9 +108,11 @@ type AnalysisObservation = {
   normalizationStatus?: 'same' | 'converted' | 'unknown';
   period?: string;
   entity?: string;
+  category?: string;
   citation: {
     rowIndex: number;
     field: string;
+    evidence?: unknown;
   };
 };
 
@@ -120,6 +122,7 @@ type AnalysisSummaryRow = {
   indicatorCode: string;
   indicatorName: string;
   unit: string;
+  category?: string;
   entity?: string;
   period?: string;
   value: number | null;
@@ -1406,20 +1409,69 @@ export class AnalysisSessionService {
     const tableRecognitionWarnings: string[] = [];
     for (const source of sources) {
       let values = structuredValues(source.structuredData);
-      if (source.origin === 'upload' && !source.metadata?.tableMapping && values.length && typeof this.chat.identifyUploadedTable === 'function' && this.chat.isReady()) {
+      if (
+        source.origin === 'upload' &&
+        !source.metadata?.tableMapping &&
+        values.length &&
+        typeof this.chat.identifyUploadedTable === 'function' &&
+        this.chat.isReady()
+      ) {
         try {
-          const fields = [...new Set(values.flatMap((row) => Object.keys(row)))].filter((field) => !field.startsWith('__'));
-          const plan = await this.chat.identifyUploadedTable(query, fields, values.slice(0, 12));
-          if (!plan || typeof plan !== 'object') throw new Error('invalid plan');
-          const candidate = plan as { entityField?: unknown; periodField?: unknown; unitField?: unknown; valueFields?: unknown };
-          const entity = typeof candidate.entityField === 'string' && fields.includes(candidate.entityField) ? candidate.entityField : '';
-          const period = typeof candidate.periodField === 'string' && fields.includes(candidate.periodField) ? candidate.periodField : '';
-          const measures = Array.isArray(candidate.valueFields) ? candidate.valueFields.filter((field): field is string => typeof field === 'string' && fields.includes(field) && field !== entity && field !== period) : [];
-          if (!entity || !period || !measures.length) throw new Error('missing fields');
-          const unit = typeof candidate.unitField === 'string' && fields.includes(candidate.unitField) ? candidate.unitField : '';
-          values = values.map((row) => ({ ...Object.fromEntries(Object.entries(row).filter(([key]) => key.startsWith('__'))), entity: row[entity], year: row[period], ...(unit ? { unit: row[unit] } : {}), ...Object.fromEntries(measures.map((field) => [field, row[field]])) }));
+          const fields = [
+            ...new Set(values.flatMap((row) => Object.keys(row))),
+          ].filter((field) => !field.startsWith('__'));
+          const plan = await this.chat.identifyUploadedTable(
+            query,
+            fields,
+            values.slice(0, 12),
+          );
+          if (!plan || typeof plan !== 'object')
+            throw new Error('invalid plan');
+          const candidate = plan as {
+            entityField?: unknown;
+            periodField?: unknown;
+            unitField?: unknown;
+            valueFields?: unknown;
+          };
+          const entity =
+            typeof candidate.entityField === 'string' &&
+            fields.includes(candidate.entityField)
+              ? candidate.entityField
+              : '';
+          const period =
+            typeof candidate.periodField === 'string' &&
+            fields.includes(candidate.periodField)
+              ? candidate.periodField
+              : '';
+          const measures = Array.isArray(candidate.valueFields)
+            ? candidate.valueFields.filter(
+                (field): field is string =>
+                  typeof field === 'string' &&
+                  fields.includes(field) &&
+                  field !== entity &&
+                  field !== period,
+              )
+            : [];
+          if (!entity || !period || !measures.length)
+            throw new Error('missing fields');
+          const unit =
+            typeof candidate.unitField === 'string' &&
+            fields.includes(candidate.unitField)
+              ? candidate.unitField
+              : '';
+          values = values.map((row) => ({
+            ...Object.fromEntries(
+              Object.entries(row).filter(([key]) => key.startsWith('__')),
+            ),
+            entity: row[entity],
+            year: row[period],
+            ...(unit ? { unit: row[unit] } : {}),
+            ...Object.fromEntries(measures.map((field) => [field, row[field]])),
+          }));
         } catch {
-          tableRecognitionWarnings.push(`「${source.title}」的大模型表格识别未完成，已保留原始解析结果，请核对字段和数据。`);
+          tableRecognitionWarnings.push(
+            `「${source.title}」的大模型表格识别未完成，已保留原始解析结果，请核对字段和数据。`,
+          );
         }
       }
       const versionId =
@@ -1503,7 +1555,12 @@ export class AnalysisSessionService {
                 sourceUnit(value) ?? mapping.datasetField.unit ?? undefined,
               unit: mapping.indicator.unit,
               ...periodAndEntity(value),
-              citation: { rowIndex, field: mapping.datasetField.fieldName },
+              ...categoryOf(value),
+              citation: {
+                rowIndex,
+                field: mapping.datasetField.fieldName,
+                ...(value.citation ? { evidence: value.citation } : {}),
+              },
             });
             observationCounts.set(
               source.id,
@@ -1531,7 +1588,12 @@ export class AnalysisSessionService {
               originalUnit: sourceUnit(value),
               unit: inferredIndicator.unit,
               ...periodAndEntity(value),
-              citation: { rowIndex, field: 'value' },
+              ...categoryOf(value),
+              citation: {
+                rowIndex,
+                field: 'value',
+                ...(value.citation ? { evidence: value.citation } : {}),
+              },
             });
             observationCounts.set(
               source.id,
@@ -1576,6 +1638,7 @@ export class AnalysisSessionService {
                 originalUnit: cell.unit,
                 unit,
                 ...dimensions,
+                ...categoryOf(value),
                 period: cell.period,
                 citation: {
                   rowIndex:
@@ -1707,6 +1770,10 @@ export class AnalysisSessionService {
         if (!indicator) return;
         if (!extractedNames.includes(indicator.name))
           extractedNames.push(indicator.name);
+        const extractedCategory = (item as unknown as Record<string, unknown>)
+          .category;
+        const extractedEvidence = (item as unknown as Record<string, unknown>)
+          .evidence;
         const observation: AnalysisObservation = {
           sourceId: source.id,
           source: source.title,
@@ -1721,7 +1788,16 @@ export class AnalysisSessionService {
           ...(item.entity
             ? { entity: normalizeDisplayEntity(item.entity) }
             : {}),
-          citation: { rowIndex: itemIndex, field: `llm:${indicator.code}` },
+          ...(typeof extractedCategory === 'string' && extractedCategory.trim()
+            ? { category: extractedCategory.trim() }
+            : {}),
+          citation: {
+            rowIndex: itemIndex,
+            field: `llm:${indicator.code}`,
+            ...(extractedEvidence !== undefined
+              ? { evidence: extractedEvidence }
+              : {}),
+          },
         };
         observations.push(observation);
         const ids = indicatorSources.get(indicator.id) ?? new Set<string>();
@@ -1744,7 +1820,10 @@ export class AnalysisSessionService {
           ...(item.entity
             ? { entity: normalizeDisplayEntity(item.entity) }
             : {}),
-          ...(item.evidence ? { evidence: item.evidence } : {}),
+          ...(typeof extractedCategory === 'string' && extractedCategory.trim()
+            ? { category: extractedCategory.trim() }
+            : {}),
+          ...(extractedEvidence ? { evidence: extractedEvidence } : {}),
           __source: source.title,
           __sourceId: source.id,
         });
@@ -2375,13 +2454,14 @@ export function normalizeDisplayEntity(value: string): string {
   return names[normalized] ?? value.trim();
 }
 
-function summarizeObservations(
+export function summarizeObservations(
   observations: AnalysisObservation[],
 ): AnalysisSummaryRow[] {
   const groups = new Map<string, AnalysisObservation[]>();
   observations.forEach((observation) => {
     const key = [
       observation.indicatorId,
+      observation.category ?? '',
       observation.entity ?? '',
       observation.period ?? '',
     ].join('|');
@@ -2406,6 +2486,7 @@ function summarizeObservations(
       indicatorCode: group[0].indicatorCode,
       indicatorName: group[0].indicatorName,
       unit: group[0].unit,
+      ...(group[0].category ? { category: group[0].category } : {}),
       ...(group[0].entity ? { entity: group[0].entity } : {}),
       ...(group[0].period ? { period: group[0].period } : {}),
       value: numeric.length && distinct.size === 1 ? numeric[0] : null,
@@ -2416,6 +2497,14 @@ function summarizeObservations(
       sourceIds,
     };
   });
+}
+
+function categoryOf(value: Record<string, unknown>): { category?: string } {
+  const key = Object.keys(value).find((item) =>
+    /^(category|categoryName|分类|类别)$/i.test(item),
+  );
+  const category = key && value[key] != null ? String(value[key]).trim() : '';
+  return category ? { category } : {};
 }
 
 function periodAndEntity(value: Record<string, unknown>) {

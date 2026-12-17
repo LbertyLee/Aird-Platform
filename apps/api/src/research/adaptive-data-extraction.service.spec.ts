@@ -12,6 +12,7 @@ import { SiteDataDiscoveryService } from './site-data-discovery.service';
 import { DocumentParserService } from './document-parser.service';
 import type { DeepSeekChatService } from '../infrastructure/ai/deepseek-chat.service';
 import { readAnnualTableRows } from './annual-observations';
+import { selectScopedRows } from './structured-coverage';
 
 jest.mock('node:dns/promises', () => ({ lookup: jest.fn() }));
 afterEach(() => jest.restoreAllMocks());
@@ -154,6 +155,23 @@ it('rejects invented references, unrequested metrics and invalid response schema
   ).toBe('invalid_plan');
 });
 
+it('includes requested entity rows in the workbook planning packet', () => {
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('F02');
+  sheet.addRow(['Location', 'ISO3_Code', '1950', '1951']);
+  for (let i = 0; i < 20; i++) sheet.addRow([`Region ${i}`, `R${i}`, 1, 2]);
+  sheet.addRow(['China', 'CHN', 35.4, 35.5]);
+  const packet = documentPlanningPacket(
+    workbookDataDocument(workbook),
+    ['1950', '2020'],
+    ['CHN', '中国'],
+  );
+  const samples = packet.grids[0].samples;
+  expect(
+    samples.some(({ cells }) => cells.some(({ text }) => text === 'China')),
+  ).toBe(true);
+});
+
 it('extracts a wide workbook without guessing its header and preserves quarterly frequency', async () => {
   const { chat, adaptive } = setup();
   const workbook = new ExcelJS.Workbook();
@@ -212,6 +230,217 @@ it('extracts a wide workbook without guessing its header and preserves quarterly
     frequency: 'quarterly',
     unit: 'beds',
   });
+});
+
+it('extracts a declared wide layout from year columns and preserves category evidence', async () => {
+  const { chat, adaptive } = setup();
+  const workbook = new ExcelJS.Workbook();
+  const sheet = workbook.addWorksheet('Rural');
+  sheet.addRows([
+    ['Location', 'ISO3_Code', '1950', '1951'],
+    ['China', 'CHN', 35.4, 35.5],
+  ]);
+  const document = workbookDataDocument(workbook);
+  document.text['source:title'] =
+    'Percentage of Population by Degree of Urbanization (per cent)';
+  document.text['text:unit'] = 'per cent';
+  chat.planDataDocument.mockResolvedValue({
+    series: [
+      {
+        tableId: 'sheet:0',
+        axis: 'wide',
+        valueIndex: 2,
+        start: 3,
+        end: 4,
+        periodIndex: 1,
+        periodRef: null,
+        entityCode: 'CHN',
+        entityRef: 'sheet:0:r2:c1',
+        metricCode: 'urbanization_degree',
+        metricRef: 'source:title',
+        unitRef: 'text:unit',
+        frequency: 'annual',
+        frequencyRef: 'sheet:0:r1:c3',
+        entityIndex: 2,
+        categoryRef: 'sheet-name:0',
+      },
+    ],
+    linkIds: [],
+    reason: '实体行、年份表头和工作表分类均有来源证据',
+  });
+  const result = await adaptive.analyze(
+    document,
+    '中国 Degree of Urbanization 1950-1951',
+    {
+      metricCodes: [{ code: 'urbanization_degree', label: '城市化程度' }],
+      entityCodes: [{ code: 'CHN', name: '中国' }],
+      periods: ['1950', '1951'],
+    },
+    Date.now() + 10000,
+    { calls: 1 },
+  );
+  expect(result.rows.map((row) => [row.year, row.value])).toEqual([
+    [1950, 35.4],
+    [1951, 35.5],
+  ]);
+  expect(result.rows[0]).toMatchObject({
+    category: 'Rural',
+    unit: 'percent',
+    citation: {
+      categoryRef: 'sheet-name:0',
+      category: 'Rural',
+      valueRef: 'sheet:0:r2:c3',
+      periodRef: 'sheet:0:r1:c3',
+    },
+  });
+});
+
+it('retains all wide sheets and requested entity samples in a large workbook', async () => {
+  const { chat, adaptive } = setup();
+  const workbook = new ExcelJS.Workbook();
+  const fixture = process.env.WIDE_WORKBOOK_FIXTURE;
+  if (fixture) {
+    await workbook.xlsx.readFile(fixture);
+  } else {
+    workbook.addWorksheet('Definitions').getCell('D10').value =
+      'Percentage of Population by Degree of Urbanization (per cent)';
+    for (const category of ['Rural', 'Towns', 'Cities', 'Cities and Towns']) {
+      const sheet = workbook.addWorksheet(category);
+      sheet.addRow([
+        'Index',
+        'Location',
+        'Notes',
+        'LocID',
+        'ISO3_Code',
+        'ISO2_Code',
+        'SDMX_Code',
+        'LocType',
+        'LocTypeName',
+        'ParentID',
+        ...Array.from({ length: 101 }, (_, i) => String(1950 + i)),
+      ]);
+      for (let r = 2; r <= 328; r++) {
+        const entity =
+          r === 136
+            ? 'CHN'
+            : r === 148
+              ? 'IND'
+              : r === 300
+                ? 'USA'
+                : `other-${r}`;
+        sheet.addRow([
+          r,
+          entity,
+          '',
+          r,
+          entity,
+          '',
+          '',
+          '',
+          'Country/Area',
+          '',
+          ...Array.from({ length: 101 }, (_, i) => r + i / 1000),
+        ]);
+      }
+    }
+  }
+  const document = workbookDataDocument(workbook);
+  expect(document.truncated).toBe(false);
+  const entities = [
+    { code: 'CHN', name: '中国' },
+    { code: 'USA', name: '美国' },
+    { code: 'IND', name: '印度' },
+  ];
+  const packet = documentPlanningPacket(
+    document,
+    [],
+    entities.map((e) => e.code),
+  );
+  const definition = document.grids.flatMap((grid) =>
+    grid.rows.flatMap((row, r) =>
+      row.flatMap((cell, c) =>
+        /Degree of Urbanization.*per cent/.test(cell)
+          ? [`${grid.id}:r${r + 1}:c${c + 1}`]
+          : [],
+      ),
+    ),
+  )[0];
+  expect(definition).toBeDefined();
+  const series = document.grids.flatMap((grid, sheetIndex) => {
+    const header = grid.rows[0];
+    if (!header?.includes('1950')) return [];
+    for (const entity of entities) {
+      expect(
+        packet.grids
+          .find((g) => g.id === grid.id)
+          ?.samples.some((row) =>
+            row.cells.some((cell) => cell.text === entity.code),
+          ),
+      ).toBe(true);
+    }
+    return entities.map((entity) => {
+      const row =
+        grid.rows.findIndex((cells) => cells.includes(entity.code)) + 1;
+      const entityIndex = header.indexOf('ISO3_Code') + 1;
+      return {
+        tableId: grid.id,
+        axis: 'wide',
+        valueIndex: row,
+        start: header.indexOf('1950') + 1,
+        end: header.indexOf('2020') + 1,
+        periodIndex: 1,
+        entityCode: entity.code,
+        entityIndex,
+        entityRef: `${grid.id}:r${row}:c${entityIndex}`,
+        metricCode: 'degree',
+        metricRef: definition,
+        unitRef: definition,
+        frequency: 'annual',
+        frequencyRef: `${grid.id}:r1:c${header.indexOf('1950') + 1}`,
+        categoryRef: `sheet-name:${sheetIndex}`,
+      };
+    });
+  });
+  chat.planDataDocument.mockResolvedValue({
+    series,
+    linkIds: [],
+    reason: 'declared layout fixture',
+  });
+  const result = await adaptive.analyze(
+    document,
+    '城市化程度 1950-2020',
+    {
+      entityCodes: entities,
+      metricCodes: [{ code: 'degree', label: '城市化程度' }],
+    },
+    Date.now() + 30000,
+    { calls: 1 },
+  );
+  expect(result.rows).toHaveLength(852);
+  const scoped = selectScopedRows(result.rows, {
+    originalQuery: '城市化程度 1950-2020',
+    searchQuery: 'Degree of Urbanization',
+    entities: entities.map((entity) => entity.name),
+    metrics: ['城市化程度'],
+    periods: Array.from({ length: 71 }, (_, i) => String(1950 + i)),
+    mustTerms: [],
+    preferredIndicatorCodes: [],
+    intent: 'metric_query',
+    confidence: 1,
+  });
+  expect(scoped).toHaveLength(852);
+  expect(new Set(scoped.map((row) => row.category)).size).toBe(4);
+  for (const row of result.rows) {
+    const citation = row.citation as { valueRef: string; categoryRef: string };
+    const match = /^(sheet:\d+):r(\d+):c(\d+)$/.exec(citation.valueRef)!;
+    const grid = document.grids.find((g) => g.id === match[1])!;
+    expect(row.value).toBe(
+      Number(grid.rows[Number(match[2]) - 1][Number(match[3]) - 1]),
+    );
+    expect(row.category).toBe(document.text[citation.categoryRef]);
+    expect(Number(row.year)).toBeGreaterThanOrEqual(1950);
+    expect(Number(row.year)).toBeLessThanOrEqual(2020);
+  }
 });
 
 it('supports transposed year columns for unrelated indicators', async () => {
@@ -442,13 +671,11 @@ it('honors caller restrictions even when the model selects a real sibling link',
     linkIds: ['link:0'],
     reason: '入口',
   });
-  const fetch = jest
-    .spyOn(global, 'fetch')
-    .mockResolvedValue(
-      new Response('<a href=https://data.agency.gov/table>A</a>', {
-        headers: { 'content-type': 'text/html' },
-      }),
-    );
+  const fetch = jest.spyOn(global, 'fetch').mockResolvedValue(
+    new Response('<a href=https://data.agency.gov/table>A</a>', {
+      headers: { 'content-type': 'text/html' },
+    }),
+  );
   const service = new SiteDataDiscoveryService(
     {} as DocumentParserService,
     new ConfigService(),
@@ -464,14 +691,12 @@ it('honors caller restrictions even when the model selects a real sibling link',
 
 it('does not cross private public-suffix tenants on redirects', async () => {
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
-  const fetch = jest
-    .spyOn(global, 'fetch')
-    .mockResolvedValue(
-      new Response(null, {
-        status: 302,
-        headers: { location: 'https://other.github.io/data.csv' },
-      }),
-    );
+  const fetch = jest.spyOn(global, 'fetch').mockResolvedValue(
+    new Response(null, {
+      status: 302,
+      headers: { location: 'https://other.github.io/data.csv' },
+    }),
+  );
   const service = new SiteDataDiscoveryService(
     {} as DocumentParserService,
     new ConfigService(),
