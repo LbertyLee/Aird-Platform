@@ -163,6 +163,7 @@ export class SiteDataDiscoveryService {
   ): Promise<CreateSourceInput[]> {
     const rootUrl = this.safeUrl(root);
     if (!rootUrl) return [];
+    const discoveryStartedAt = Date.now();
     const deadline = Math.min(
       Date.now() + this.rootBudgetMs,
       options.deadline ?? Infinity,
@@ -180,6 +181,49 @@ export class SiteDataDiscoveryService {
     const titles = new Map<string, string>();
     const inlineSources: CreateSourceInput[] = [];
     const apiEndpoint = populationPortalEndpoint(root);
+    let scriptsInspected = false;
+    const inspectScripts = async (): Promise<boolean> => {
+      if (
+        scriptsInspected ||
+        !scripts.size ||
+        apiEndpoint ||
+        Date.now() >= navigationDeadline
+      )
+        return false;
+      const candidatesBeforeInspection = candidates.size;
+      scriptsInspected = true;
+      const scriptUrls = [...scripts.keys()];
+      const responses = await Promise.all(
+        scriptUrls.map((url) =>
+          this.fetchBytes(
+            url,
+            'application/javascript,text/javascript',
+            navigationDeadline,
+            options.allowUrl,
+            'script',
+          ),
+        ),
+      );
+      scriptResponses += responses.filter(Boolean).length;
+      responses.forEach((response, index) => {
+        if (!response) return;
+        for (const link of portalDataLinks(
+          response.buffer.toString('utf8'),
+          scripts.get(scriptUrls[index])!,
+        )) {
+          if (
+            this.sameHost(link.url, hostname) &&
+            options.allowUrl?.(link.url) !== false &&
+            !candidates.has(link.url)
+          )
+            candidates.set(link.url, { ...link, depth: 1 });
+        }
+      });
+      this.logger.debug(
+        `site discovery script catalog processed host=${hostname} scriptResponses=${responses.filter(Boolean).length} candidates=${candidates.size}`,
+      );
+      return candidates.size > candidatesBeforeInspection;
+    };
     if (apiEndpoint && options.allowUrl?.(apiEndpoint) !== false)
       candidates.set(apiEndpoint, {
         url: apiEndpoint,
@@ -187,6 +231,12 @@ export class SiteDataDiscoveryService {
         depth: 0,
       });
     let pages = 0;
+    let pageResponses = 0;
+    let scriptResponses = 0;
+    let downloadAttempts = 0;
+    this.logger.log(
+      `site discovery root started host=${hostname} budgetMs=${deadline - Date.now()} pageLimit=${this.maxPages} adaptive=${Boolean(this.adaptive?.configured)}`,
+    );
     while (
       queue.length &&
       pages < this.maxPages &&
@@ -230,9 +280,11 @@ export class SiteDataDiscoveryService {
             'text/html,application/xhtml+xml',
             navigationDeadline,
             options.allowUrl,
+            'page',
           ),
         ),
       );
+      pageResponses += responses.filter(Boolean).length;
       for (const [index, response] of responses.entries()) {
         if (!response) continue;
         const contentType = response.headers.get('content-type') ?? '';
@@ -372,37 +424,13 @@ export class SiteDataDiscoveryService {
             queue.push(item);
         }
       }
+      // Inspect SPA bundles before crawling unrelated navigation links. Many
+      // data portals expose their real catalogue only in these static bundles.
+      if (await inspectScripts()) break;
     }
-    // Static inspection supports portals that publish concrete endpoints in JS.
-    // Scripts are never executed; parameterized URLs must use a provider adapter.
-    if (scripts.size && !apiEndpoint && Date.now() < navigationDeadline) {
-      const scriptUrls = [...scripts.keys()];
-      const responses = await Promise.all(
-        scriptUrls.map((url) =>
-          this.fetchBytes(
-            url,
-            'application/javascript,text/javascript',
-            navigationDeadline,
-            options.allowUrl,
-          ),
-        ),
-      );
-      responses.forEach((response, index) => {
-        if (!response) return;
-        for (const link of portalDataLinks(
-          response.buffer.toString('utf8'),
-          scripts.get(scriptUrls[index])!,
-        )) {
-          if (
-            this.sameHost(link.url, hostname) &&
-            options.allowUrl?.(link.url) !== false
-          ) {
-            if (!candidates.has(link.url))
-              candidates.set(link.url, { ...link, depth: 1 });
-          }
-        }
-      });
-    }
+    // Also inspect scripts found on later pages if the root had no concrete files.
+    await inspectScripts();
+    let selected = new Set<string>();
     const ranked = [...candidates.values()].sort(
       (a, b) =>
         linkScore(b, query, options.context) -
@@ -438,29 +466,57 @@ export class SiteDataDiscoveryService {
           { calls: 1 },
         )
         .catch(() => undefined);
-      const selected = new Set(choice?.links.map(({ url }) => url));
+      selected = new Set(
+        choice?.links
+          .map(({ url }) => url)
+          .filter((url) => ranked.some((candidate) => candidate.url === url)),
+      );
       ranked.sort(
         (a, b) => Number(selected.has(b.url)) - Number(selected.has(a.url)),
       );
     }
-    const ordered = ranked.slice(0, 6);
-    const inputs = (
-      await Promise.all(
-        ordered.map((candidate) =>
-          this.download(
-            candidate.url,
-            query,
-            root,
-            deadline,
-            options.allowUrl,
-            candidate.label,
-            options.context,
-            options.adaptiveBudget,
-            titles.get(candidate.url),
-          ),
-        ),
-      )
-    ).filter((input): input is CreateSourceInput => Boolean(input));
+    const selectedRanked = ranked.filter((candidate) =>
+      selected.has(candidate.url),
+    );
+    // If the model selected observed links, do not concurrently download the
+    // entire generic shortlist. That can exhaust the root deadline before the
+    // relevant workbook finishes; only those model-selected candidates proceed.
+    const ordered = selectedRanked.length
+      ? selectedRanked.slice(0, 4)
+      : ranked.slice(0, 6);
+    this.logger.log(
+      `site discovery candidates host=${hostname} pages=${pages} pageResponses=${pageResponses} scripts=${scripts.size} scriptResponses=${scriptResponses} candidates=${candidates.size} selected=${ordered.length} names=${
+        ranked
+          .slice(0, 12)
+          .map(
+            (item) =>
+              `${this.resourceLabel(item.url)}@${linkScore(item, query, options.context)}`,
+          )
+          .join(',') || 'none'
+      }`,
+    );
+    const downloads = await Promise.all(
+      ordered.map((candidate) => {
+        downloadAttempts++;
+        return this.download(
+          candidate.url,
+          query,
+          root,
+          deadline,
+          options.allowUrl,
+          candidate.label,
+          options.context,
+          options.adaptiveBudget,
+          titles.get(candidate.url),
+        );
+      }),
+    );
+    const inputs = downloads.filter((input): input is CreateSourceInput =>
+      Boolean(input),
+    );
+    this.logger.log(
+      `site discovery root completed host=${hostname} elapsedMs=${Date.now() - discoveryStartedAt} pages=${pages} pageResponses=${pageResponses} scripts=${scripts.size} scriptResponses=${scriptResponses} candidates=${candidates.size} downloadAttempts=${downloadAttempts} parsedSources=${inputs.length} inlineSources=${inlineSources.length} navigationBudgetExpired=${Date.now() >= navigationDeadline} rootBudgetExpired=${Date.now() >= deadline}`,
+    );
     return [...inlineSources, ...inputs];
   }
 
@@ -480,8 +536,10 @@ export class SiteDataDiscoveryService {
       'application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel',
       deadline,
       allowUrl,
+      'download',
     );
     if (!response) return undefined;
+    const parseStartedAt = Date.now();
     try {
       const responseMime = response.headers.get('content-type');
       const filename = downloadFileName(url, response.headers);
@@ -537,6 +595,7 @@ export class SiteDataDiscoveryService {
             'application/json',
             deadline,
             allowUrl,
+            'pagination',
           );
           if (!page || (totalBytes += page.buffer.length) > this.maxBytes) {
             paginationComplete = false;
@@ -574,8 +633,15 @@ export class SiteDataDiscoveryService {
         parsed.storageType !== 'structured' ||
         !parsed.structuredData ||
         !parsed.recordCount
-      )
+      ) {
+        this.logger.debug(
+          `site discovery parse stage=empty host=${new URL(url).hostname} file=${filename.slice(0, 120)} mime=${mimeType.slice(0, 100)} elapsedMs=${Date.now() - parseStartedAt} recordCount=${parsed.recordCount ?? 0}`,
+        );
         return undefined;
+      }
+      this.logger.debug(
+        `site discovery parse stage=success host=${new URL(url).hostname} file=${filename.slice(0, 120)} mime=${mimeType.slice(0, 100)} elapsedMs=${Date.now() - parseStartedAt} recordCount=${parsed.recordCount} format=${String(parsed.metadata?.format ?? parsed.storageType).slice(0, 60)}`,
+      );
       return {
         title: filename,
         origin: 'exa',
@@ -602,8 +668,9 @@ export class SiteDataDiscoveryService {
         recordCount: parsed.recordCount,
       };
     } catch (error) {
+      const host = this.safeUrl(url)?.hostname ?? 'invalid';
       this.logger.debug(
-        `structured site download skipped for ${url}: ${this.errorMessage(error)}`,
+        `site discovery parse stage=error host=${host} file=${this.resourceLabel(url)} error=${this.errorName(error)}`,
       );
       return undefined;
     }
@@ -614,16 +681,29 @@ export class SiteDataDiscoveryService {
     accept: string,
     deadline: number,
     allowUrl?: (url: string) => boolean,
+    stage = 'fetch',
   ): Promise<{ buffer: Buffer; headers: Headers } | undefined> {
+    const startedAt = Date.now();
+    const initial = this.safeUrl(url);
+    const host = initial?.hostname ?? 'invalid';
+    const item = this.resourceLabel(url);
+    const report = (outcome: string, extra = '') =>
+      this.logger.debug(
+        `site discovery fetch stage=${stage} host=${host} item=${item} outcome=${outcome} elapsedMs=${Date.now() - startedAt}${extra}`,
+      );
+    const fail = (outcome: string): undefined => {
+      report(outcome);
+      return undefined;
+    };
     try {
       let currentUrl = url;
       let response: Response | undefined;
       for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
         const remainingMs = deadline - Date.now();
-        if (remainingMs <= 0 || allowUrl?.(currentUrl) === false)
-          return undefined;
+        if (remainingMs <= 0) return fail('deadline');
+        if (allowUrl?.(currentUrl) === false) return fail('policy_blocked');
         const safe = this.safeUrl(currentUrl);
-        if (!safe) return undefined;
+        if (!safe) return fail('unsafe_url');
         const addresses = await lookup(safe.hostname, {
           all: true,
           verbatim: true,
@@ -632,7 +712,7 @@ export class SiteDataDiscoveryService {
           !addresses.length ||
           addresses.some(({ address }) => isPrivateAddress(address))
         )
-          return undefined;
+          return fail('dns_rejected');
         const next = await fetch(currentUrl, {
           headers: {
             Accept: accept,
@@ -650,7 +730,8 @@ export class SiteDataDiscoveryService {
           break;
         }
         const location = next.headers.get('location');
-        if (!location || redirectCount === 3) return undefined;
+        if (!location || redirectCount === 3)
+          return fail('redirect_limit_or_missing');
         const redirected = new URL(location, currentUrl);
         if (
           !this.relatedHost(redirected.href, safe.hostname.toLowerCase()) ||
@@ -660,24 +741,22 @@ export class SiteDataDiscoveryService {
             safe.pathname.startsWith('/dataportalapi/api/v1/') &&
             redirected.origin !== safe.origin)
         )
-          return undefined;
+          return fail('redirect_rejected');
         currentUrl = redirected.toString();
       }
-      if (!response) return undefined;
+      if (!response) return fail('no_response');
       if (!response.ok) {
-        this.logger.debug(
-          `site data fetch failed host=${new URL(currentUrl).hostname} status=${response.status}`,
-        );
+        report('http_error', ` status=${response.status}`);
         await response.body?.cancel();
         return undefined;
       }
       const contentLength = Number(response.headers.get('content-length') ?? 0);
       if (contentLength > this.maxBytes) {
         await response.body?.cancel();
-        return undefined;
+        return fail('content_length_limit');
       }
       const reader = response.body?.getReader();
-      if (!reader) return undefined;
+      if (!reader) return fail('empty_body');
       const chunks: Buffer[] = [];
       let bytes = 0;
       try {
@@ -687,7 +766,7 @@ export class SiteDataDiscoveryService {
           bytes += value.length;
           if (bytes > this.maxBytes) {
             await reader.cancel();
-            return undefined;
+            return fail('body_size_limit');
           }
           chunks.push(Buffer.from(value));
         }
@@ -695,9 +774,13 @@ export class SiteDataDiscoveryService {
         reader.releaseLock();
       }
       const buffer = Buffer.concat(chunks);
+      report(
+        'ok',
+        ` status=${response.status} bytes=${buffer.length} mime=${(response.headers.get('content-type') ?? 'unknown').slice(0, 80)}`,
+      );
       return { buffer, headers: response.headers };
-    } catch {
-      return undefined;
+    } catch (error) {
+      return fail(this.errorName(error));
     }
   }
 
@@ -747,8 +830,21 @@ export class SiteDataDiscoveryService {
     }
   }
 
-  private errorMessage(error: unknown) {
-    return error instanceof Error ? error.message : String(error);
+  private resourceLabel(value: string) {
+    try {
+      const name = new URL(value).pathname.split('/').filter(Boolean).pop();
+      return (name ?? 'root').replace(/[\r\n\t]/g, '_').slice(0, 120);
+    } catch {
+      return 'invalid';
+    }
+  }
+
+  private errorName(error: unknown) {
+    if (error && typeof error === 'object' && 'name' in error) {
+      const name = (error as { name?: unknown }).name;
+      if (typeof name === 'string') return name.slice(0, 60);
+    }
+    return 'UnknownError';
   }
 }
 

@@ -229,6 +229,55 @@ function page(
   };
 }
 
+it('logs page, script, candidate, download and parse stages without query strings', async () => {
+  (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
+  const parser = {
+    parseBuffer: jest.fn().mockResolvedValue({
+      storageType: 'structured',
+      structuredData: [{ year: 2020, value: 12 }],
+      textContent: '2020,12',
+      recordCount: 1,
+    }),
+  };
+  const service = new SiteDataDiscoveryService(
+    parser as never,
+    new ConfigService({ SITE_DISCOVERY_MAX_PAGES: 2 }),
+  );
+  const log = jest.spyOn((service as any).logger, 'log').mockImplementation();
+  const debug = jest
+    .spyOn((service as any).logger, 'debug')
+    .mockImplementation();
+  jest.spyOn(global, 'fetch').mockImplementation(async (input) => {
+    const url = String(input);
+    if (url.endsWith('/data.csv'))
+      return new Response('year,value\\n2020,12', {
+        headers: { 'content-type': 'text/csv' },
+      });
+    if (url.endsWith('/main.js'))
+      return new Response('const noop = true;', {
+        headers: { 'content-type': 'application/javascript' },
+      });
+    return new Response(
+      '<script src="/main.js"></script><a href="/data.csv">Download</a>',
+      {
+        headers: { 'content-type': 'text/html' },
+      },
+    );
+  });
+  const results = await service.discover(
+    [{ sourceUrl: `${host}/?access_token=do-not-log` }],
+    'unknown metric 2020',
+    { structuredIntent: true },
+  );
+  const diagnostics = [...log.mock.calls, ...debug.mock.calls].flat().join(' ');
+  expect(results).toHaveLength(1);
+  expect(diagnostics).toContain('stage=page');
+  expect(diagnostics).toContain('stage=download');
+  expect(diagnostics).toContain('stage=success');
+  expect(diagnostics).toContain('parsedSources=1');
+  expect(diagnostics).not.toContain('do-not-log');
+});
+
 it('discovers a relative workbook URL with spaces in a script catalogue', async () => {
   const { service, parser, fetchBytes } = setup();
   fetchBytes.mockImplementation(async (url) => {
@@ -921,6 +970,69 @@ it('limits streaming response bytes even without a content-length header', async
   ).toEqual([]);
   expect(parser.parseBuffer).not.toHaveBeenCalled();
 });
+
+const liveWupTest = process.env.RUN_WUP_LIVE_DISCOVERY === '1' ? it : it.skip;
+liveWupTest(
+  'discovers and parses the official UN F02 workbook end to end',
+  async () => {
+    (lookup as jest.Mock).mockResolvedValue([
+      { address: '8.8.8.8', family: 4 },
+    ]);
+    const parser = new DocumentParserService({} as never);
+    const adaptive = {
+      configured: true,
+      fromBuffer: jest.fn().mockResolvedValue(undefined),
+      analyze: jest.fn(
+        async ({
+          links,
+        }: {
+          links: Array<{ url: string; label: string; id: string }>;
+        }) => ({
+          links: links.filter(({ url }) =>
+            url.includes(
+              'WUP2025-F02-Degree-of-Urbanization_percPop_by_category',
+            ),
+          ),
+          rows: [],
+          diagnostic: {
+            status: 'extracted',
+            reason: 'test selector',
+            attempts: 1,
+            accepted: 0,
+            rejected: 0,
+            truncated: false,
+          },
+        }),
+      ),
+    };
+    const service = new SiteDataDiscoveryService(
+      parser,
+      new ConfigService({
+        SITE_DISCOVERY_MAX_PAGES: 8,
+        SITE_DISCOVERY_TIMEOUT_MS: 45_000,
+        SITE_DISCOVERY_ROOT_BUDGET_MS: 90_000,
+        SITE_DISCOVERY_MAX_BYTES: 8_000_000,
+        SITE_DISCOVERY_MODEL_ENABLED: 'true',
+      }),
+      adaptive as never,
+    );
+    const sources = await service.discover(
+      [{ sourceUrl: 'https://population.un.org/wup/downloads' }],
+      'Degree of Urbanization 1950-2020',
+      { structuredIntent: true },
+    );
+    const f02 = sources.find((source) =>
+      source.sourceUrl?.includes(
+        'WUP2025-F02-Degree-of-Urbanization_percPop_by_category',
+      ),
+    );
+    expect(f02?.storageType).toBe('structured');
+    expect(f02?.recordCount).toBeGreaterThan(0);
+    expect(Array.isArray(f02?.structuredData)).toBe(true);
+    expect(adaptive.analyze).toHaveBeenCalledTimes(1);
+  },
+  120_000,
+);
 
 it('lets the model promote an observed catalogue file beyond the download limit', async () => {
   const { parser } = setup();
