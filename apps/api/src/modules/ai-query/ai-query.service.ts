@@ -36,7 +36,10 @@ import {
   publicResearchPageUrl,
   externalSearchDomain,
 } from '../../common/utils/external-search-domain';
-import type { CreateSourceInput, ExaResult } from '../../research/research.types';
+import type {
+  CreateSourceInput,
+  ExaResult,
+} from '../../research/research.types';
 import {
   attachRelevanceMetadata,
   buildRelevanceMatcher,
@@ -870,16 +873,21 @@ export class AiQueryService {
             const searchResults = summary.results.flatMap(
               (group) => group.results,
             );
+            const terms = bilingualResearchTerms(
+              plan.metrics,
+              sourcePlan,
+              'metric',
+            );
             const targets = siteDataDiscoveryTargets(
               currentPlan.sources,
-              searchResults
-                .filter(
-                  (item) =>
-                    !item.officialData?.length && !item.structuredDownload,
-                )
-                .map((item) => item.url),
+              searchResults.filter(
+                (item) =>
+                  !item.officialData?.length && !item.structuredDownload,
+              ),
               allowedDomains,
               visitedDownloads,
+              4,
+              { query: normalized, terms, periods: plan.periods },
             );
             if (targets.length) {
               targets.forEach((url) => visitedDownloads.add(url));
@@ -920,11 +928,7 @@ export class AiQueryService {
                           }),
                         ).values(),
                       ],
-                      terms: bilingualResearchTerms(
-                        plan.metrics,
-                        sourcePlan,
-                        'metric',
-                      ),
+                      terms,
                     },
                   },
                 )

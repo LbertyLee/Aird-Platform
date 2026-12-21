@@ -3,6 +3,11 @@ import {
   publicResearchPageUrl,
 } from '../common/utils/external-search-domain';
 
+import {
+  discoveryRelevance,
+  type DataDiscoveryContext,
+} from './data-discovery-intent';
+
 type PlannedSite = { websiteUrl?: string | null };
 
 const DOWNLOAD_EXTENSION = /\.(?:csv|json|xlsx?|tsv)(?:$|[?#])/i;
@@ -29,12 +34,14 @@ const GENERIC_PATH_SEGMENTS = new Set([
  */
 export function siteDataDiscoveryTargets(
   plannedSites: PlannedSite[],
-  searchResultUrls: string[],
+  searchResults: Array<string | { url: string; title: string }>,
   allowedDomains: Set<string>,
   visited: Set<string>,
   limit = 4,
+  context?: DataDiscoveryContext & { query: string },
 ): string[] {
   const directDownloads: string[] = [];
+  const topics: Array<{ page: string; score: number }> = [];
   const plannedPages: string[] = [];
   const searchPages: string[] = [];
   const documentDirectories: string[] = [];
@@ -42,8 +49,10 @@ export function siteDataDiscoveryTargets(
   for (const site of plannedSites) {
     if (site.websiteUrl) plannedPages.push(site.websiteUrl);
   }
-  for (const value of searchResultUrls) {
-    const page = publicResearchPageUrl(value);
+  for (const hit of searchResults) {
+    const { url, title } =
+      typeof hit === 'string' ? { url: hit, title: '' } : hit;
+    const page = publicResearchPageUrl(url);
     if (!page) continue;
     if (DOWNLOAD_EXTENSION.test(page)) {
       directDownloads.push(page);
@@ -52,6 +61,17 @@ export function siteDataDiscoveryTargets(
       if (directory) documentDirectories.push(directory);
     } else {
       searchPages.push(page);
+      if (context) {
+        const path = new URL(page).pathname;
+        const score = discoveryRelevance(
+          context.query,
+          title.slice(0, 500),
+          path,
+          context,
+        );
+        // A matching year alone is insufficient evidence of the subject.
+        if (score > 5) topics.push({ page, score });
+      }
     }
   }
 
@@ -85,10 +105,26 @@ export function siteDataDiscoveryTargets(
   // Observed URLs are evidence of a real site entry point. Give them the
   // crawl budget before probing conventional routes, because a guessed
   // `/download` page can return HTTP 200 while containing unrelated HTML.
-  // Direct files remain first; catalogue/topic/page URLs are then inspected so
-  // the crawler can discover the site's actual CSV, Excel, JSON, or API link.
-  // Conventional routes are a bounded fallback only after observed evidence.
+  // Reserve one slot for an observed subject page. Multiple historical file
+  // versions and generic API docs can otherwise crowd out the current catalogue.
+  const eligible = (url: string) => {
+    const domain = externalSearchDomain(url).domain;
+    return (
+      domain &&
+      isAllowedDomain(domain, allowedDomains) &&
+      !visited.has(url) &&
+      !visited.has(canonicalUrl(url))
+    );
+  };
+  const topic = topics
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        Number(isCatalogue(b.page)) - Number(isCatalogue(a.page)),
+    )
+    .find(({ page }) => eligible(page));
   const candidates = [
+    ...(topic ? [topic.page] : []),
     ...directDownloads,
     ...plannedPages.filter(isInterface),
     ...searchPages.filter(isInterface),
@@ -104,11 +140,9 @@ export function siteDataDiscoveryTargets(
   const seen = new Set<string>();
   for (const value of candidates) {
     const url = publicResearchPageUrl(value);
-    if (!url) continue;
-    const domain = externalSearchDomain(url).domain;
-    if (!domain || !isAllowedDomain(domain, allowedDomains)) continue;
+    if (!url || !eligible(url)) continue;
     const key = canonicalUrl(url);
-    if (seen.has(key) || visited.has(url) || visited.has(key)) continue;
+    if (seen.has(key)) continue;
     seen.add(key);
     targets.push(url);
     if (targets.length >= Math.max(1, limit)) break;

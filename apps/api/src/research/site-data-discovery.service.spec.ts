@@ -1485,6 +1485,112 @@ it('tries other observed candidates if the model-selected file fails', async () 
   );
 });
 
+it('tries another observed file when the selected download parses but has no scoped observations', async () => {
+  const parser = {
+    parseBuffer: jest.fn((filename: string) =>
+      Promise.resolve({
+        storageType: 'structured' as const,
+        recordCount: 1,
+        textContent: filename,
+        structuredData: [
+          {
+            entity: 'China',
+            indicator:
+              filename === 'first.csv' ? 'Unrelated' : 'Solar generation',
+            year: 2020,
+            value: 12,
+          },
+        ],
+      }),
+    ),
+  };
+  const adaptive = {
+    configured: true,
+    fromBuffer: jest.fn().mockResolvedValue(undefined),
+    analyze: jest.fn(
+      ({ links }: { links: Array<{ url: string; label: string }> }) =>
+        Promise.resolve({ links: [links[0]] }),
+    ),
+  };
+  const service = new SiteDataDiscoveryService(
+    parser as unknown as DocumentParserService,
+    new ConfigService(),
+    adaptive as never,
+  );
+  const fetchBytes = jest
+    .spyOn(
+      service as unknown as {
+        fetchBytes(url: string): Promise<ReturnType<typeof page>>;
+      },
+      'fetchBytes',
+    )
+    .mockImplementation((url: string) =>
+      Promise.resolve(
+        url.endsWith('index.html')
+          ? page(
+              '<a href="/first.csv">Annual solar generation</a><a href="/second.csv">Annual solar generation</a>',
+              'text/html',
+            )
+          : page('Year,Value\n2020,12', 'text/csv'),
+      ),
+    );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/index.html` }],
+    'Solar generation 2020',
+    {
+      structuredIntent: true,
+      context: {
+        entityCodes: [{ code: 'CHN', name: 'China' }],
+        metricCodes: [{ code: 'solar', label: 'Solar generation' }],
+        periods: ['2020'],
+      },
+    },
+  );
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+    `${host}/index.html`,
+    `${host}/first.csv`,
+    `${host}/second.csv`,
+  ]);
+  expect(result.map(({ sourceUrl }) => sourceUrl)).toEqual([
+    `${host}/first.csv`,
+    `${host}/second.csv`,
+  ]);
+  expect(
+    selectScopedRows(result[1].structuredData, {
+      entities: ['China'],
+      metrics: ['Solar generation'],
+      periods: ['2020'],
+      preferredIndicatorCodes: [],
+    } as unknown as ResearchQueryPlan),
+  ).toHaveLength(1);
+});
+
+it.each(['quarterly', 'monthly', 'point_in_time', 'unknown'])(
+  'does not count a bare year with %s frequency as annual coverage',
+  (frequency) => {
+    const plan = {
+      entities: ['China'],
+      metrics: ['Solar generation'],
+      periods: ['2020'],
+      preferredIndicatorCodes: [],
+    } as unknown as ResearchQueryPlan;
+    const row = {
+      entity: 'China',
+      indicator: 'Solar generation',
+      year: 2020,
+      value: 12,
+      frequency,
+    };
+    expect(selectScopedRows([row], plan)).toEqual([]);
+    expect(
+      checkStructuredCoverage(
+        [{ storageType: 'structured', structuredData: [row] }],
+        plan,
+      ).complete,
+    ).toBe(false);
+  },
+);
+
 const liveWupTest = process.env.RUN_WUP_LIVE_DISCOVERY === '1' ? it : it.skip;
 liveWupTest(
   'discovers and parses the official UN F02 workbook end to end',

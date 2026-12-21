@@ -86,9 +86,31 @@ export function selectScopedRows(
       metricKey(metric, plan.translations),
     ),
   );
-  const periods = new Set(plan.periods);
-  const year = (value: unknown) =>
-    /^((?:19|20|21)\d{2})年?$/.exec(String(value ?? '').trim())?.[1];
+  const periods = new Set(
+    plan.periods.map((period) => period.normalize('NFKC').trim()),
+  );
+  const subannualScope =
+    /\b(?:monthly|quarterly|daily|weekly|subannual)\b|月度|季度|每月|逐月|按月|每季|逐季|按季|每日|逐日|按日|日度|周度|每周/i.test(
+      [plan.originalQuery || plan.searchQuery, ...(plan.dimensions ?? [])]
+        .filter(Boolean)
+        .join(' '),
+    );
+  const annualScope =
+    !subannualScope &&
+    periods.size > 0 &&
+    [...periods].every((period) => /^\d{4}$/.test(period));
+  const year = (value: unknown) => {
+    const normalized =
+      typeof value === 'string' || typeof value === 'number'
+        ? String(value).normalize('NFKC').trim()
+        : '';
+    return (
+      /^((?:19|20|21)\d{2})年?$/.exec(normalized)?.[1] ??
+      (subannualScope
+        ? /(?:^|\D)((?:19|20|21)\d{2})(?!\d)/.exec(normalized)?.[1]
+        : undefined)
+    );
+  };
   const matchesMetric = (label: string) => {
     if (metrics.has(metricKey(label, plan.translations))) return true;
     const parts = /^(.*?)\s*\(([^()]+)\)$/.exec(label.normalize('NFKC'));
@@ -109,6 +131,19 @@ export function selectScopedRows(
       values.verification === 'conflict' ||
       unitIsAmbiguous(values)
     )
+      return [];
+    const frequency = text(values, 'frequency').toLowerCase();
+    const sourcePeriod = text(values, 'sourcePeriod').normalize('NFKC');
+    const selectedYearEnd =
+      values.periodSelection === 'year_end_stock' &&
+      typeof values.year === 'number' &&
+      (values.period == null ||
+        sourcePeriod === text(values, 'period').normalize('NFKC')) &&
+      sourcePeriod.match(/\d{4}/)?.[0] === String(values.year) &&
+      /^(?:\d{4}\s*[- /]?\s*Q4|Q4\s*[- /]?\s*\d{4}|\d{4}年?\s*第?4季度|\d{4}-12-(?:01|31)(?:T.*)?)$/i.test(
+        sourcePeriod,
+      );
+    if (annualScope && frequency && frequency !== 'annual' && !selectedYearEnd)
       return [];
     if (!regions.size && !metrics.size && !periods.size) return [values];
     const locations = entityFields

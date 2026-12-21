@@ -3,10 +3,16 @@ import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import ExcelJS from 'exceljs';
 import { DeepSeekChatService } from '../infrastructure/ai/deepseek-chat.service';
-import { normalizeUnit } from '../modules/analysis/unit-normalize';
+import {
+  normalizeUnit,
+  unitDimension,
+} from '../modules/analysis/unit-normalize';
 import { readLegacyExcel } from '../modules/dataset/legacy-office';
 import type { DataDiscoveryContext } from './data-discovery-intent';
-import { countryCode } from '../common/utils/query-countries';
+import {
+  countryCode,
+  countrySearchAliases,
+} from '../common/utils/query-countries';
 import {
   cellReference,
   documentEvidence,
@@ -62,6 +68,7 @@ const seriesSchema = z.object({
   entityRef: z.string().max(100),
   metricCode: z.string().min(1).max(128),
   metricRef: z.string().max(100),
+  metricRefs: z.array(z.string().min(1).max(100)).max(6).optional(),
   unitRef: z.string().max(100),
   frequency: z.enum([
     'annual',
@@ -344,24 +351,37 @@ export class AdaptiveDataExtractionService {
     deadline: number,
     budget: AdaptiveBudget,
   ): Promise<AdaptiveExtraction> {
-    const empty = (
+    // A failed repair must not discard observations already verified against the source.
+    let best: AdaptiveExtraction | undefined;
+    const fallback = (
       status: string,
       reason: string,
       attempts = 0,
-    ): AdaptiveExtraction => ({
-      rows: [],
-      links: [],
-      diagnostic: {
-        status,
-        reason,
-        attempts,
-        accepted: 0,
-        rejected: 0,
-        truncated: document.truncated,
-      },
-    });
+    ): AdaptiveExtraction => {
+      if (best)
+        return {
+          ...best,
+          diagnostic: {
+            ...best.diagnostic,
+            reason: `${best.diagnostic.reason}；${reason}`,
+            attempts,
+          },
+        };
+      return {
+        rows: [],
+        links: [],
+        diagnostic: {
+          status,
+          reason,
+          attempts,
+          accepted: 0,
+          rejected: 0,
+          truncated: document.truncated,
+        },
+      };
+    };
     if (!this.configured)
-      return empty('unavailable', '未配置可用的大模型，保留原始解析结果');
+      return fallback('unavailable', '未配置可用的大模型，保留原始解析结果');
     const basePacket = documentPlanningPacket(
       document,
       context.periods,
@@ -377,7 +397,7 @@ export class AdaptiveDataExtractionService {
     let inspectionChars = 0;
     for (let attempt = 1; attempt <= MAX_PLAN_ATTEMPTS; attempt++) {
       if (budget.calls <= 0 || Date.now() >= deadline)
-        return empty('budget_exhausted', '模型提取预算已耗尽', attempt - 1);
+        return fallback('budget_exhausted', '模型提取预算已耗尽', attempt - 1);
       budget.calls--;
       try {
         const raw = await this.chat.planDataDocument(
@@ -396,7 +416,7 @@ export class AdaptiveDataExtractionService {
               .map((issue) => `${issue.path.join('.')}: ${issue.message}`),
           ];
           if (budget.calls <= 0 || Date.now() >= deadline)
-            return empty('invalid_plan', feedback.join('；'), attempt);
+            return fallback('invalid_plan', feedback.join('；'), attempt);
           continue;
         }
         if (parsed.data.inspect?.length) {
@@ -422,7 +442,11 @@ export class AdaptiveDataExtractionService {
           // An inspection response is a request for evidence, not a final plan.
           // Newly revealed references can only be used after the model sees them.
           if (attempt < MAX_PLAN_ATTEMPTS) continue;
-          return empty('invalid_plan', '证据查看后已无剩余提取轮次', attempt);
+          return fallback(
+            'invalid_plan',
+            '证据查看后已无剩余提取轮次',
+            attempt,
+          );
         }
         const { rows, errors } = executeDataPlan(
           document,
@@ -439,17 +463,15 @@ export class AdaptiveDataExtractionService {
           .filter((link) => selected.has(link.id))
           .map(({ url, label }) => ({ url, label }));
         if (
-          errors.length &&
+          parsed.data.series.length &&
           !rows.length &&
           !links.length &&
-          attempt < MAX_PLAN_ATTEMPTS &&
-          budget.calls > 0 &&
-          Date.now() < deadline
-        ) {
-          feedback = errors.slice(0, 8);
-          continue;
-        }
-        return {
+          !errors.length
+        )
+          errors.push(
+            '序列未匹配请求范围内的原始数值，请核对数据区域、期间、实体和单位',
+          );
+        const result: AdaptiveExtraction = {
           rows,
           links,
           diagnostic: {
@@ -465,16 +487,34 @@ export class AdaptiveDataExtractionService {
             truncated: packet.truncated,
           },
         };
+        // A complete correction or an observed next link supersedes an earlier
+        // partial extraction, even when it intentionally contains fewer rows.
+        if (links.length || (rows.length && !errors.length)) return result;
+        if (rows.length && (!best || rows.length >= best.rows.length))
+          best = result;
+        if (
+          errors.length &&
+          !links.length &&
+          attempt < MAX_PLAN_ATTEMPTS &&
+          budget.calls > 0 &&
+          Date.now() < deadline
+        ) {
+          feedback = errors.slice(0, 8);
+          continue;
+        }
+        return best && best.rows.length > rows.length
+          ? { ...best, diagnostic: { ...best.diagnostic, attempts: attempt } }
+          : result;
       } catch {
         // Do not leak API responses/keys into source metadata or retry timeouts indefinitely.
-        return empty(
+        return fallback(
           'model_failed',
           '大模型提取请求失败或超时，保留原始来源继续补查',
           attempt,
         );
       }
     }
-    return empty('invalid_plan', feedback.join('；'), MAX_PLAN_ATTEMPTS);
+    return fallback('invalid_plan', feedback.join('；'), MAX_PLAN_ATTEMPTS);
   }
 }
 
@@ -581,6 +621,9 @@ export function executeDataPlan(
   const rows: Array<Record<string, unknown>> = [];
   const errors: string[] = [];
   const seen = new Set<string>();
+  const periods = new Set(
+    context.periods?.map((period) => period.trim().replace(/年$/, '')),
+  );
   const visible =
     visibleRefs ??
     packetEvidenceRefs(
@@ -596,6 +639,7 @@ export function executeDataPlan(
       ...(series.categoryRef ? [series.categoryRef] : []),
       series.entityRef,
       series.metricRef,
+      ...(series.metricRefs ?? []),
       series.unitRef,
       series.frequencyRef,
       ...(series.annualSelection === 'year_end_stock'
@@ -657,6 +701,33 @@ export function executeDataPlan(
       errors.push(`拒绝超出原表边界的数据区域：${series.tableId}`);
       continue;
     }
+    const entity = context.entityCodes?.find(
+      (item) => item.code === series.entityCode,
+    );
+    if (
+      !series.entityIndex &&
+      !supportsEntity(
+        evidence.get(series.entityRef)!,
+        series.entityCode,
+        entity?.name,
+      )
+    ) {
+      errors.push(
+        `实体证据不支持 ${series.entityCode}，请核对标题或选择实体字段：${series.entityRef}`,
+      );
+      continue;
+    }
+    const metric = context.metricCodes?.find(
+      (item) => item.code === series.metricCode,
+    );
+    if (!validMetricHeaders(grid, series, metric?.label)) {
+      errors.push(
+        `指标 ${series.metricCode} 的表头与 valueIndex=${series.valueIndex} 不符，请在 metricRefs 中依次引用同组的上层和末级表头，核对总计与分项：${series.metricRef}`,
+      );
+      continue;
+    }
+    const metricPath = series.metricRefs?.map((ref) => evidence.get(ref)!);
+    let invalidPeriod = false;
     for (let i = series.start; i <= series.end && rows.length < 5000; i++) {
       const valueRef = cellReference(
         grid.id,
@@ -690,12 +761,9 @@ export function executeDataPlan(
       let entityCodeRef: string | undefined;
       if (series.entityIndex) {
         const rawEntity = evidence.get(entityRef)?.trim() ?? '';
-        const allowed = context.entityCodes?.find(
-          (e) => e.code === series.entityCode,
-        );
         if (
           rawEntity !== series.entityCode &&
-          rawEntity !== allowed?.name &&
+          rawEntity !== entity?.name &&
           countryCode(rawEntity) !== series.entityCode
         ) {
           // A name may use an unfamiliar official spelling. For wide tables,
@@ -729,9 +797,14 @@ export function executeDataPlan(
         continue;
       if (!/^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(raw) || !period)
         continue;
-      const key = `${series.metricCode}|${series.entityCode}|${period}|${valueRef}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (series.frequency === 'annual' && !/^\d{4}年?$/.test(period)) {
+        if (!invalidPeriod)
+          errors.push(
+            `年度范围包含非年度期间 ${periodRef}，请核对 ${series.metricCode} 的 start/end`,
+          );
+        invalidPeriod = true;
+        continue;
+      }
       const unitRef = series.unitIndex
         ? fieldRef(series.unitIndex)
         : series.unitRef;
@@ -751,22 +824,32 @@ export function executeDataPlan(
         continue;
       const year =
         yearEnd ??
-        (series.frequency === 'annual' && /^\d{4}年?$/.test(period)
+        (series.frequency === 'annual'
           ? Number(period.replace(/年$/, ''))
           : period);
+      const sourceYear = /(?:^|\D)(\d{4})(?!\d)/.exec(period)?.[1];
+      if (
+        periods.size &&
+        !periods.has(String(year)) &&
+        !(
+          series.frequency !== 'annual' &&
+          sourceYear &&
+          periods.has(sourceYear)
+        )
+      )
+        continue;
+      const key = `${series.metricCode}|${series.entityCode}|${period}|${valueRef}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       rows.push({
         countryCode: series.entityCode,
         entityCode: series.entityCode,
-        entity:
-          context.entityCodes?.find((e) => e.code === series.entityCode)
-            ?.name ?? series.entityCode,
+        entity: entity?.name ?? series.entityCode,
         ...(series.categoryRef
           ? { category: evidence.get(series.categoryRef) }
           : {}),
         indicatorCode: series.metricCode,
-        indicator:
-          context.metricCodes?.find((m) => m.code === series.metricCode)
-            ?.label ?? evidence.get(series.metricRef),
+        indicator: metric?.label ?? evidence.get(series.metricRef),
         year,
         period,
         value: Number(raw.replace(/[,%]/g, '')),
@@ -784,6 +867,7 @@ export function executeDataPlan(
           valueRef,
           periodRef,
           metricRef,
+          ...(metricPath ? { metricRefs: series.metricRefs, metricPath } : {}),
           entityRef,
           ...(entityCodeRef ? { entityCodeRef } : {}),
           unitRef,
@@ -810,6 +894,233 @@ export function executeDataPlan(
     }
   }
   return { rows, errors };
+}
+
+let localizedRegions: Map<string, string[]> | undefined;
+
+/** ICU supplies established locale names without adding a source-specific alias list. */
+function localizedRegionAliases(terms: string[]): string[] {
+  if (!localizedRegions) {
+    localizedRegions = new Map();
+    const displays = ['en', 'zh'].map(
+      (locale) =>
+        new Intl.DisplayNames(locale, { type: 'region', fallback: 'none' }),
+    );
+    for (let first = 65; first <= 90; first++) {
+      for (let second = 65; second <= 90; second++) {
+        const code = String.fromCharCode(first, second);
+        const names = displays
+          .map((display) => display.of(code))
+          .filter((name): name is string => !!name);
+        if (!names.length) continue;
+        const aliases = [code, ...names];
+        for (const alias of aliases)
+          localizedRegions.set(alias.normalize('NFKC').toLowerCase(), aliases);
+      }
+    }
+  }
+  return terms.flatMap(
+    (term) =>
+      localizedRegions!.get(term.normalize('NFKC').trim().toLowerCase()) ?? [],
+  );
+}
+
+function supportsEntity(text: string, code: string, name?: string): boolean {
+  // Keep short acronyms case-sensitive in prose (e.g. US vs “contact us”).
+  const title = text
+    .normalize('NFKC')
+    .replace(/\b(?:[A-Z]\.){2,}/g, (word) => word.replaceAll('.', ''));
+  const aliases = [code, name, ...countrySearchAliases(code)].filter(
+    (alias): alias is string => !!alias?.trim(),
+  );
+  const matches = (alias: string) => {
+    const term = alias.normalize('NFKC').trim();
+    if (/\p{Script=Han}/u.test(term)) return title.includes(term);
+    return new RegExp(
+      `(?:^|[^\\p{L}\\p{N}])${escapeRegExp(term)}(?=$|[^\\p{L}\\p{N}])`,
+      /^[A-Z]{2,3}$/.test(term) ? 'u' : 'iu',
+    ).test(title);
+  };
+  return aliases.some(matches) || localizedRegionAliases(aliases).some(matches);
+}
+
+/** Repeated leaf labels establish group boundaries independently of parent placement. */
+function repeatedHeaderGroup(
+  values: string[],
+  first: number,
+  index: number,
+  parents?: string[],
+) {
+  const labels = values
+    .slice(0, values.findLastIndex((value) => value.trim()) + 1)
+    .map((value) => value.trim());
+  if (index < first) return;
+  for (let candidate = first; candidate < labels.length; candidate++) {
+    const width = labels.indexOf(labels[candidate], candidate + 1) - candidate;
+    const length = labels.length - candidate;
+    if (
+      width < 2 ||
+      !labels[candidate] ||
+      length < width * 2 ||
+      length % width !== 0
+    )
+      continue;
+    if (
+      labels
+        .slice(candidate)
+        .some(
+          (label, offset) =>
+            !label || label !== labels[candidate + (offset % width)],
+        )
+    )
+      continue;
+    if (index < candidate) return;
+    const start = candidate + Math.floor((index - candidate) / width) * width;
+    return { start, end: start + width };
+  }
+  if (!parents) return;
+  // Unequal-width groups can share an exact first leaf label. Accept that
+  // partition only when every block contains one distinct observed parent.
+  for (let candidate = first; candidate <= index; candidate++) {
+    if (
+      !labels[candidate] ||
+      parents.slice(first, candidate).some((label) => label.trim())
+    )
+      continue;
+    const starts = labels.flatMap((label, position) =>
+      position >= candidate && label === labels[candidate] ? [position] : [],
+    );
+    if (starts.length < 2) continue;
+    const groups = starts.map((start, offset) => ({
+      start,
+      end: starts[offset + 1] ?? labels.length,
+    }));
+    const headings = groups.map(({ start, end }) => [
+      ...new Set(
+        parents
+          .slice(start, end)
+          .map((label) => label.trim())
+          .filter(Boolean),
+      ),
+    ]);
+    if (
+      groups.some(
+        ({ start, end }) =>
+          end - start < 2 || labels.slice(start, end).some((label) => !label),
+      ) ||
+      headings.some((names) => names.length !== 1) ||
+      new Set(headings.map((names) => names[0])).size !== groups.length
+    )
+      continue;
+    return groups.find(({ start, end }) => index >= start && index < end);
+  }
+  return;
+}
+
+function validMetricHeaders(
+  grid: DataDocument['grids'][number],
+  series: z.infer<typeof seriesSchema>,
+  requestedLabel?: string,
+): boolean {
+  const { metricRefs, metricRef, axis, valueIndex, start } = series;
+  const coordinate = (ref: string) => {
+    if (!ref.startsWith(`${grid.id}:`)) return;
+    const match = /^r(\d+):c(\d+)$/.exec(ref.slice(grid.id.length + 1));
+    if (!match) return;
+    const [level, index] =
+      axis === 'column' ? [+match[1], +match[2]] : [+match[2], +match[1]];
+    return { level, index };
+  };
+  const line = (level: number) =>
+    axis === 'column'
+      ? (grid.rows[level - 1] ?? [])
+      : grid.rows.map((row) => row[level - 1] ?? '');
+  const groupAt = (level: number, parentLevel?: number, index = valueIndex) =>
+    repeatedHeaderGroup(
+      line(level),
+      series.periodIndex ?? 0,
+      index - 1,
+      parentLevel ? line(parentLevel) : undefined,
+    );
+  if (!metricRefs) {
+    // Search backwards to the selected table's nearest header. Earlier tables
+    // above that header cannot impose their hierarchy on this table.
+    if (axis === 'wide' || series.metricIndex) return true;
+    const lower = Math.max(1, coordinate(metricRef)?.level ?? 1);
+    for (let level = start - 1; level >= lower; level--) {
+      const labels = line(level);
+      const value = labels[valueIndex - 1]?.trim() ?? '';
+      const period = series.periodIndex
+        ? (labels[series.periodIndex - 1]?.trim() ?? '')
+        : '';
+      if (/\d{4}/.test(period) || /^[+-]?[\d,.]+%?$/.test(value)) continue;
+      if (groupAt(level, level - 1)) return false;
+      if (value) return true;
+    }
+    return true;
+  }
+  if (
+    axis === 'wide' ||
+    metricRefs.length < 2 ||
+    !metricRefs.includes(metricRef) ||
+    series.metricIndex
+  )
+    return false;
+  let previous = 0;
+  for (const ref of metricRefs) {
+    const cell = coordinate(ref);
+    if (
+      !cell ||
+      cell.level <= previous ||
+      cell.level >= start ||
+      !line(cell.level)[cell.index - 1]?.trim()
+    )
+      return false;
+    previous = cell.level;
+  }
+  const leaf = coordinate(metricRefs.at(-1)!)!;
+  if (leaf.index !== valueIndex) return false;
+  const requested = requestedLabel?.trim().toLowerCase();
+  const total = /^(?:total|总计|合计)$/i;
+  for (let index = 1; index < metricRefs.length; index++) {
+    const parent = coordinate(metricRefs[index - 1])!;
+    const child = coordinate(metricRefs[index])!;
+    const group = groupAt(child.level, parent.level, child.index);
+    if (
+      group &&
+      (parent.index - 1 < group.start || parent.index - 1 >= group.end)
+    )
+      return false;
+    const headings = line(parent.level);
+    if (
+      group &&
+      new Set(
+        headings
+          .slice(group.start, group.end)
+          .map((label) => label.trim())
+          .filter(Boolean),
+      ).size !== 1
+    )
+      return false;
+    if (!group && parent.index !== child.index) return false;
+    const labels = line(child.level).map((label) => label.trim());
+    if (
+      requested &&
+      headings.some((label) => label.trim().toLowerCase() === requested)
+    ) {
+      if (headings[parent.index - 1].trim().toLowerCase() !== requested)
+        return false;
+      const siblings = group
+        ? labels.slice(group.start, group.end)
+        : [labels[child.index - 1]];
+      if (
+        siblings.some((label) => total.test(label)) &&
+        !total.test(labels[child.index - 1])
+      )
+        return false;
+    }
+  }
+  return true;
 }
 
 function annualFrequencyEvidence(
@@ -846,7 +1157,8 @@ function explicitUnit(text: string): string {
     if (!/per\s*capita|per\s*person|%|ratio|percent|人均|每人|占比/i.test(text))
       return '美元';
   }
-  return normalizeUnit(text);
+  const normalized = normalizeUnit(text);
+  return unitDimension(normalized) === 'unknown' ? text : normalized;
 }
 
 function yearEndPeriod(period: string): number | undefined {

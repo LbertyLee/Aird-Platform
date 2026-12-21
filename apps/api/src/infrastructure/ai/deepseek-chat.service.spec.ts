@@ -166,6 +166,8 @@ describe('DeepSeekChatService prompt contracts', () => {
       (message) => message.role === 'system',
     )!.content;
     expect(systemPrompt).toContain('原文ref');
+    expect(systemPrompt).toContain('metricRefs');
+    expect(systemPrompt).toContain('末级表头必须与 valueIndex');
     expect(systemPrompt).toContain('不输出代码');
     expect(systemPrompt).not.toMatch(/WPP|population_total|GDP|国家统计局/);
   });

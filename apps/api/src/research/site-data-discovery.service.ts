@@ -31,6 +31,7 @@ import {
   type DataDiscoveryContext,
 } from './data-discovery-intent';
 import { portalHtmlRows } from './portal-html-tables';
+import { selectScopedRows } from './structured-coverage';
 import { htmlDataDocument, htmlDocumentBase } from './adaptive-data-document';
 import {
   AdaptiveDataExtractionService,
@@ -698,16 +699,39 @@ export class SiteDataDiscoveryService {
           return pending;
         }),
       );
-    let downloads = await fetchBatch(ordered);
+    const hasScopedObservations = (input: CreateSourceInput | undefined) => {
+      if (!input) return false;
+      if (!options.context) return true;
+      const context = options.context;
+      return (
+        selectScopedRows(input.structuredData, {
+          originalQuery: query,
+          searchQuery: query,
+          entities: context.entityCodes?.map(({ code }) => code) ?? [],
+          metrics:
+            context.metricCodes?.map(({ label }) => label) ??
+            context.metrics ??
+            [],
+          preferredIndicatorCodes:
+            context.metricCodes?.map(({ code }) => code) ?? [],
+          periods: context.periods ?? [],
+          mustTerms: [],
+          intent: 'metric_query',
+          confidence: 1,
+        }).length > 0
+      );
+    };
+    const downloads = await fetchBatch(ordered);
     if (
       selectedRanked.length &&
-      !downloads.some(Boolean) &&
+      !downloads.some(hasScopedObservations) &&
       Date.now() < deadline
     ) {
       const remaining = ranked
         .filter(({ url }) => !selected.has(url))
         .slice(0, 6 - ordered.length);
-      downloads = await fetchBatch(remaining);
+      // Retain the original file for review while trying other observed links.
+      downloads.push(...(await fetchBatch(remaining)));
     }
     const inputs = downloads.filter((input): input is CreateSourceInput =>
       Boolean(input),
