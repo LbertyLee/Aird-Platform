@@ -14,6 +14,180 @@ import type { DeepSeekChatService } from '../infrastructure/ai/deepseek-chat.ser
 import { readAnnualTableRows } from './annual-observations';
 import { selectScopedRows } from './structured-coverage';
 
+it('plans only evidence-backed GET requests to observed same-site API links', async () => {
+  const { chat, adaptive } = setup();
+  chat.planDataApiRequest.mockResolvedValue({
+    endpointLinkId: 'link:0',
+    method: 'GET',
+    methodEvidenceRef: 'text:1',
+    params: [
+      { name: 'country', value: 'AUS', evidenceRef: 'text:1' },
+      { name: 'year', value: '2020', evidenceRef: 'text:1' },
+    ],
+    responseFormat: 'json',
+    responseFormatEvidenceRef: 'text:1',
+    pagination: null,
+    reason: '文档说明country和year参数',
+    reasonEvidenceRef: 'text:1',
+  });
+  const result = await adaptive.planApiRequest(
+    '<title>API documentation</title><p>GET returns JSON. Parameters country and year</p><a href="/api/v1/data">Observations API</a>',
+    'https://stats.gov.au/developers',
+    'Australia population 2020',
+    { periods: ['2020'], entityCodes: [{ code: 'AUS', name: 'Australia' }] },
+    Date.now() + 10_000,
+    { calls: 1 },
+  );
+  expect(result?.url).toBe(
+    'https://stats.gov.au/api/v1/data?country=AUS&year=2020',
+  );
+  expect(chat.planDataApiRequest).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  {
+    endpointLinkId: 'link:9',
+    params: [],
+  },
+  {
+    endpointLinkId: 'link:0',
+    params: [{ name: 'year', value: '2020', evidenceRef: 'not-shown' }],
+  },
+  {
+    endpointLinkId: 'link:0',
+    params: [{ name: 'api_key', value: 'secret', evidenceRef: 'text:0' }],
+  },
+])('rejects API plans without observed evidence: %j', async (partialPlan) => {
+  const { chat, adaptive } = setup();
+  chat.planDataApiRequest.mockResolvedValue({
+    endpointLinkId: partialPlan.endpointLinkId,
+    method: 'GET',
+    methodEvidenceRef: 'text:1',
+    params: partialPlan.params,
+    responseFormat: 'json',
+    responseFormatEvidenceRef: 'text:1',
+    pagination: null,
+    reason: 'invalid plan test',
+    reasonEvidenceRef: 'text:1',
+  });
+  const result = await adaptive.planApiRequest(
+    '<title>API documentation</title><p>GET JSON. Parameters year and api_key</p><a href="/api/v1/data">API</a>',
+    'https://stats.gov.au/developers',
+    'Australia population 2020',
+    { periods: ['2020'], entityCodes: [{ code: 'AUS', name: 'Australia' }] },
+    Date.now() + 10_000,
+    { calls: 1 },
+  );
+  expect(result).toBeUndefined();
+});
+
+it('filters signed API URLs before sending evidence to the planner', async () => {
+  const { chat, adaptive } = setup();
+  const result = await adaptive.planApiRequest(
+    '<p>GET JSON</p><a href="/api/data?X-Amz-Signature=redacted">Signed export</a>',
+    'https://stats.gov.au/developers',
+    'population 2020',
+    {},
+    Date.now() + 10_000,
+    { calls: 1 },
+  );
+  expect(result).toBeUndefined();
+  expect(chat.planDataApiRequest).not.toHaveBeenCalled();
+});
+
+it('rejects request plans without evidence for the GET method', async () => {
+  const { chat, adaptive } = setup();
+  chat.planDataApiRequest.mockResolvedValue({
+    endpointLinkId: 'link:0',
+    method: 'GET',
+    methodEvidenceRef: 'text:0',
+    params: [],
+    responseFormat: 'json',
+    responseFormatEvidenceRef: 'text:0',
+    pagination: null,
+    reason: 'documented endpoint',
+    reasonEvidenceRef: 'text:0',
+  });
+  expect(
+    await adaptive.planApiRequest(
+      '<p>JSON data endpoint</p><a href="/api/data">API</a>',
+      'https://stats.gov.au/developers',
+      'population 2020',
+      {},
+      Date.now() + 10_000,
+      { calls: 1 },
+    ),
+  ).toBeUndefined();
+});
+
+it.each([
+  'http://stats.gov.au/api/data',
+  'https://other.example.org/api/data',
+  'https://stats.gov.au:8443/api/data',
+])(
+  'rejects API endpoints outside the documentation origin: %s',
+  async (endpoint) => {
+    const { chat, adaptive } = setup();
+    chat.planDataApiRequest.mockResolvedValue({
+      endpointLinkId: 'link:0',
+      method: 'GET',
+      methodEvidenceRef: 'text:0',
+      params: [],
+      responseFormat: 'json',
+      responseFormatEvidenceRef: 'text:0',
+      pagination: null,
+      reason: 'observed link',
+      reasonEvidenceRef: 'text:0',
+    });
+    expect(
+      await adaptive.planApiRequest(
+        `<p>GET JSON API endpoint</p><a href="${endpoint}">API</a>`,
+        'https://stats.gov.au/developers',
+        'population 2020',
+        {},
+        Date.now() + 10_000,
+        { calls: 1 },
+      ),
+    ).toBeUndefined();
+  },
+);
+
+it.each([false, true])(
+  'validates pagination evidence and first-page start: conflict=%s',
+  async (conflict) => {
+    const { chat, adaptive } = setup();
+    chat.planDataApiRequest.mockResolvedValue({
+      endpointLinkId: 'link:0',
+      method: 'GET',
+      methodEvidenceRef: 'text:0',
+      params: conflict
+        ? [{ name: 'page', value: '2', evidenceRef: 'text:0' }]
+        : [],
+      responseFormat: 'json',
+      responseFormatEvidenceRef: 'text:0',
+      pagination: {
+        parameter: 'page',
+        evidenceRef: 'text:0',
+        start: 1,
+        step: 1,
+        maxPages: 3,
+      },
+      reason: 'documented pagination',
+      reasonEvidenceRef: 'text:0',
+    });
+    const result = await adaptive.planApiRequest(
+      '<p>GET JSON; page starts at 1 and increments by 1; example page 2</p><a href="/api/data">API</a>',
+      'https://stats.gov.au/developers',
+      'population 2020',
+      {},
+      Date.now() + 10_000,
+      { calls: 1 },
+    );
+    if (conflict) expect(result).toBeUndefined();
+    else expect(result?.url).toBe('https://stats.gov.au/api/data?page=1');
+  },
+);
+
 it('preserves rich hyperlink display text without aborting workbook extraction', async () => {
   const original = new ExcelJS.Workbook();
   const sheet = original.addWorksheet('Annual trade');
@@ -104,6 +278,7 @@ function setup() {
   const chat = {
     isReady: jest.fn().mockReturnValue(true),
     planDataDocument: jest.fn(),
+    planDataApiRequest: jest.fn(),
   };
   return {
     chat,
@@ -112,6 +287,42 @@ function setup() {
     ),
   };
 }
+type DownloadResponse = {
+  status?: number;
+  buffer: Buffer;
+  headers: Headers;
+};
+
+function mockServiceFetch(
+  service: SiteDataDiscoveryService,
+  respond: (url: string) => DownloadResponse,
+) {
+  return jest
+    .spyOn(
+      service as unknown as {
+        fetchBytes: (
+          url: string,
+          accept: string,
+          deadline: number,
+        ) => Promise<{ buffer: Buffer; headers: Headers } | undefined>;
+      },
+      'fetchBytes',
+    )
+    .mockImplementation((url) => Promise.resolve(respond(url)));
+}
+
+function htmlResponse(
+  body: string,
+  status = 200,
+  headers: Record<string, string> = {},
+) {
+  return {
+    status,
+    buffer: Buffer.from(body),
+    headers: new Headers({ 'content-type': 'text/html', ...headers }),
+  };
+}
+
 function annualDocument() {
   return htmlDataDocument(
     '<title>Australia population</title><p>人</p><table><tr><td>Year<td>Population<tr><td>2020<td>25<tr><td>2021<td>26</table>',
@@ -978,18 +1189,15 @@ it('preserves a readable review source when the configured model fails', async (
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   const { chat, adaptive } = setup();
   chat.planDataDocument.mockRejectedValue(new Error('timeout'));
-  jest
-    .spyOn(global, 'fetch')
-    .mockResolvedValue(
-      new Response(
-        '<title>Data</title><p>Complex presentation awaiting extraction</p>',
-        { headers: { 'content-type': 'text/html' } },
-      ),
-    );
   const service = new SiteDataDiscoveryService(
     {} as DocumentParserService,
     new ConfigService(),
     adaptive,
+  );
+  mockServiceFetch(service, () =>
+    htmlResponse(
+      '<title>Data</title><p>Complex presentation awaiting extraction</p>',
+    ),
   );
   const files = await service.discover(
     [{ sourceUrl: 'https://stats.gov.au/' }],
@@ -1014,21 +1222,17 @@ it('follows only model-selected sibling-domain links and handles unquoted hrefs'
       reason: '原始表格入口',
     })
     .mockResolvedValueOnce(annualPlan());
-  const fetch = jest
-    .spyOn(global, 'fetch')
-    .mockImplementation(
-      async (url) =>
-        new Response(
-          String(url) === root
-            ? `<a href=${target}>A</a><a href=https://untrusted.org/data>unknown</a>`
-            : '<title>Australia population</title><p>人</p><table><tr><td>Year<td>Population<tr><td>2020<td>25<tr><td>2021<td>26</table>',
-          { headers: { 'content-type': 'text/html' } },
-        ),
-    );
   const service = new SiteDataDiscoveryService(
     {} as DocumentParserService,
     new ConfigService(),
     adaptive,
+  );
+  const fetch = mockServiceFetch(service, (url) =>
+    htmlResponse(
+      url === root
+        ? `<a href=${target}>A</a><a href=https://untrusted.org/data>unknown</a>`
+        : '<title>Australia population</title><p>人</p><table><tr><td>Year<td>Population<tr><td>2020<td>25<tr><td>2021<td>26</table>',
+    ),
   );
   const result = await service.discover(
     [{ sourceUrl: root }],
@@ -1047,15 +1251,13 @@ it('honors caller restrictions even when the model selects a real sibling link',
     linkIds: ['link:0'],
     reason: '入口',
   });
-  const fetch = jest.spyOn(global, 'fetch').mockResolvedValue(
-    new Response('<a href=https://data.agency.gov/table>A</a>', {
-      headers: { 'content-type': 'text/html' },
-    }),
-  );
   const service = new SiteDataDiscoveryService(
     {} as DocumentParserService,
     new ConfigService(),
     adaptive,
+  );
+  const fetch = mockServiceFetch(service, () =>
+    htmlResponse('<a href=https://data.agency.gov/table>A</a>'),
   );
   await service.discover(
     [{ sourceUrl: 'https://home.agency.gov/data' }],
@@ -1067,15 +1269,12 @@ it('honors caller restrictions even when the model selects a real sibling link',
 
 it('does not cross private public-suffix tenants on redirects', async () => {
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
-  const fetch = jest.spyOn(global, 'fetch').mockResolvedValue(
-    new Response(null, {
-      status: 302,
-      headers: { location: 'https://other.github.io/data.csv' },
-    }),
-  );
   const service = new SiteDataDiscoveryService(
     {} as DocumentParserService,
     new ConfigService(),
+  );
+  const fetch = mockServiceFetch(service, () =>
+    htmlResponse('', 302, { location: 'https://other.github.io/data.csv' }),
   );
   expect(
     await service.discover(

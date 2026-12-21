@@ -17,6 +17,38 @@ import {
   type DataDocument,
 } from './adaptive-data-document';
 
+const apiRequestPlanSchema = z.object({
+  endpointLinkId: z.string().max(100),
+  method: z.literal('GET'),
+  methodEvidenceRef: z.string().max(100),
+  params: z
+    .array(
+      z.object({
+        name: z.string().min(1).max(100),
+        value: z.string().max(500),
+        evidenceRef: z.string().max(100),
+      }),
+    )
+    .max(30),
+  responseFormat: z.enum(['json', 'csv', 'unknown']),
+  responseFormatEvidenceRef: z.string().max(100),
+  pagination: z
+    .object({
+      parameter: z.string().min(1).max(100),
+      evidenceRef: z.string().max(100),
+      start: z.number().int().min(0).max(1_000_000),
+      step: z.number().int().min(1).max(100_000),
+      maxPages: z.number().int().min(1).max(5),
+    })
+    .nullable(),
+  reason: z.string().max(1000),
+  reasonEvidenceRef: z.string().max(100),
+});
+
+function escapeRegExp(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 const index = z.number().int().min(1).max(5000);
 const seriesSchema = z.object({
   tableId: z.string().max(80),
@@ -85,6 +117,173 @@ export class AdaptiveDataExtractionService {
   constructor(private readonly chat: DeepSeekChatService) {}
   get configured(): boolean {
     return this.chat.isReady();
+  }
+
+  /** Plans one bounded GET request from observed page links and cited documentation. */
+  async planApiRequest(
+    html: string,
+    sourceUrl: string,
+    query: string,
+    context: DataDiscoveryContext,
+    deadline: number,
+    budget: AdaptiveBudget,
+  ): Promise<
+    | {
+        url: string;
+        responseFormat: 'json' | 'csv' | 'unknown';
+        pagination: z.infer<typeof apiRequestPlanSchema>['pagination'];
+      }
+    | undefined
+  > {
+    if (!this.configured || budget.calls <= 0 || Date.now() >= deadline)
+      return undefined;
+    const document = htmlDataDocument(html, sourceUrl);
+    document.links = document.links.filter((link) => {
+      try {
+        const url = new URL(link.url);
+        return ![...url.searchParams.keys()].some((name) =>
+          /token|key|secret|password|authorization|credential|signature|session|(^|[_-])(?:sig|auth)($|[_-])/i.test(
+            name,
+          ),
+        );
+      } catch {
+        return false;
+      }
+    });
+    if (!document.links.length) return undefined;
+    const packet = documentPlanningPacket(
+      document,
+      context.periods,
+      context.entityCodes?.flatMap(({ code, name }) => [code, name]) ?? [],
+    );
+    const evidence = new Map<string, string>(Object.entries(packet.text));
+    for (const grid of packet.grids) {
+      for (const sample of grid.samples)
+        for (const cell of sample.cells) evidence.set(cell.ref, cell.text);
+      for (const row of grid.rowLabels)
+        for (const cell of row.labels) evidence.set(cell.ref, cell.text);
+    }
+    for (const link of packet.links)
+      evidence.set(link.id, `${link.label} ${link.url}`);
+    budget.calls--;
+    try {
+      const raw = await this.chat.planDataApiRequest(
+        packet,
+        query,
+        context,
+        deadline - Date.now(),
+      );
+      const parsed = apiRequestPlanSchema.safeParse(raw);
+      if (!parsed.success || !parsed.data.endpointLinkId) return undefined;
+      const selected = document.links.find(
+        (link) => link.id === parsed.data.endpointLinkId,
+      );
+      if (!selected || !packet.links.some((link) => link.id === selected.id))
+        return undefined;
+      const methodEvidence = evidence.get(parsed.data.methodEvidenceRef);
+      const formatEvidence = evidence.get(
+        parsed.data.responseFormatEvidenceRef,
+      );
+      const reasonEvidence = evidence.get(parsed.data.reasonEvidenceRef);
+      if (
+        !methodEvidence ||
+        !/(?:^|[^a-z])get(?:$|[^a-z])/i.test(methodEvidence) ||
+        !formatEvidence ||
+        (parsed.data.responseFormat === 'json' &&
+          !/json/i.test(formatEvidence)) ||
+        (parsed.data.responseFormat === 'csv' &&
+          !/csv/i.test(formatEvidence)) ||
+        !reasonEvidence?.trim()
+      )
+        return undefined;
+      const base = new URL(sourceUrl);
+      const endpoint = new URL(selected.url);
+      if (
+        endpoint.protocol !== 'https:' ||
+        endpoint.origin !== base.origin ||
+        endpoint.username ||
+        endpoint.password ||
+        [...endpoint.searchParams.keys()].some((name) =>
+          /token|key|secret|password|authorization|credential|signature|session|(^|[_-])(?:sig|auth)($|[_-])/i.test(
+            name,
+          ),
+        )
+      )
+        return undefined;
+      const allowedValues = new Set([
+        ...(query.normalize('NFKC').match(/[\p{L}\p{N}_.-]+/gu) ?? []),
+        ...(context.periods ?? []),
+        ...(context.entityCodes ?? []).flatMap(({ code, name }) => [
+          code,
+          name,
+        ]),
+        ...(context.metricCodes ?? []).flatMap(({ code, label }) => [
+          code,
+          label,
+        ]),
+      ]);
+      for (const parameter of parsed.data.params) {
+        const cited = evidence.get(parameter.evidenceRef);
+        if (
+          !cited ||
+          !new RegExp(
+            `(?:^|[^\\w])${escapeRegExp(parameter.name)}(?:$|[^\\w])`,
+            'i',
+          ).test(cited) ||
+          !/^[a-z][a-z0-9_.-]*$/i.test(parameter.name) ||
+          /token|key|secret|password|authorization|credential|signature|session|(^|[_-])(?:sig|auth)($|[_-])/i.test(
+            parameter.name,
+          ) ||
+          !parameter.value.trim() ||
+          (!new RegExp(
+            `(?:^|[^\\w])${escapeRegExp(parameter.value)}(?:$|[^\\w])`,
+          ).test(cited) &&
+            !allowedValues.has(parameter.value))
+        )
+          return undefined;
+        endpoint.searchParams.set(parameter.name, parameter.value);
+      }
+      if (parsed.data.pagination) {
+        const cited = evidence.get(parsed.data.pagination.evidenceRef);
+        if (
+          !cited ||
+          parsed.data.responseFormat !== 'json' ||
+          !new RegExp(
+            `(?:^|[^\\w])${escapeRegExp(parsed.data.pagination.parameter)}(?:$|[^\\w])`,
+            'i',
+          ).test(cited) ||
+          ![parsed.data.pagination.start, parsed.data.pagination.step].every(
+            (value) =>
+              new RegExp(`(?:^|[^\\d])${value}(?:$|[^\\d])`).test(cited),
+          ) ||
+          !/^[a-z][a-z0-9_.-]*$/i.test(parsed.data.pagination.parameter) ||
+          /token|key|secret|password|authorization|credential|signature|session|(^|[_-])(?:sig|auth)($|[_-])/i.test(
+            parsed.data.pagination.parameter,
+          )
+        )
+          return undefined;
+        const initial = endpoint.searchParams.get(
+          parsed.data.pagination.parameter,
+        );
+        if (
+          initial !== null &&
+          initial !== String(parsed.data.pagination.start)
+        )
+          return undefined;
+        endpoint.searchParams.set(
+          parsed.data.pagination.parameter,
+          String(parsed.data.pagination.start),
+        );
+      }
+      endpoint.hash = '';
+      return {
+        url: endpoint.toString(),
+        responseFormat: parsed.data.responseFormat,
+        pagination: parsed.data.pagination,
+      };
+    } catch {
+      return undefined;
+    }
   }
 
   async fromBuffer(

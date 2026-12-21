@@ -15,7 +15,14 @@ jest.mock('node:dns/promises', () => ({ lookup: jest.fn() }));
 
 const host = 'https://stats.gov.cn';
 
-function setup(maxPages = 8) {
+function setup(
+  maxPages = 8,
+  adaptive?: {
+    configured: boolean;
+    planApiRequest: jest.Mock;
+    fromBuffer: jest.Mock;
+  },
+) {
   const parser = {
     parseBuffer: jest.fn().mockResolvedValue({
       storageType: 'structured',
@@ -28,6 +35,7 @@ function setup(maxPages = 8) {
   const service = new SiteDataDiscoveryService(
     parser as unknown as DocumentParserService,
     config,
+    adaptive as never,
   );
   const fetchBytes = jest.spyOn(
     service as unknown as {
@@ -40,6 +48,208 @@ function setup(maxPages = 8) {
   return { service, parser, fetchBytes };
 }
 
+it('executes an evidence-planned API GET and parses only its observed response', async () => {
+  const adaptive = {
+    configured: true,
+    fromBuffer: jest.fn().mockResolvedValue(undefined),
+    planApiRequest: jest.fn().mockResolvedValue({
+      url: `${host}/api/v1/observations?country=USA&year=2020`,
+      responseFormat: 'json',
+      pagination: null,
+    }),
+  };
+  const { service, parser, fetchBytes } = setup(1, adaptive);
+  fetchBytes.mockImplementation((url) => {
+    if (url === `${host}/developers`)
+      return Promise.resolve(
+        page(
+          '<title>API documentation</title><p>country and year parameters</p><a href="/api/v1/observations">Observations API</a>',
+          'text/html',
+        ),
+      );
+    if (url === `${host}/api/v1/observations?country=USA&year=2020`)
+      return Promise.resolve(
+        page('[{"country":"USA","year":2020,"value":100}]', 'application/json'),
+      );
+    return Promise.reject(new Error('Unexpected request URL'));
+  });
+  const results = await service.discover(
+    [{ sourceUrl: `${host}/developers` }],
+    'USA exports 2020',
+    {
+      structuredIntent: true,
+      adaptiveBudget: { calls: 2 },
+      context: {
+        periods: ['2020'],
+        entityCodes: [{ code: 'USA', name: 'United States' }],
+      },
+    },
+  );
+  expect(results).toHaveLength(1);
+  expect(results[0].sourceUrl).toBe(
+    `${host}/api/v1/observations?country=USA&year=2020`,
+  );
+  expect(parser.parseBuffer).toHaveBeenCalledTimes(1);
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+    `${host}/developers`,
+    `${host}/api/v1/observations?country=USA&year=2020`,
+  ]);
+});
+
+it('never fetches a model-planned API endpoint outside the source host', async () => {
+  const adaptive = {
+    configured: true,
+    fromBuffer: jest.fn().mockResolvedValue(undefined),
+    planApiRequest: jest.fn().mockResolvedValue({
+      url: 'https://other.example.org/api/observations',
+      responseFormat: 'json',
+      pagination: null,
+    }),
+  };
+  const { service, fetchBytes } = setup(1, adaptive);
+  fetchBytes.mockResolvedValue(
+    page('<title>API documentation</title>', 'text/html'),
+  );
+  expect(
+    await service.discover(
+      [{ sourceUrl: `${host}/developers` }],
+      'USA exports 2020',
+      { structuredIntent: true, adaptiveBudget: { calls: 2 } },
+    ),
+  ).toEqual([]);
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+    `${host}/developers`,
+  ]);
+});
+
+it.each(['text/html', 'application/problem+json'])(
+  'rejects documented API error responses with content type %s',
+  async (mime) => {
+    const adaptive = {
+      configured: true,
+      fromBuffer: jest.fn().mockResolvedValue(undefined),
+      planApiRequest: jest.fn().mockResolvedValue({
+        url: `${host}/api/observations`,
+        responseFormat: 'json',
+        pagination: null,
+      }),
+    };
+    const { service, parser, fetchBytes } = setup(1, adaptive);
+    fetchBytes.mockImplementation((url) =>
+      Promise.resolve(
+        url === `${host}/developers`
+          ? page('<title>API documentation</title>', 'text/html')
+          : page('{"error":"Invalid Geo Code"}', mime),
+      ),
+    );
+    const results = await service.discover(
+      [{ sourceUrl: `${host}/developers` }],
+      'USA exports 2020',
+      { structuredIntent: true, adaptiveBudget: { calls: 2 } },
+    );
+    expect(results).toEqual([]);
+    expect(parser.parseBuffer).not.toHaveBeenCalled();
+  },
+);
+
+it.each([false, true])(
+  'bounds documented pagination and preserves completeness when empty termination=%s',
+  async (emptyTermination) => {
+    const adaptive = {
+      configured: true,
+      fromBuffer: jest.fn().mockResolvedValue(undefined),
+      planApiRequest: jest.fn().mockResolvedValue({
+        url: `${host}/api/observations?page=1`,
+        responseFormat: 'json',
+        pagination: { parameter: 'page', start: 1, step: 1, maxPages: 3 },
+      }),
+    };
+    const { service, parser, fetchBytes } = setup(1, adaptive);
+    fetchBytes.mockImplementation((url) => {
+      if (url === `${host}/developers`)
+        return Promise.resolve(
+          page('<title>API documentation</title>', 'text/html'),
+        );
+      const number = Number(new URL(url).searchParams.get('page'));
+      return Promise.resolve(
+        page(
+          JSON.stringify(
+            emptyTermination && number === 3
+              ? []
+              : [{ year: 2020, value: number }],
+          ),
+          'application/json',
+        ),
+      );
+    });
+    const results = await service.discover(
+      [{ sourceUrl: `${host}/developers` }],
+      'USA exports 2020',
+      { structuredIntent: true, adaptiveBudget: { calls: 2 } },
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0].metadata?.paginationComplete).toBe(emptyTermination);
+    expect(fetchBytes).toHaveBeenCalledTimes(4);
+    const parsedBytes = parser.parseBuffer.mock.calls[0] as unknown as [
+      string,
+      string,
+      Buffer,
+    ];
+    expect(JSON.parse(parsedBytes[2].toString())).toHaveLength(
+      emptyTermination ? 2 : 3,
+    );
+  },
+);
+
+it.each([
+  { terminal: { error: 'rate limit exceeded' }, complete: false },
+  { terminal: {}, complete: false },
+  { terminal: { data: [], error: 'rate limit exceeded' }, complete: false },
+  { terminal: { data: [] }, complete: true },
+  { terminal: { data: [], totalRecords: 10 }, complete: false },
+])(
+  'distinguishes empty API pages from errors: %j',
+  async ({ terminal, complete }) => {
+    const adaptive = {
+      configured: true,
+      fromBuffer: jest.fn().mockResolvedValue(undefined),
+      planApiRequest: jest.fn().mockResolvedValue({
+        url: `${host}/api/observations?page=1`,
+        responseFormat: 'json',
+        pagination: { parameter: 'page', start: 1, step: 1, maxPages: 3 },
+      }),
+    };
+    const { service, parser, fetchBytes } = setup(1, adaptive);
+    fetchBytes.mockImplementation((url) =>
+      Promise.resolve(
+        url === `${host}/developers`
+          ? page('<title>API documentation</title>', 'text/html')
+          : page(
+              new URL(url).searchParams.get('page') === '1'
+                ? [{ year: 2020, value: 100 }]
+                : terminal,
+            ),
+      ),
+    );
+    const results = await service.discover(
+      [{ sourceUrl: `${host}/developers` }],
+      'USA exports 2020',
+      { structuredIntent: true, adaptiveBudget: { calls: 2 } },
+    );
+    expect(results).toHaveLength(1);
+    expect(results[0].metadata?.paginationComplete).toBe(complete);
+    expect(fetchBytes).toHaveBeenCalledTimes(3);
+    const parsedBytes = parser.parseBuffer.mock.calls[0] as unknown as [
+      string,
+      string,
+      Buffer,
+    ];
+    expect(JSON.parse(parsedBytes[2].toString())).toEqual([
+      { year: 2020, value: 100 },
+    ]);
+  },
+);
+
 afterEach(() => {
   jest.useRealTimers();
   jest.restoreAllMocks();
@@ -49,24 +259,27 @@ it.each(['https://statistics.example.org', 'https://research.example.net'])(
   'follows observed API documentation and HTML export pages on %s',
   async (origin) => {
     const { service, parser, fetchBytes } = setup(4);
-    fetchBytes.mockImplementation(async (url) => {
+    fetchBytes.mockImplementation((url) => {
       if (url === `${origin}/`)
-        return page(
-          '<a href="/reports">Reports</a><a href="/developers">API documentation</a>',
-          'text/html',
+        return Promise.resolve(
+          page(
+            '<a href="/reports">Reports</a><a href="/developers">API documentation</a>',
+            'text/html',
+          ),
         );
       if (url === `${origin}/reports`)
-        return page('<p>Report index</p>', 'text/html');
+        return Promise.resolve(page('<p>Report index</p>', 'text/html'));
       if (url === `${origin}/developers`)
-        return page('<a href="/export">Export observations</a>', 'text/html');
+        return Promise.resolve(
+          page('<a href="/export">Export observations</a>', 'text/html'),
+        );
       if (url === `${origin}/export`)
-        return page(
-          '<a href="/observations.csv">Births 2020 CSV</a>',
-          'text/html',
+        return Promise.resolve(
+          page('<a href="/observations.csv">Births 2020 CSV</a>', 'text/html'),
         );
       if (url === `${origin}/observations.csv`)
-        return page('year,births\n2020,1200', 'text/csv');
-      throw new Error('Unexpected navigation');
+        return Promise.resolve(page('year,births\n2020,1200', 'text/csv'));
+      return Promise.reject(new Error('Unexpected navigation'));
     });
     const results = await service.discover(
       [{ sourceUrl: `${origin}/` }],
@@ -86,46 +299,43 @@ it.each(['https://statistics.example.org', 'https://research.example.net'])(
   },
 );
 
-it(
-  'fetches recognized extensionless endpoints with the download timeout stage and root deadline',
-  async () => {
-    jest.useFakeTimers();
-    jest.setSystemTime(0);
-    const config = new ConfigService({
-      SITE_DISCOVERY_TIMEOUT_MS: 1_000,
-      SITE_DISCOVERY_DOWNLOAD_TIMEOUT_MS: 30_000,
-    });
-    const parser = {
-      parseBuffer: jest.fn().mockResolvedValue({
-        storageType: 'structured',
-        structuredData: [{ year: 2020, births: 1200 }],
-        textContent: '2020,1200',
-        recordCount: 1,
-      }),
-    };
-    const service = new SiteDataDiscoveryService(
-      parser as unknown as DocumentParserService,
-      config,
-    );
-    const fetchBytes = jest
-      .spyOn(service as any, 'fetchBytes')
-      .mockResolvedValue(
-        page('{"data":[{"year":2020,"births":1200}]}', 'application/json'),
-      );
-
-    await service.discover(
-      [{ sourceUrl: `${host}/api/observations` }],
-      'births data 2020',
-      { structuredIntent: true, deadline: 60_000 },
+it('fetches recognized extensionless endpoints with the download timeout stage and root deadline', async () => {
+  jest.useFakeTimers();
+  jest.setSystemTime(0);
+  const config = new ConfigService({
+    SITE_DISCOVERY_TIMEOUT_MS: 1_000,
+    SITE_DISCOVERY_DOWNLOAD_TIMEOUT_MS: 30_000,
+  });
+  const parser = {
+    parseBuffer: jest.fn().mockResolvedValue({
+      storageType: 'structured',
+      structuredData: [{ year: 2020, births: 1200 }],
+      textContent: '2020,1200',
+      recordCount: 1,
+    }),
+  };
+  const service = new SiteDataDiscoveryService(
+    parser as unknown as DocumentParserService,
+    config,
+  );
+  const fetchBytes = jest
+    .spyOn(service as any, 'fetchBytes')
+    .mockResolvedValue(
+      page('{"data":[{"year":2020,"births":1200}]}', 'application/json'),
     );
 
-    const call = fetchBytes.mock.calls.find(
-      ([url]: [string]) => url === `${host}/api/observations`,
-    );
-    expect(call?.[2]).toBe(60_000);
-    expect(call?.[4]).toBe('download');
-  },
-);
+  await service.discover(
+    [{ sourceUrl: `${host}/api/observations` }],
+    'births data 2020',
+    { structuredIntent: true, deadline: 60_000 },
+  );
+
+  const call = fetchBytes.mock.calls.find(
+    ([url]: [string]) => url === `${host}/api/observations`,
+  );
+  expect(call?.[2]).toBe(60_000);
+  expect(call?.[4]).toBe('download');
+});
 
 it('inspects a portal endpoint at the depth boundary without crawling HTML beyond it', async () => {
   const { service, fetchBytes } = setup(3);
@@ -140,10 +350,7 @@ it('inspects a portal endpoint at the depth boundary without crawling HTML beyon
         'text/html',
       );
     if (url === `${host}/api/data`)
-      return page(
-        '<a href="/deeper">More HTML navigation</a>',
-        'text/html',
-      );
+      return page('<a href="/deeper">More HTML navigation</a>', 'text/html');
     throw new Error(`Unexpected navigation: ${url}`);
   });
 
@@ -377,6 +584,37 @@ function page(
   };
 }
 
+type PinnedResponse = {
+  status: number;
+  headers: Headers;
+  buffer: Buffer;
+};
+
+function mockPinnedRequest(
+  service: SiteDataDiscoveryService,
+  respond: (
+    url: URL,
+    headers: Record<string, string>,
+    timeoutMs: number,
+  ) => PinnedResponse | Promise<PinnedResponse>,
+) {
+  return jest
+    .spyOn(
+      service as unknown as {
+        requestPinned: (
+          url: URL,
+          address: { address: string; family: number },
+          headers: Record<string, string>,
+          timeoutMs: number,
+        ) => Promise<PinnedResponse>;
+      },
+      'requestPinned',
+    )
+    .mockImplementation((url, _address, headers, timeoutMs) =>
+      Promise.resolve(respond(url, headers, timeoutMs)),
+    );
+}
+
 it('logs page, script, candidate, download and parse stages without query strings', async () => {
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   const parser = {
@@ -395,22 +633,21 @@ it('logs page, script, candidate, download and parse stages without query string
   const debug = jest
     .spyOn((service as any).logger, 'debug')
     .mockImplementation();
-  jest.spyOn(global, 'fetch').mockImplementation(async (input) => {
-    const url = String(input);
-    if (url.endsWith('/data.csv'))
-      return new Response('year,value\\n2020,12', {
-        headers: { 'content-type': 'text/csv' },
-      });
-    if (url.endsWith('/main.js'))
-      return new Response('const noop = true;', {
-        headers: { 'content-type': 'application/javascript' },
-      });
-    return new Response(
-      '<script src="/main.js"></script><a href="/data.csv">Download</a>',
-      {
-        headers: { 'content-type': 'text/html' },
-      },
-    );
+  mockPinnedRequest(service, (url) => {
+    if (url.pathname.endsWith('/data.csv'))
+      return { status: 200, ...page('year,value\\n2020,12', 'text/csv') };
+    if (url.pathname.endsWith('/main.js'))
+      return {
+        status: 200,
+        ...page('const noop = true;', 'application/javascript'),
+      };
+    return {
+      status: 200,
+      ...page(
+        '<script src="/main.js"></script><a href="/data.csv">Download</a>',
+        'text/html',
+      ),
+    };
   });
   const results = await service.discover(
     [{ sourceUrl: `${host}/?access_token=do-not-log` }],
@@ -918,6 +1155,7 @@ it('bounds API pagination and flags truncation', async () => {
 it('keeps earlier data when pagination fails and reports an incomplete download', async () => {
   const { service, fetchBytes } = setup();
   fetchBytes
+    .mockResolvedValue(undefined)
     .mockResolvedValueOnce(
       page({ data: [{ year: 2020, value: 123 }], next: '?page=2' }),
     )
@@ -1058,13 +1296,12 @@ it('sends the population token only to its official API and rejects redirects to
     parser as unknown as DocumentParserService,
     new ConfigService({ UN_POPULATION_API_TOKEN: 'test-token' }),
   );
-  const fetchMock = jest.spyOn(global, 'fetch').mockImplementation(
-    async () =>
-      new Response(null, {
-        status: 302,
-        headers: { location: 'https://evil.org/api/data' },
-      }),
-  );
+  const requestMock = mockPinnedRequest(service, () => ({
+    status: 302,
+    ...page('', 'text/plain', {
+      location: 'https://evil.org/api/data',
+    }),
+  }));
   const result = await service.discover(
     [
       {
@@ -1075,22 +1312,20 @@ it('sends the population token only to its official API and rejects redirects to
     'mortality1980-2020',
   );
   expect(result).toEqual([]);
-  expect(fetchMock).toHaveBeenCalledTimes(1);
-  expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({
+  expect(requestMock).toHaveBeenCalledTimes(1);
+  expect(requestMock.mock.calls[0][2]).toMatchObject({
     Authorization: 'Bearer test-token',
   });
-  fetchMock
+  requestMock
     .mockClear()
-    .mockResolvedValue(
-      new Response('[]', { headers: { 'content-type': 'application/json' } }),
+    .mockImplementation(() =>
+      Promise.resolve({ status: 200, ...page([], 'application/json') }),
     );
   await service.discover(
     [{ sourceUrl: `${host}/api/data` }],
     'external debt2020',
   );
-  expect(fetchMock.mock.calls[0][1]?.headers).not.toHaveProperty(
-    'Authorization',
-  );
+  expect(requestMock.mock.calls[0][2]).not.toHaveProperty('Authorization');
 });
 
 it('rejects private DNS resolutions before making a request', async () => {
@@ -1101,14 +1336,17 @@ it('rejects private DNS resolutions before making a request', async () => {
     {} as DocumentParserService,
     new ConfigService(),
   );
-  const fetchMock = jest.spyOn(global, 'fetch');
+  const requestMock = mockPinnedRequest(service, () => ({
+    status: 200,
+    ...page([], 'application/json'),
+  }));
   expect(
     await service.discover(
       [{ sourceUrl: `${host}/api/data` }],
       'external debt2020',
     ),
   ).toEqual([]);
-  expect(fetchMock).not.toHaveBeenCalled();
+  expect(requestMock).not.toHaveBeenCalled();
 });
 
 it('does not parse authentication errors as data', async () => {
@@ -1118,9 +1356,10 @@ it('does not parse authentication errors as data', async () => {
     parser as unknown as DocumentParserService,
     new ConfigService(),
   );
-  jest
-    .spyOn(global, 'fetch')
-    .mockResolvedValue(new Response(null, { status: 401 }));
+  mockPinnedRequest(service, () => ({
+    status: 401,
+    ...page('', 'text/plain'),
+  }));
   expect(
     await service.discover(
       [{ sourceUrl: `${host}/api/data` }],
@@ -1137,11 +1376,10 @@ it('limits streaming response bytes even without a content-length header', async
     parser as unknown as DocumentParserService,
     new ConfigService({ SITE_DISCOVERY_MAX_BYTES: 256_000 }),
   );
-  jest.spyOn(global, 'fetch').mockResolvedValue(
-    new Response(Buffer.alloc(256_001), {
-      headers: { 'content-type': 'application/json' },
-    }),
-  );
+  mockPinnedRequest(service, () => ({
+    status: 200,
+    ...page(Buffer.alloc(256_001), 'application/json'),
+  }));
   expect(
     await service.discover(
       [{ sourceUrl: `${host}/api/data` }],
@@ -1154,62 +1392,49 @@ it('limits streaming response bytes even without a content-length header', async
 it('shares file downloads across directories and preserves the caller time limit', async () => {
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   const { service, parser } = setup();
-  const timeout = jest.spyOn(AbortSignal, 'timeout');
-  const fetchMock = jest
-    .spyOn(global, 'fetch')
-    .mockImplementation(async (url) =>
-      String(url).endsWith('.csv')
-        ? new Response('year,value\n2020,1', {
-            headers: { 'content-type': 'text/csv' },
-          })
-        : new Response('<a href="/annual.csv">Annual data</a>', {
-            headers: { 'content-type': 'text/html' },
-          }),
-    );
+  const requestMock = mockPinnedRequest(service, (url) =>
+    url.pathname.endsWith('.csv')
+      ? { status: 200, ...page('year,value\n2020,1', 'text/csv') }
+      : {
+          status: 200,
+          ...page('<a href="/annual.csv">Annual data</a>', 'text/html'),
+        },
+  );
   await service.discover(
     ['a', 'b'].map((dir) => ({ sourceUrl: `${host}/${dir}` })),
     'annual data 2020',
     { structuredIntent: true },
   );
   expect(
-    fetchMock.mock.calls.filter(([url]) => String(url).endsWith('.csv')),
+    requestMock.mock.calls.filter(([url]) => url.pathname.endsWith('.csv')),
   ).toHaveLength(1);
   expect(parser.parseBuffer).toHaveBeenCalledTimes(1);
-  expect(timeout).toHaveBeenCalledWith(120_000);
-  timeout.mockClear();
+  const downloadCall = requestMock.mock.calls.find(([url]) =>
+    url.pathname.endsWith('.csv'),
+  );
+  expect(downloadCall?.[3]).toBeGreaterThan(119_000);
+  expect(downloadCall?.[3]).toBeLessThanOrEqual(120_000);
+  requestMock.mockClear();
   await service.discover(
     [{ sourceUrl: `${host}/other.csv` }],
     'annual data 2020',
     { structuredIntent: true, deadline: Date.now() + 3000 },
   );
-  expect(timeout.mock.calls[0][0]).toBeLessThanOrEqual(3000);
+  expect(requestMock.mock.calls[0][3]).toBeLessThanOrEqual(3000);
 });
 
 it('finishes a response body slower than seven seconds using default download settings', async () => {
   jest.useFakeTimers();
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   const { service, parser } = setup();
-  jest.spyOn(global, 'fetch').mockImplementation(async (_url, options) => {
-    const signal = options?.signal;
-    return new Response(
-      new ReadableStream({
-        start(controller) {
-          const timer = setTimeout(() => {
-            controller.enqueue(new TextEncoder().encode('year,value\n2020,1'));
-            controller.close();
-          }, 8000);
-          signal?.addEventListener(
-            'abort',
-            () => {
-              clearTimeout(timer);
-              controller.error(new Error('aborted'));
-            },
-            { once: true },
-          );
-        },
-      }),
-      { headers: { 'content-type': 'text/csv' } },
-    );
+  mockPinnedRequest(service, (_url, _headers, timeoutMs) => {
+    return new Promise((resolve) => {
+      setTimeout(
+        () =>
+          resolve({ status: 200, ...page('year,value\n2020,1', 'text/csv') }),
+        Math.min(timeoutMs, 8000),
+      );
+    });
   });
   const pending = service.discover(
     [{ sourceUrl: `${host}/slow.csv` }],
@@ -1264,9 +1489,11 @@ const liveWupTest = process.env.RUN_WUP_LIVE_DISCOVERY === '1' ? it : it.skip;
 liveWupTest(
   'discovers and parses the official UN F02 workbook end to end',
   async () => {
-    (lookup as jest.Mock).mockResolvedValue([
-      { address: '8.8.8.8', family: 4 },
-    ]);
+    const realLookup =
+      jest.requireActual<typeof import('node:dns/promises')>(
+        'node:dns/promises',
+      ).lookup;
+    (lookup as jest.Mock).mockImplementation(realLookup);
     const parser = new DocumentParserService({} as never);
     const adaptive = {
       configured: true,

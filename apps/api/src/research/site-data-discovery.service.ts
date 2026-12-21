@@ -5,6 +5,15 @@ import { DocumentParserService } from './document-parser.service';
 import { decodeExternalHtml } from '../common/utils/external-text-quality';
 import type { CreateSourceInput, SourceEntity } from './research.types';
 import { lookup } from 'node:dns/promises';
+import { request as httpRequest, type RequestOptions } from 'node:http';
+import { request as httpsRequest } from 'node:https';
+import { pipeline, type Transform } from 'node:stream';
+import {
+  createGunzip,
+  createInflate,
+  createBrotliDecompress,
+  createZstdDecompress,
+} from 'node:zlib';
 import { publicResearchWebsite } from '../common/utils/external-search-domain';
 import { isPrivateAddress } from './exa-content-hydration.service';
 import {
@@ -333,6 +342,143 @@ export class SiteDataDiscoveryService {
           ...extractLinks(html, current.url),
           ...portalDataLinks(html, resolvedBase),
         ];
+        if (
+          this.adaptiveEnabled &&
+          this.adaptive?.configured &&
+          options.adaptiveBudget &&
+          options.navigationBudget?.calls &&
+          Date.now() < navigationDeadline &&
+          (isInterfaceDocumentation(current.label, current.url) ||
+            isInterfaceDocumentation(title, current.url))
+        ) {
+          options.navigationBudget.calls--;
+          const apiPlan = await this.adaptive
+            .planApiRequest(
+              html,
+              current.url,
+              query,
+              options.context ?? {},
+              navigationDeadline,
+              options.adaptiveBudget,
+            )
+            .catch(() => undefined);
+          if (
+            apiPlan &&
+            this.sameHost(apiPlan.url, hostname) &&
+            options.allowUrl?.(apiPlan.url) !== false &&
+            !candidates.has(apiPlan.url)
+          ) {
+            const accepts =
+              apiPlan.responseFormat === 'csv'
+                ? 'text/csv,application/json'
+                : 'application/json,text/csv';
+            let apiResponse = await this.fetchBytes(
+              apiPlan.url,
+              accepts,
+              deadline,
+              options.allowUrl,
+              'download',
+            );
+            if (
+              apiResponse &&
+              isDeclaredResponse(apiPlan.responseFormat, apiResponse.headers)
+            ) {
+              if (apiPlan.pagination && apiPlan.responseFormat === 'json') {
+                const firstResponse = apiResponse;
+                const allRows: Array<Record<string, unknown>> = [];
+                let totalBytes = apiResponse.buffer.length;
+                let complete = true;
+                for (
+                  let pageIndex = 0;
+                  pageIndex < apiPlan.pagination.maxPages;
+                  pageIndex++
+                ) {
+                  let payload: unknown;
+                  try {
+                    payload = JSON.parse(apiResponse.buffer.toString('utf8'));
+                  } catch {
+                    complete = false;
+                    break;
+                  }
+                  const pageRows = portalJsonRows(payload);
+                  if (!pageRows.length) {
+                    complete =
+                      pageIndex > 0 &&
+                      isExplicitEmptyApiPage(payload) &&
+                      !portalHasMoreRecords(payload, allRows.length);
+                    break;
+                  }
+                  allRows.push(...pageRows);
+                  if (pageIndex + 1 === apiPlan.pagination.maxPages) {
+                    complete = false;
+                    break;
+                  }
+                  const pageUrl = new URL(apiPlan.url);
+                  pageUrl.searchParams.set(
+                    apiPlan.pagination.parameter,
+                    String(
+                      apiPlan.pagination.start +
+                        (pageIndex + 1) * apiPlan.pagination.step,
+                    ),
+                  );
+                  if (
+                    !this.sameHost(pageUrl.toString(), hostname) ||
+                    options.allowUrl?.(pageUrl.toString()) === false ||
+                    Date.now() >= deadline
+                  ) {
+                    complete = false;
+                    break;
+                  }
+                  const nextPage = await this.fetchBytes(
+                    pageUrl.toString(),
+                    'application/json',
+                    deadline,
+                    options.allowUrl,
+                    'pagination',
+                  );
+                  if (
+                    !nextPage ||
+                    !isDeclaredResponse('json', nextPage.headers) ||
+                    (totalBytes += nextPage.buffer.length) > this.maxBytes
+                  ) {
+                    complete = false;
+                    break;
+                  }
+                  apiResponse = nextPage;
+                }
+                if (allRows.length) {
+                  const headers = new Headers(firstResponse.headers);
+                  headers.set(
+                    'x-discovery-pagination-complete',
+                    String(complete),
+                  );
+                  dataResponses.set(apiPlan.url, {
+                    buffer: Buffer.from(JSON.stringify(allRows)),
+                    headers,
+                  });
+                  titles.set(apiPlan.url, title);
+                  candidates.set(apiPlan.url, {
+                    url: apiPlan.url,
+                    label: 'documented API response',
+                    depth: current.depth + 1,
+                  });
+                  if (!complete)
+                    this.logger.debug(
+                      `site discovery api pagination bounded host=${hostname} pages<=${apiPlan.pagination.maxPages}`,
+                    );
+                }
+              } else {
+                dataResponses.set(apiPlan.url, apiResponse);
+                titles.set(apiPlan.url, title);
+                candidates.set(apiPlan.url, {
+                  url: apiPlan.url,
+                  label: 'documented API response',
+                  depth: current.depth + 1,
+                });
+              }
+            }
+          }
+        }
         const hasDataRoute = observedLinks.some(
           (link) =>
             this.sameHost(link.url, hostname) &&
@@ -652,7 +798,11 @@ export class SiteDataDiscoveryService {
             allowUrl,
             'pagination',
           );
-          if (!page || (totalBytes += page.buffer.length) > this.maxBytes) {
+          if (
+            !page ||
+            !isDeclaredResponse('json', page.headers) ||
+            (totalBytes += page.buffer.length) > this.maxBytes
+          ) {
             paginationComplete = false;
             break;
           }
@@ -716,7 +866,10 @@ export class SiteDataDiscoveryService {
           paginationComplete:
             modeled?.rows.length && mimeType.includes('json')
               ? false
-              : paginationComplete,
+              : response.headers.get('x-discovery-pagination-complete') ===
+                  'false'
+                ? false
+                : paginationComplete,
           discoveryLabel: label,
           ...(modeled ? { adaptiveExtraction: modeled.diagnostic } : {}),
         },
@@ -752,24 +905,41 @@ export class SiteDataDiscoveryService {
     };
     try {
       let currentUrl = url;
-      let response: Response | undefined;
+      let response:
+        { status: number; headers: Headers; buffer: Buffer } | undefined;
       for (let redirectCount = 0; redirectCount <= 3; redirectCount += 1) {
         const remainingMs = deadline - Date.now();
         if (remainingMs <= 0) return fail('deadline');
         if (allowUrl?.(currentUrl) === false) return fail('policy_blocked');
         const safe = this.safeUrl(currentUrl);
         if (!safe) return fail('unsafe_url');
-        const addresses = await lookup(safe.hostname, {
-          all: true,
-          verbatim: true,
-        });
+        const requestDeadline =
+          Date.now() +
+          Math.min(
+            stage === 'download' ? this.downloadTimeoutMs : this.timeoutMs,
+            remainingMs,
+          );
+        let dnsTimer: ReturnType<typeof setTimeout> | undefined;
+        const addresses = await Promise.race([
+          lookup(safe.hostname, { all: true, verbatim: true }),
+          new Promise<never>((_resolve, reject) => {
+            dnsTimer = setTimeout(
+              () => reject(new Error('DNS resolution timed out')),
+              Math.max(1, requestDeadline - Date.now()),
+            );
+          }),
+        ]).finally(() => clearTimeout(dnsTimer));
+        const connectionTimeoutMs = requestDeadline - Date.now();
+        if (connectionTimeoutMs <= 0) return fail('deadline');
         if (
           !addresses.length ||
           addresses.some(({ address }) => isPrivateAddress(address))
         )
           return fail('dns_rejected');
-        const next = await fetch(currentUrl, {
-          headers: {
+        const next = await this.requestPinned(
+          safe,
+          addresses,
+          {
             Accept: accept,
             ...(this.populationApiToken &&
             safe.origin === 'https://population.un.org' &&
@@ -777,14 +947,8 @@ export class SiteDataDiscoveryService {
               ? { Authorization: `Bearer ${this.populationApiToken}` }
               : {}),
           },
-          signal: AbortSignal.timeout(
-            Math.min(
-              stage === 'download' ? this.downloadTimeoutMs : this.timeoutMs,
-              remainingMs,
-            ),
-          ),
-          redirect: 'manual',
-        });
+          connectionTimeoutMs,
+        );
         if (next.status < 300 || next.status >= 400) {
           response = next;
           break;
@@ -805,35 +969,14 @@ export class SiteDataDiscoveryService {
         currentUrl = redirected.toString();
       }
       if (!response) return fail('no_response');
-      if (!response.ok) {
+      if (response.status < 200 || response.status >= 300) {
         report('http_error', ` status=${response.status}`);
-        await response.body?.cancel();
         return undefined;
       }
-      const contentLength = Number(response.headers.get('content-length') ?? 0);
-      if (contentLength > this.maxBytes) {
-        await response.body?.cancel();
-        return fail('content_length_limit');
-      }
-      const reader = response.body?.getReader();
-      if (!reader) return fail('empty_body');
-      const chunks: Buffer[] = [];
-      let bytes = 0;
-      try {
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          bytes += value.length;
-          if (bytes > this.maxBytes) {
-            await reader.cancel();
-            return fail('body_size_limit');
-          }
-          chunks.push(Buffer.from(value));
-        }
-      } finally {
-        reader.releaseLock();
-      }
-      const buffer = Buffer.concat(chunks);
+      if (response.buffer.length > this.maxBytes)
+        return fail('body_size_limit');
+      if (!response.buffer.length) return fail('empty_body');
+      const buffer = response.buffer;
       report(
         'ok',
         ` status=${response.status} bytes=${buffer.length} mime=${(response.headers.get('content-type') ?? 'unknown').slice(0, 80)}`,
@@ -842,6 +985,145 @@ export class SiteDataDiscoveryService {
     } catch (error) {
       return fail(this.errorName(error));
     }
+  }
+
+  private requestPinned(
+    url: URL,
+    addresses:
+      | { address: string; family: number }
+      | { address: string; family: number }[],
+    headers: Record<string, string>,
+    timeoutMs: number,
+  ): Promise<{ status: number; headers: Headers; buffer: Buffer }> {
+    const candidates = Array.isArray(addresses) ? addresses : [addresses];
+    const pinnedLookup: NonNullable<RequestOptions['lookup']> = (
+      _hostname,
+      options,
+      callback,
+    ) => {
+      if (options.all)
+        callback(
+          null,
+          candidates.map(({ address, family }) => ({ address, family })),
+        );
+      else callback(null, candidates[0].address, candidates[0].family);
+    };
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const decoders: Transform[] = [];
+      const failRequest = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        for (const decoder of decoders) decoder.destroy();
+        request.destroy(error);
+        reject(error);
+      };
+      const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(
+        url,
+        {
+          headers: {
+            'Accept-Encoding': 'gzip, deflate, br, zstd',
+            'User-Agent': 'ResearchDataFetcher/1.0',
+            ...headers,
+          },
+          // A fresh socket must use these validated addresses, never a pooled one.
+          agent: false,
+          autoSelectFamily: candidates.length > 1,
+          lookup: pinnedLookup,
+          ...(url.protocol === 'https:'
+            ? { servername: url.hostname, rejectUnauthorized: true }
+            : {}),
+          signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
+        } as RequestOptions & { autoSelectFamily?: boolean },
+        (response) => {
+          response.on('error', failRequest);
+          response.on('aborted', () =>
+            failRequest(new Error('response aborted')),
+          );
+          response.on('close', () => {
+            if (!response.complete)
+              failRequest(new Error('response closed before completion'));
+          });
+          const responseHeaders = new Headers();
+          for (let index = 0; index < response.rawHeaders.length; index += 2)
+            responseHeaders.append(
+              response.rawHeaders[index],
+              response.rawHeaders[index + 1],
+            );
+          const status = response.statusCode ?? 0;
+          if (status < 200 || status >= 300) {
+            settled = true;
+            resolve({
+              status,
+              headers: responseHeaders,
+              buffer: Buffer.alloc(0),
+            });
+            response.destroy();
+            return;
+          }
+          const declaredBytes = Number(
+            responseHeaders.get('content-length') ?? 0,
+          );
+          if (declaredBytes > this.maxBytes) {
+            failRequest(new Error('response byte limit exceeded'));
+            return;
+          }
+          const encodings = (responseHeaders.get('content-encoding') ?? '')
+            .split(',')
+            .map((value) => value.trim().toLowerCase())
+            .filter(Boolean);
+          for (const encoding of encodings.reverse()) {
+            if (encoding === 'identity') continue;
+            if (encoding === 'gzip' || encoding === 'x-gzip')
+              decoders.push(createGunzip());
+            else if (encoding === 'deflate') decoders.push(createInflate());
+            else if (encoding === 'br') decoders.push(createBrotliDecompress());
+            else if (encoding === 'zstd') decoders.push(createZstdDecompress());
+            else {
+              failRequest(new Error('unsupported response encoding'));
+              return;
+            }
+          }
+          const body = decoders.at(-1) ?? response;
+          const chunks: Buffer[] = [];
+          let bytes = 0;
+          let wireBytes = 0;
+          response.on('data', (chunk: Buffer) => {
+            wireBytes += chunk.length;
+            if (wireBytes > this.maxBytes)
+              failRequest(new Error('response byte limit exceeded'));
+          });
+          body.on('data', (chunk: Buffer) => {
+            if (settled) return;
+            bytes += chunk.length;
+            if (bytes > this.maxBytes) {
+              failRequest(new Error('response byte limit exceeded'));
+              return;
+            }
+            chunks.push(chunk);
+          });
+          body.on('end', () => {
+            if (settled) return;
+            settled = true;
+            resolve({
+              status,
+              headers: responseHeaders,
+              buffer: Buffer.concat(chunks),
+            });
+          });
+          if (decoders.length)
+            pipeline(
+              response,
+              ...(decoders as [Transform, ...Transform[]]),
+              (error) => {
+                if (error) failRequest(error);
+              },
+            );
+        },
+      );
+      request.on('error', failRequest);
+      request.end();
+    });
   }
 
   private safeUrl(value: string): URL | undefined {
@@ -1026,6 +1308,46 @@ function isHtml(contentType: string) {
 
 function isDataContentType(value: string) {
   return /json|csv|spreadsheet|excel/i.test(value);
+}
+
+function isDeclaredResponse(
+  format: 'json' | 'csv' | 'unknown',
+  headers: Headers,
+) {
+  const mime = headers.get('content-type') ?? '';
+  if (/html|xhtml|problem\+json/i.test(mime)) return false;
+  if (format === 'json') return /json/i.test(mime);
+  if (format === 'csv') return /csv|spreadsheet|excel/i.test(mime);
+  return isDataContentType(mime);
+}
+
+/** No recognized observations does not by itself prove pagination has ended. */
+function isExplicitEmptyApiPage(payload: unknown, depth = 0): boolean {
+  if (Array.isArray(payload)) return payload.length === 0;
+  if (!payload || typeof payload !== 'object' || depth >= 8) return false;
+  const object = payload as Record<string, unknown>;
+  if (
+    (object.error != null && object.error !== false && object.error !== '') ||
+    (object.errors != null &&
+      !(Array.isArray(object.errors) && object.errors.length === 0)) ||
+    object.success === false ||
+    (typeof object.status === 'number' && object.status >= 400)
+  )
+    return false;
+  const envelopes = [
+    'data',
+    'results',
+    'records',
+    'observations',
+    'items',
+    'rows',
+    'payload',
+    'response',
+  ].filter((key) => Object.hasOwn(object, key));
+  return (
+    envelopes.length > 0 &&
+    envelopes.every((key) => isExplicitEmptyApiPage(object[key], depth + 1))
+  );
 }
 
 function stripHtml(value: string) {
