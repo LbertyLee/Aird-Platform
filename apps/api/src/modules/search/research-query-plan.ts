@@ -15,6 +15,7 @@ import { metricTranslationKey } from './research-metric-aliases';
 export type ResearchQueryPlan = {
   entityGroups?: SemanticResolution['entityGroups'];
   discovery?: SemanticResolution['discovery'];
+  translations?: Array<{ zh: string; en: string }>;
   originalQuery: string;
   searchQuery: string;
   entities: string[];
@@ -150,6 +151,7 @@ export function buildResearchQueryPlan(input: {
   return {
     entityGroups: input.resolution.entityGroups,
     discovery: input.resolution.discovery,
+    translations: input.resolution.sourcePlan?.translations,
     originalQuery: input.originalQuery.trim(),
     searchQuery,
     entities,

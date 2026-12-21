@@ -57,6 +57,21 @@ const numeric = (value: unknown) =>
       /^[+-]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d+)?%?$/.test(
         value.normalize('NFKC').trim(),
       );
+const unitIsAmbiguous = (row: Record<string, unknown>) =>
+  row.unitAmbiguous === true ||
+  text(row, 'unitAmbiguous').toLowerCase() === 'true';
+const metricKey = (
+  term: string,
+  translations?: Array<{ zh: string; en: string }>,
+) => {
+  const normalized = metricTranslationKey(term);
+  const pair = translations?.find(
+    (item) =>
+      metricTranslationKey(item.zh) === normalized ||
+      metricTranslationKey(item.en) === normalized,
+  );
+  return pair ? metricTranslationKey(pair.zh) : normalized;
+};
 
 /** Scope downloaded tables and cached observations before they enter evidence. */
 export function selectScopedRows(
@@ -67,15 +82,15 @@ export function selectScopedRows(
   const regionTerms = plan.regions?.length ? plan.regions : plan.entities;
   const regions = new Set(regionTerms.map(researchEntityKey));
   const metrics = new Set(
-    [...plan.metrics, ...plan.preferredIndicatorCodes].map(
-      metricTranslationKey,
+    [...plan.metrics, ...plan.preferredIndicatorCodes].map((metric) =>
+      metricKey(metric, plan.translations),
     ),
   );
   const periods = new Set(plan.periods);
   const year = (value: unknown) =>
     /^((?:19|20|21)\d{2})年?$/.exec(String(value ?? '').trim())?.[1];
   const matchesMetric = (label: string) => {
-    if (metrics.has(metricTranslationKey(label))) return true;
+    if (metrics.has(metricKey(label, plan.translations))) return true;
     const parts = /^(.*?)\s*\(([^()]+)\)$/.exec(label.normalize('NFKC'));
     if (!parts) return false;
     const unit = normalizeUnit(parts[2]);
@@ -91,7 +106,8 @@ export function selectScopedRows(
     const values = row as Record<string, unknown>;
     if (
       values.verification === 'pending_review' ||
-      values.verification === 'conflict'
+      values.verification === 'conflict' ||
+      unitIsAmbiguous(values)
     )
       return [];
     if (!regions.size && !metrics.size && !periods.size) return [values];
@@ -115,7 +131,7 @@ export function selectScopedRows(
     const explicitPeriod = periodFields
       .map((key) => year(values[key]))
       .find(Boolean);
-    const end = year(values.endTime);
+    const end = text(values, 'endTime');
     if (
       explicitPeriod &&
       ((end && end !== explicitPeriod) ||
@@ -125,6 +141,7 @@ export function selectScopedRows(
     const scalar = valueFields.find((key) => numeric(values[key]));
     if (
       scalar &&
+      !unitIsAmbiguous(values) &&
       (!metrics.size || metricMatches) &&
       (!periods.size || explicitPeriod)
     ) {
@@ -222,7 +239,7 @@ export function scopeStructuredSource(
 
 /** Check each requested entity, year and metric against scoped numeric rows. */
 export function checkStructuredCoverage(
-  sources: SourceEntity[],
+  sources: Pick<SourceEntity, 'storageType' | 'structuredData'>[],
   plan: ResearchQueryPlan,
 ) {
   const entities = new Map<string, string>();
@@ -233,7 +250,7 @@ export function checkStructuredCoverage(
   }
   const metrics = new Map<string, string>();
   for (const metric of plan.metrics) {
-    const key = metricTranslationKey(metric);
+    const key = metricKey(metric, plan.translations);
     if (key && !metrics.has(key)) metrics.set(key, metric);
   }
   const periods = [...new Set(plan.periods)].sort();
@@ -258,14 +275,21 @@ export function checkStructuredCoverage(
         text(row, 'startTime') ||
         periodFields.map((field) => text(row, field)).find(Boolean);
       const end = text(row, 'endTime') || start;
-      if (
-        !start ||
-        start !== end ||
-        !valueFields.some((field) => numeric(row[field]))
-      )
-        continue;
+      if (!start || start !== end) continue;
+      // Scoped wide rows retain the requested metric as the original column name.
+      // The initial scoping pass already validated the complete source row,
+      // including endTime and unit constraints; do not re-project it here.
+      const field = text(row, '__originalField');
+      if (field && numeric(row[field])) {
+        const metric = metricKey(field, plan.translations);
+        if (metrics.has(metric))
+          observed.add(
+            observationKey(entity, metric, start.replace(/年$/, '')),
+          );
+      }
+      if (!valueFields.some((field) => numeric(row[field]))) continue;
       for (const field of metricFields) {
-        const metric = metricTranslationKey(text(row, field));
+        const metric = metricKey(text(row, field), plan.translations);
         if (metrics.has(metric))
           observed.add(
             observationKey(entity, metric, start.replace(/年$/, '')),

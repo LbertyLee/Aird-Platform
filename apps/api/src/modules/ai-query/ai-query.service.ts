@@ -36,7 +36,7 @@ import {
   publicResearchPageUrl,
   externalSearchDomain,
 } from '../../common/utils/external-search-domain';
-import type { ExaResult } from '../../research/research.types';
+import type { CreateSourceInput, ExaResult } from '../../research/research.types';
 import {
   attachRelevanceMetadata,
   buildRelevanceMatcher,
@@ -53,6 +53,11 @@ import {
 } from '../search/research-query-plan';
 import { ResearchPlanningGraphService } from '../search/research-planning-graph.service';
 import { runResearchRetrievalGraph } from '../search/research-retrieval-graph';
+import {
+  evaluateStructuredResearch,
+  withDiscoveryFeedback,
+  type DiscoveryOutcome,
+} from '../search/structured-research-evaluation';
 import { recentYearRangeForQueries } from '../../common/utils/recent-years';
 import { WorldBankDataService } from '../../research/world-bank-data.service';
 import { InternationalDataApiService } from '../../research/international-data-api.service';
@@ -657,6 +662,7 @@ export class AiQueryService {
         }),
       );
       const visitedDownloads = new Set<string>();
+      let discoveryOutcome: DiscoveryOutcome | undefined;
       const evaluations = new Map<string, ResearchEvaluation>();
       const retrieval = await runResearchRetrievalGraph({
         initialPlan:
@@ -740,6 +746,7 @@ export class AiQueryService {
           };
         },
         retrieve: async (currentPlan) => {
+          discoveryOutcome = undefined;
           await reportResearchProgress({
             stage: 'searching',
             message: officialRequested
@@ -921,7 +928,7 @@ export class AiQueryService {
                     },
                   },
                 )
-                .catch((error: unknown) => {
+                .catch((error: unknown): CreateSourceInput[] => {
                   this.logger.warn(
                     `Site data discovery failed: ${error instanceof Error ? error.message : String(error)}`,
                   );
@@ -948,6 +955,15 @@ export class AiQueryService {
                   },
                 ];
               });
+              discoveryOutcome = {
+                targets: targets.length,
+                parsedFiles: files.filter(
+                  (file) =>
+                    file.storageType === 'structured' &&
+                    (file.recordCount ?? 0) > 0,
+                ).length,
+                matchedFiles: structuredResults.length,
+              };
               this.logger.log(
                 `Site data discovery completed files=${files.length} matchedFiles=${structuredResults.length} matchedRows=${matchedRows}`,
               );
@@ -961,6 +977,17 @@ export class AiQueryService {
           return summary;
         },
         evaluate: async (summary) => {
+          const assessObservations = (evaluation: ResearchEvaluation | null) =>
+            structuredIntent
+              ? withDiscoveryFeedback(
+                  evaluateStructuredResearch(
+                    summary.results.flatMap((group) => group.results),
+                    plan,
+                    evaluation,
+                  ),
+                  discoveryOutcome,
+                )
+              : evaluation;
           const candidates = summary.results
             .flatMap((group) => group.results)
             .filter(
@@ -993,9 +1020,9 @@ export class AiQueryService {
               coveredNeeds: [],
               evidenceUrls: [],
             };
-            return officialRequested
-              ? official.evaluate(noEvidence)!
-              : noEvidence;
+            return assessObservations(
+              officialRequested ? official.evaluate(noEvidence)! : noEvidence,
+            );
           }
           const evidence = unique.slice(0, 20).map((item) => ({
             url: item.url,
@@ -1018,7 +1045,9 @@ export class AiQueryService {
               /* Official coverage can still identify gaps without an LLM. */
             }
           }
-          return officialRequested ? official.evaluate(model) : model;
+          return assessObservations(
+            officialRequested ? official.evaluate(model) : model,
+          );
         },
       });
       const configuredSearch = retrieval.summary;

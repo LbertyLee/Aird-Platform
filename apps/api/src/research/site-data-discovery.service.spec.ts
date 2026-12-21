@@ -45,6 +45,154 @@ afterEach(() => {
   jest.restoreAllMocks();
 });
 
+it.each(['https://statistics.example.org', 'https://research.example.net'])(
+  'follows observed API documentation and HTML export pages on %s',
+  async (origin) => {
+    const { service, parser, fetchBytes } = setup(4);
+    fetchBytes.mockImplementation(async (url) => {
+      if (url === `${origin}/`)
+        return page(
+          '<a href="/reports">Reports</a><a href="/developers">API documentation</a>',
+          'text/html',
+        );
+      if (url === `${origin}/reports`)
+        return page('<p>Report index</p>', 'text/html');
+      if (url === `${origin}/developers`)
+        return page('<a href="/export">Export observations</a>', 'text/html');
+      if (url === `${origin}/export`)
+        return page(
+          '<a href="/observations.csv">Births 2020 CSV</a>',
+          'text/html',
+        );
+      if (url === `${origin}/observations.csv`)
+        return page('year,births\n2020,1200', 'text/csv');
+      throw new Error('Unexpected navigation');
+    });
+    const results = await service.discover(
+      [{ sourceUrl: `${origin}/` }],
+      'births 2020 data',
+    );
+    expect(results.map((result) => result.sourceUrl)).toEqual([
+      `${origin}/observations.csv`,
+    ]);
+    expect(parser.parseBuffer).toHaveBeenCalledTimes(1);
+    expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+      `${origin}/`,
+      `${origin}/developers`,
+      `${origin}/reports`,
+      `${origin}/export`,
+      `${origin}/observations.csv`,
+    ]);
+  },
+);
+
+it(
+  'fetches recognized extensionless endpoints with the download timeout stage and root deadline',
+  async () => {
+    jest.useFakeTimers();
+    jest.setSystemTime(0);
+    const config = new ConfigService({
+      SITE_DISCOVERY_TIMEOUT_MS: 1_000,
+      SITE_DISCOVERY_DOWNLOAD_TIMEOUT_MS: 30_000,
+    });
+    const parser = {
+      parseBuffer: jest.fn().mockResolvedValue({
+        storageType: 'structured',
+        structuredData: [{ year: 2020, births: 1200 }],
+        textContent: '2020,1200',
+        recordCount: 1,
+      }),
+    };
+    const service = new SiteDataDiscoveryService(
+      parser as unknown as DocumentParserService,
+      config,
+    );
+    const fetchBytes = jest
+      .spyOn(service as any, 'fetchBytes')
+      .mockResolvedValue(
+        page('{"data":[{"year":2020,"births":1200}]}', 'application/json'),
+      );
+
+    await service.discover(
+      [{ sourceUrl: `${host}/api/observations` }],
+      'births data 2020',
+      { structuredIntent: true, deadline: 60_000 },
+    );
+
+    const call = fetchBytes.mock.calls.find(
+      ([url]: [string]) => url === `${host}/api/observations`,
+    );
+    expect(call?.[2]).toBe(60_000);
+    expect(call?.[4]).toBe('download');
+  },
+);
+
+it('inspects a portal endpoint at the depth boundary without crawling HTML beyond it', async () => {
+  const { service, fetchBytes } = setup(3);
+  fetchBytes.mockImplementation(async (url) => {
+    if (url === `${host}/`)
+      return page('<a href="/datasets">Datasets</a>', 'text/html');
+    if (url === `${host}/datasets`)
+      return page('<a href="/developers">API documentation</a>', 'text/html');
+    if (url === `${host}/developers`)
+      return page(
+        '<a href="/api/data">Observations API</a><a href="/api/blocked">Blocked API</a>',
+        'text/html',
+      );
+    if (url === `${host}/api/data`)
+      return page(
+        '<a href="/deeper">More HTML navigation</a>',
+        'text/html',
+      );
+    throw new Error(`Unexpected navigation: ${url}`);
+  });
+
+  await service.discover([{ sourceUrl: `${host}/` }], 'births data 2020', {
+    structuredIntent: true,
+    allowUrl: (url) => !url.endsWith('/api/blocked'),
+  });
+
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+    `${host}/`,
+    `${host}/datasets`,
+    `${host}/developers`,
+    `${host}/api/data`,
+  ]);
+  const call = (
+    fetchBytes.mock.calls as unknown as Array<
+      [string, string, number, unknown, string]
+    >
+  ).find(([url]) => url === `${host}/api/data`);
+  expect(call?.[4]).toBe('download');
+});
+
+it.each([
+  ['application/json', '{"data":[{"year":2020,"births":1200}]}'],
+  ['text/csv', 'year,births\n2020,1200'],
+])(
+  'reuses an observed extensionless %s response without downloading twice',
+  async (mime, body) => {
+    const { service, fetchBytes } = setup();
+    fetchBytes.mockImplementation(async (url) =>
+      url === `${host}/`
+        ? page('<a href="/api/observations">Observations API</a>', 'text/html')
+        : page(body, mime),
+    );
+    const results = await service.discover(
+      [{ sourceUrl: `${host}/` }],
+      'births 2020 data',
+    );
+    expect(results.map((result) => result.sourceUrl)).toEqual([
+      `${host}/api/observations`,
+    ]);
+    expect(
+      fetchBytes.mock.calls.filter(
+        ([url]) => url === `${host}/api/observations`,
+      ),
+    ).toHaveLength(1);
+  },
+);
+
 it('overlaps independent directory requests and preserves ranked files and limits', async () => {
   jest.useFakeTimers();
   const { service, fetchBytes } = setup();

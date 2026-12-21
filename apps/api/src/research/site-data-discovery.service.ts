@@ -195,6 +195,10 @@ export class SiteDataDiscoveryService {
     ];
     const visited = new Set<string>();
     const candidates = new Map<string, CrawlLink>();
+    const dataResponses = new Map<
+      string,
+      { buffer: Buffer; headers: Headers }
+    >();
     const scripts = new Map<string, string>();
     const titles = new Map<string, string>();
     const inlineSources: CreateSourceInput[] = [];
@@ -282,7 +286,7 @@ export class SiteDataDiscoveryService {
           options.allowUrl?.(normalized) === false
         )
           continue;
-        if (isStructuredUrl(normalized) || isPortalEndpoint(normalized)) {
+        if (isStructuredUrl(normalized)) {
           candidates.set(normalized, current);
           continue;
         }
@@ -293,10 +297,10 @@ export class SiteDataDiscoveryService {
         batch.map((current) =>
           this.fetchBytes(
             current.url,
-            'text/html,application/xhtml+xml',
-            navigationDeadline,
+            'text/html,application/xhtml+xml,application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            isPortalEndpoint(current.url) ? deadline : navigationDeadline,
             options.allowUrl,
-            'page',
+            isPortalEndpoint(current.url) ? 'download' : 'page',
           ),
         ),
       );
@@ -306,8 +310,13 @@ export class SiteDataDiscoveryService {
         const contentType = response.headers.get('content-type') ?? '';
         const current = batch[index];
         // Extensionless API/download responses must be parsed according to MIME.
-        if (isDataContentType(contentType)) {
+        if (
+          isDataContentType(contentType) ||
+          (/octet-stream/i.test(contentType) &&
+            isStructuredUrl(downloadFileName(current.url, response.headers)))
+        ) {
           candidates.set(current.url, current);
+          dataResponses.set(current.url, response);
           continue;
         }
         if (!isHtml(contentType)) continue;
@@ -329,6 +338,8 @@ export class SiteDataDiscoveryService {
             this.sameHost(link.url, hostname) &&
             options.allowUrl?.(link.url) !== false &&
             (isStructuredUrl(link.url) ||
+              isPortalEndpoint(link.url) ||
+              isInterfaceDocumentation(link.label, link.url) ||
               isDataCatalogue(link.label, link.url)),
         );
         let modeled: AdaptiveExtraction | undefined;
@@ -422,11 +433,7 @@ export class SiteDataDiscoveryService {
             depth: current.depth + 1,
             modelSelected: modelLinks.has(link.url),
           };
-          if (
-            isStructuredUrl(link.url) ||
-            isPortalEndpoint(link.url) ||
-            /portal data/.test(link.label)
-          ) {
+          if (isStructuredUrl(link.url)) {
             if (!candidates.has(link.url) || item.modelSelected)
               candidates.set(link.url, item);
             continue;
@@ -434,16 +441,27 @@ export class SiteDataDiscoveryService {
           if (
             item.depth <= this.maxDepth &&
             (modelLinks.has(link.url) ||
+              isPortalEndpoint(link.url) ||
+              /portal data/.test(link.label) ||
               isNavigationLink(item.label, link.url) ||
               discoveryRelevance(query, item.label, link.url, options.context) >
                 0)
-          )
+          ) {
             queue.push(item);
+          } else if (
+            item.depth > this.maxDepth &&
+            (isPortalEndpoint(link.url) || /portal data/.test(link.label))
+          ) {
+            // At the crawl boundary, allow only explicit data endpoints as
+            // bounded downloads. Their responses are inspected but never crawled.
+            if (!candidates.has(link.url) || item.modelSelected)
+              candidates.set(link.url, item);
+          }
         }
       }
       // Inspect SPA bundles before crawling unrelated navigation links. Many
       // data portals expose their real catalogue only in these static bundles.
-      if (await inspectScripts()) break;
+      await inspectScripts();
     }
     // Also inspect scripts found on later pages if the root had no concrete files.
     await inspectScripts();
@@ -528,6 +546,7 @@ export class SiteDataDiscoveryService {
             options.context,
             options.adaptiveBudget,
             titles.get(candidate.url),
+            dataResponses.get(candidate.url),
           );
           sharedDownloads.set(candidate.url, pending);
           return pending;
@@ -563,14 +582,17 @@ export class SiteDataDiscoveryService {
     context?: DataDiscoveryContext,
     budget?: AdaptiveBudget,
     sourceTitle?: string,
+    observedResponse?: { buffer: Buffer; headers: Headers },
   ): Promise<CreateSourceInput | undefined> {
-    const response = await this.fetchBytes(
-      url,
-      'application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel',
-      deadline,
-      allowUrl,
-      'download',
-    );
+    const response =
+      observedResponse ??
+      (await this.fetchBytes(
+        url,
+        'application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel',
+        deadline,
+        allowUrl,
+        'download',
+      ));
     if (!response) return undefined;
     const parseStartedAt = Date.now();
     try {
@@ -942,20 +964,32 @@ function isDataCatalogue(label: string, url: string) {
   );
 }
 
+function isInterfaceDocumentation(label: string, url: string) {
+  return /\b(?:api|openapi|swagger|developer|developers|odata)\b|接口文档|开发者|数据接口/i.test(
+    `${label} ${url}`,
+  );
+}
+
 function navigationScore(
   link: CrawlLink,
   query: string,
   context?: DataDiscoveryContext,
 ) {
   return (
-    (isDataCatalogue(link.label, link.url) ? 100 : 0) +
-    discoveryRelevance(query, link.label, link.url, context)
+    (isDataCatalogue(link.label, link.url) ||
+    isInterfaceDocumentation(link.label, link.url) ||
+    isPortalEndpoint(link.url)
+      ? 100
+      : 0) + discoveryRelevance(query, link.label, link.url, context)
   );
 }
 
 function isNavigationLink(label: string, url: string) {
-  return /download|data|dataset|indicator|database|catalog|statistics|report|publication|下载|数据|指标|数据库|统计|报告/i.test(
-    `${label} ${url}`,
+  return (
+    isInterfaceDocumentation(label, url) ||
+    /download|data|dataset|indicator|database|catalog|statistics|report|publication|下载|数据|指标|数据库|统计|报告/i.test(
+      `${label} ${url}`,
+    )
   );
 }
 

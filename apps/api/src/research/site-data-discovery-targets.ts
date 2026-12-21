@@ -64,6 +64,15 @@ export function siteDataDiscoveryTargets(
       return false;
     }
   };
+  const isInterface = (value: string) => {
+    try {
+      return /\/(?:api|openapi|swagger|developers?|odata)(?:[/.]|$)/i.test(
+        new URL(value).pathname,
+      );
+    } catch {
+      return false;
+    }
+  };
   const observedPages = [...plannedPages, ...searchPages];
   const hasCatalogueUnder = (directory: string) =>
     observedPages.some((page) => isCatalogue(page) && isUnder(page, directory));
@@ -73,18 +82,23 @@ export function siteDataDiscoveryTargets(
   const unscopedPlannedPages = plannedPages.filter(
     (page) => !isCatalogue(page) && !hasCatalogueUnder(page),
   );
-  // Use observed URLs first, then probe a small fixed set of conventional
-  // catalogue routes under topical directories. Candidates are same-site and
-  // bounded; the crawler must validate them before treating anything as data.
+  // Observed URLs are evidence of a real site entry point. Give them the
+  // crawl budget before probing conventional routes, because a guessed
+  // `/download` page can return HTTP 200 while containing unrelated HTML.
+  // Direct files remain first; catalogue/topic/page URLs are then inspected so
+  // the crawler can discover the site's actual CSV, Excel, JSON, or API link.
+  // Conventional routes are a bounded fallback only after observed evidence.
   const candidates = [
     ...directDownloads,
+    ...plannedPages.filter(isInterface),
+    ...searchPages.filter(isInterface),
     ...plannedPages.filter(isCatalogue),
     ...searchPages.filter(isCatalogue),
-    ...missingCatalogueDirs.flatMap(conventionalCatalogueRoutes),
-    ...documentDirectories,
     ...plannedPages,
-    ...unscopedPlannedPages.flatMap(conventionalCatalogueRoutes),
     ...searchPages,
+    ...missingCatalogueDirs.flatMap(conventionalCatalogueRoutes),
+    ...unscopedPlannedPages.flatMap(conventionalCatalogueRoutes),
+    ...documentDirectories,
   ];
   const targets: string[] = [];
   const seen = new Set<string>();
