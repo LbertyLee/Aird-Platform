@@ -919,7 +919,10 @@ export class SiteDataDiscoveryService {
               query,
               context ?? {},
               deadline,
-              { calls: 2 },
+              // Complex workbooks may require an inspect round before the
+              // final declarative series plan. Keep this budget independent
+              // from navigation calls so a catalogue crawl cannot consume it.
+              { calls: 5 },
               sourceTitle,
             )
             .catch(() => undefined);
@@ -933,7 +936,7 @@ export class SiteDataDiscoveryService {
           // retained only as diagnostic context and is never published.
         } else {
           this.logger.log(
-            `site discovery extraction stage=unresolved host=${this.safeUrl(url)?.hostname ?? 'invalid'} file=${filename.slice(0, 120)} reason=ai_layout_unresolved fallbackRecords=${parsedFallback.recordCount}`,
+            `site discovery extraction stage=unresolved host=${this.safeUrl(url)?.hostname ?? 'invalid'} file=${filename.slice(0, 120)} reason=ai_layout_unresolved fallbackRecords=${parsedFallback.recordCount} diagnostic=${JSON.stringify(modeled?.diagnostic ?? { status: 'unavailable', reason: 'no_model_result' })}`,
           );
           return {
             title: filename,
