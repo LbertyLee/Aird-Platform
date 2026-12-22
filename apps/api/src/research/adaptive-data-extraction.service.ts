@@ -225,9 +225,10 @@ export class AdaptiveDataExtractionService {
           code,
           name,
         ]),
-        ...(context.metricCodes ?? []).flatMap(({ code, label }) => [
+        ...(context.metricCodes ?? []).flatMap(({ code, label, aliases }) => [
           code,
           label,
+          ...(aliases ?? []),
         ]),
       ]);
       for (const parameter of parsed.data.params) {
@@ -729,11 +730,10 @@ export function executeDataPlan(
           metricTranslationKey(zh) === labelKey ||
           metricTranslationKey(en) === labelKey,
       );
-    const labels = translation
-      ? [translation.zh, translation.en]
-      : metric
-        ? [metric.label]
-        : [];
+    const labels = [
+      ...(translation ? [translation.zh, translation.en] : []),
+      ...(metric ? [metric.label, ...(metric.aliases ?? [])] : []),
+    ].filter((label, index, all) => label && all.indexOf(label) === index);
     if (!validMetricHeaders(grid, series, labels)) {
       errors.push(
         `指标 ${series.metricCode} 的表头与 valueIndex=${series.valueIndex} 不符，请在 metricRefs 中依次引用同组的上层和末级表头，核对总计与分项：${series.metricRef}`,

@@ -1485,11 +1485,28 @@ function hasValidatedAnnualSeries(
   if (!rows?.length) return false;
   const requestedPeriods = new Set(context?.periods ?? []);
   let matchedPeriods = 0;
+  const fieldValue = (row: Record<string, unknown>, names: string[]) => {
+    const wanted = new Set(names.map((name) => name.toLowerCase()));
+    const entry = Object.entries(row).find(([key]) =>
+      wanted.has(key.normalize('NFKC').toLowerCase()),
+    );
+    return entry?.[1];
+  };
   for (const row of rows) {
-    const period = String(row.year ?? row.period ?? row.年份 ?? '')
+    const period = String(
+      fieldValue(row, ['year', 'period', '年份', '年度']) ?? '',
+    )
       .trim()
       .replace(/年$/, '');
-    const value = row.value ?? row.metric_value ?? row.dataValue ?? row.数值;
+    const value = fieldValue(row, [
+      'value',
+      'metric_value',
+      'dataValue',
+      '数值',
+      'amount',
+      'obs_value',
+      'observation_value',
+    ]);
     if (!/^\d{4}$/.test(period) || !isFiniteNumeric(value)) continue;
     if (!requestedPeriods.size || requestedPeriods.has(period))
       matchedPeriods++;

@@ -11,7 +11,13 @@ export type DataDiscoveryContext = {
   intent?: string;
   /** Equivalent terms already produced by research planning. */
   terms?: string[];
-  metricCodes?: Array<{ code: string; label: string; unit?: string }>;
+  metricCodes?: Array<{
+    code: string;
+    label: string;
+    /** Other source-language labels the model may use for the same metric. */
+    aliases?: string[];
+    unit?: string;
+  }>;
   entityCodes?: Array<{ code: string; name: string }>;
   allowYearEndStock?: boolean;
 };

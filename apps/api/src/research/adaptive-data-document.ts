@@ -315,7 +315,17 @@ export function documentPlanningPacket(
       row.some((value) => periods.includes(value.trim())) ? [index] : [],
     );
     const periodBoundaries = periodRows.length
-      ? [periodRows[0], periodRows[periodRows.length - 1]]
+      ? [
+          // Wide workbooks commonly place multi-level headers immediately
+          // above the first requested annual row. Include that header window
+          // so the model can distinguish Total, Goods and Services columns.
+          ...Array.from(
+            { length: 4 },
+            (_, offset) => periodRows[0] - 1 - offset,
+          ),
+          periodRows[0],
+          periodRows[periodRows.length - 1],
+        ]
       : [];
     const priorityRows = grid.rows
       .map((row, index) => ({

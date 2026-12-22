@@ -78,6 +78,7 @@ import {
 } from '../../research/site-data-discovery.service';
 import { siteDataDiscoveryTargets } from '../../research/site-data-discovery-targets';
 import { bilingualResearchTerms } from '../search/research-bilingual-terms';
+import { metricTranslationKey } from '../search/research-metric-aliases';
 import { countryCode } from '../../common/utils/query-countries';
 
 function formatOfficialRows(rows: Array<Record<string, unknown>>): string {
@@ -917,10 +918,34 @@ export class AiQueryService {
                     context: {
                       ...plan,
                       metricCodes: requestedStructuredMetrics(plan).map(
-                        (label, i) => ({
-                          code: `requested_${i}`,
-                          label,
-                        }),
+                        (label, i) => {
+                          const key = metricTranslationKey(label);
+                          const identity = (plan.metricIdentities ?? []).find(
+                            (item) => metricTranslationKey(item.name) === key,
+                          );
+                          const translation = (plan.translations ?? []).find(
+                            (item) =>
+                              metricTranslationKey(item.zh) === key ||
+                              metricTranslationKey(item.en) === key,
+                          );
+                          const aliases = [
+                            translation?.zh,
+                            translation?.en,
+                            identity?.code,
+                            ...(identity?.aliases ?? []),
+                          ].filter(
+                            (value): value is string =>
+                              !!value &&
+                              metricTranslationKey(value) !== key,
+                          );
+                          return {
+                            code: `requested_${i}`,
+                            label,
+                            ...(aliases.length
+                              ? { aliases: [...new Set(aliases)] }
+                              : {}),
+                          };
+                        },
                       ),
                       entityCodes: [
                         ...new Map(
