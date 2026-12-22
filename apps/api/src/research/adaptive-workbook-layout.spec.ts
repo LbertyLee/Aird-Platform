@@ -435,6 +435,59 @@ it('retains a correctly identified goods component and excludes periods outside 
   });
 });
 
+it.each([
+  { zh: '货物出口额', en: 'Goods Exports', column: 6, opposite: 9 },
+  { zh: '货物进口额', en: 'Goods Imports', column: 9, opposite: 6 },
+])(
+  'keeps only the cited $en component across languages',
+  async ({ zh, en, column, opposite }) => {
+    const document = workbookDataDocument(await workbookFixture());
+    for (const label of [zh, en]) {
+      const request = {
+        ...context,
+        metricCodes: [{ code: 'requested_0', label }],
+        translations: [{ zh, en }],
+      };
+      const analyze = (column: number, parent: number) => {
+        const plan = layout();
+        plan.series = [
+          {
+            ...plan.series[0],
+            metricCode: 'requested_0',
+            valueIndex: column,
+            metricRef: `sheet:1:r7:c${parent}`,
+            metricRefs: [`sheet:1:r7:c${parent}`, `sheet:1:r8:c${column}`],
+          },
+        ];
+        const { chat, adaptive } = setup();
+        chat.planDataDocument.mockResolvedValue(plan);
+        return adaptive.analyze(
+          document,
+          `${zh} 1980-2025`,
+          request,
+          Date.now() + 10_000,
+          { calls: 1 },
+        );
+      };
+      const result = await analyze(column, column);
+      const lite = { ...scope, metrics: [zh] };
+      expect(selectScopedRows(result.rows, lite)).toHaveLength(46);
+      expect(result.rows[0].citation).toMatchObject({
+        valueRef: `sheet:1:r30:c${column}`,
+      });
+      expect(
+        selectScopedRows(result.rows, {
+          ...lite,
+          metrics: [opposite === 9 ? '货物进口额' : '货物出口额'],
+        }),
+      ).toHaveLength(0);
+      expect((await analyze(column - 1, column)).rows).toHaveLength(0);
+      expect((await analyze(column + 1, column)).rows).toHaveLength(0);
+      expect((await analyze(opposite, opposite)).rows).toHaveLength(0);
+    }
+  },
+);
+
 const smallContext = {
   periods: ['2020', '2021', '2022', '2023'],
   entityCodes: [{ code: 'USA', name: 'United States' }],
@@ -670,6 +723,105 @@ it.each(['valid-path', 'wrong-ancestor', 'component-instead-of-total'])(
       expect(result.rows).toEqual([]);
       expect(result.errors).not.toHaveLength(0);
     }
+  },
+);
+
+it.each([
+  { label: 'Goods Exports', column: 2, expected: [100, 110] },
+  { label: 'Exports of Goods', column: 2, expected: [100, 110] },
+  { label: 'Goods Imports', column: 4, expected: [200, 210] },
+  { label: 'Exports Goods Machinery', column: 3, expected: [101, 111] },
+  { label: 'Exports Goods Machinery', column: 5, expected: [] },
+  { label: 'Goods Exports', column: 4, expected: [] },
+  { label: 'Goods Exports', column: 3, expected: [] },
+  { label: 'Exports', column: 2, expected: [] },
+  { label: 'Goods', column: 2, expected: [] },
+  { label: 'Goods Machinery', column: 3, expected: [] },
+  { label: 'Exports', column: 2, omit: 1, expected: [] },
+  { label: 'Goods Exports', column: 2, omit: 2, expected: [] },
+])(
+  'checks the whole cited hierarchy for $label at column $column (case $#)',
+  ({ label, column, expected, omit }) => {
+    const document = smallDocument(
+      [
+        ['', 'USD'],
+        ['Year', 'Exports', '', 'Imports'],
+        ['Year', 'Goods', '', 'Goods'],
+        ['Year', 'Total', 'Machinery', 'Total', 'Machinery'],
+        [2020, 100, 101, 200, 201],
+        [2021, 110, 111, 210, 211],
+      ],
+      'USA trade',
+    );
+    const plan = smallPlan(5, 6);
+    const parent = column < 4 ? 2 : 4;
+    const series = {
+      ...plan.series[0],
+      metricCode: 'trade',
+      valueIndex: column,
+      metricRef: `sheet:0:r2:c${parent}`,
+      metricRefs: [
+        `sheet:0:r2:c${parent}`,
+        `sheet:0:r3:c${parent}`,
+        `sheet:0:r4:c${column}`,
+      ].filter((_, index) => index !== omit),
+    };
+    const result = executeDataPlan(
+      document,
+      { ...plan, series: [series] },
+      { ...smallContext, metricCodes: [{ code: 'trade', label }] },
+    );
+    expect(result.rows.map((row) => row.value)).toEqual(expected);
+    if (expected.length) {
+      expect(result.errors).toEqual([]);
+      expect(result.rows[0].citation).toMatchObject({
+        metricRefs: series.metricRefs,
+        metricPath: [
+          parent === 2 ? 'Exports' : 'Imports',
+          'Goods',
+          column === parent ? 'Total' : 'Machinery',
+        ],
+        valueRef: `sheet:0:r5:c${column}`,
+      });
+    } else {
+      expect(result.errors).not.toHaveLength(0);
+    }
+  },
+);
+
+it.each([
+  { unit: 'USD', ref: 'sheet:0:r3:c2', accepted: true },
+  { unit: 'USD', ref: 'sheet:0:r3:c4', accepted: false },
+  { unit: 'USD', ref: 'sheet:0:r1:c2', accepted: false },
+  { unit: 'Goods', ref: 'sheet:0:r3:c2', accepted: false },
+])(
+  'distinguishes separately cited units from skipped group headings ($unit, $ref)',
+  ({ unit, ref, accepted }) => {
+    const document = smallDocument(
+      [
+        ['', 'USD'],
+        ['Year', 'Exports', '', 'Imports'],
+        ['Year', unit, unit, 'USD', 'USD'],
+        ['Year', 'Total', 'Goods', 'Total', 'Goods'],
+        [2020, 100, 101, 200, 201],
+      ],
+      'USA trade',
+    );
+    const plan = smallPlan(5, 5);
+    const series = {
+      ...plan.series[0],
+      metricCode: 'exports',
+      metricRefs: ['sheet:0:r2:c2', 'sheet:0:r4:c2'],
+      unitRef: ref,
+    };
+    const result = executeDataPlan(
+      document,
+      { ...plan, series: [series] },
+      { ...smallContext, metricCodes: [{ code: 'exports', label: 'Exports' }] },
+    );
+    expect(result.rows.map((row) => row.value)).toEqual(accepted ? [100] : []);
+    if (accepted)
+      expect(result.rows[0].citation).toMatchObject({ unitRef: ref });
   },
 );
 

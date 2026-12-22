@@ -48,8 +48,14 @@ import {
   textFocusesOnPlanRegions,
   textMatchesRequestedData,
 } from './retrieval-relevance';
-import { selectScopedRows } from '../../research/structured-coverage';
-import { hasEncodingDamage } from '../../common/utils/external-text-quality';
+import {
+  requestedStructuredMetrics,
+  selectScopedRows,
+} from '../../research/structured-coverage';
+import {
+  hasEncodingDamage,
+  isParameterErrorPage,
+} from '../../common/utils/external-text-quality';
 import {
   buildResearchQueryPlan,
   type ResearchQueryPlan,
@@ -910,10 +916,12 @@ export class AiQueryService {
                     structuredIntent,
                     context: {
                       ...plan,
-                      metricCodes: plan.metrics.map((label, i) => ({
-                        code: `requested_${i}`,
-                        label,
-                      })),
+                      metricCodes: requestedStructuredMetrics(plan).map(
+                        (label, i) => ({
+                          code: `requested_${i}`,
+                          label,
+                        }),
+                      ),
                       entityCodes: [
                         ...new Map(
                           plan.entities.map((name) => {
@@ -1222,6 +1230,7 @@ export class AiQueryService {
                       }
                     : {}),
                   researchSourcePlan: sourcePlan,
+                  researchRequestedMetrics: requestedStructuredMetrics(plan),
                   researchLoop,
                   ...(discovery ? { researchDiscovery: discovery } : {}),
                   exaScore: r.exaScore,
@@ -1385,6 +1394,7 @@ export class AiQueryService {
     const body = `${item.title}\n${item.description}\n${item.extraSnippets.join('\n')}`;
     const relevance = scoreDocumentRelevance(body, plan);
     if (
+      isParameterErrorPage(body) ||
       hasEncodingDamage(item.title) ||
       hasEncodingDamage(item.description) ||
       item.extraSnippets.some(hasEncodingDamage)

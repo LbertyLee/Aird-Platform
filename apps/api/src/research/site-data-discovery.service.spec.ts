@@ -59,6 +59,12 @@ it('executes an evidence-planned API GET and parses only its observed response',
     }),
   };
   const { service, parser, fetchBytes } = setup(1, adaptive);
+  parser.parseBuffer.mockResolvedValue({
+    storageType: 'structured',
+    structuredData: [{ country: 'USA', year: 2020, value: 100 }],
+    textContent: '[{"country":"USA","year":2020,"value":100}]',
+    recordCount: 1,
+  });
   fetchBytes.mockImplementation((url) => {
     if (url === `${host}/developers`)
       return Promise.resolve(
@@ -94,6 +100,68 @@ it('executes an evidence-planned API GET and parses only its observed response',
     `${host}/developers`,
     `${host}/api/v1/observations?country=USA&year=2020`,
   ]);
+});
+
+it.each([true, false])(
+  'retries an empty filtered response only when the bare API was observed=%s',
+  async (observed) => {
+    const bare = `${host}/api/observations`;
+    const filtered = `${bare}?country=USA`;
+    const adaptive = {
+      configured: true,
+      fromBuffer: jest.fn().mockResolvedValue(undefined),
+      planApiRequest: jest.fn().mockResolvedValue({
+        url: filtered,
+        responseFormat: 'json',
+        pagination: null,
+      }),
+    };
+    const { service, fetchBytes } = setup(1, adaptive);
+    fetchBytes.mockImplementation((url) => {
+      if (url === `${host}/developers`)
+        return Promise.resolve(
+          page(
+            `<title>API documentation</title>${observed ? '<a href="/api/observations">Data</a>' : ''}`,
+            'text/html',
+          ),
+        );
+      if (url === filtered) return Promise.resolve(page({ records: [] }));
+      if (url === bare)
+        return Promise.resolve(
+          page([{ country: 'USA', year: 2020, value: 0 }]),
+        );
+      return Promise.reject(new Error('Unexpected request'));
+    });
+    const files = await service.discover(
+      [{ sourceUrl: `${host}/developers` }],
+      'USA exports 2020',
+      { structuredIntent: true, adaptiveBudget: { calls: 2 } },
+    );
+    expect(files.map((file) => file.sourceUrl)).toEqual(observed ? [bare] : []);
+    expect(fetchBytes).toHaveBeenCalledTimes(observed ? 3 : 2);
+  },
+);
+
+it('follows observed same-path pagination within the ordinary page budget without a model', async () => {
+  const { service, fetchBytes } = setup(2);
+  fetchBytes.mockImplementation((url) => {
+    if (url === `${host}/solar`)
+      return Promise.resolve(page('<a href="?page=2">Next</a>', 'text/html'));
+    if (url === `${host}/solar?page=2`)
+      return Promise.resolve(
+        page('<a href="/values.csv">Solar generation</a>', 'text/html'),
+      );
+    if (url === `${host}/values.csv`)
+      return Promise.resolve(page('year,value\n2020,0', 'text/csv'));
+    return Promise.reject(new Error('Unexpected navigation'));
+  });
+  const files = await service.discover(
+    [{ sourceUrl: `${host}/solar` }],
+    'annual solar generation 2020',
+    { structuredIntent: true },
+  );
+  expect(files.map((file) => file.sourceUrl)).toEqual([`${host}/values.csv`]);
+  expect(fetchBytes).toHaveBeenCalledTimes(3);
 });
 
 it('never fetches a model-planned API endpoint outside the source host', async () => {
@@ -371,6 +439,67 @@ it('inspects a portal endpoint at the depth boundary without crawling HTML beyon
     >
   ).find(([url]) => url === `${host}/api/data`);
   expect(call?.[4]).toBe('download');
+});
+
+it('uses the download budget for a real endpoint when only the root page fits', async () => {
+  const { service, fetchBytes } = setup(1);
+  const endpoint = `${host}/api/observations/births?format=csv`;
+  fetchBytes.mockImplementation((url) => {
+    if (url === `${host}/`)
+      return Promise.resolve(
+        page(
+          `<a href="/catalog">Catalog</a><a href="${endpoint}">Births</a><a href="${endpoint}">CSV</a>`,
+          'text/html',
+        ),
+      );
+    if (url === endpoint)
+      return Promise.resolve(page('year,births\n2020,1200', 'text/csv'));
+    throw new Error('Unexpected navigation');
+  });
+  const results = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'births data 2020',
+  );
+  expect(results.map(({ sourceUrl }) => sourceUrl)).toEqual([endpoint]);
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+    `${host}/`,
+    endpoint,
+  ]);
+});
+
+it('downloads a matching endpoint observed on the last permitted directory page', async () => {
+  const { service, fetchBytes } = setup(3);
+  const endpoint = `${host}/api/observations/births`;
+  fetchBytes.mockImplementation((url) => {
+    if (url === `${host}/`)
+      return Promise.resolve(
+        page('<a href="/catalog">Catalog</a>', 'text/html'),
+      );
+    if (url === `${host}/catalog`)
+      return Promise.resolve(page('<a href="/topics">Births</a>', 'text/html'));
+    if (url === `${host}/topics`)
+      return Promise.resolve(
+        page(
+          `<a href="${endpoint}">Births</a><a href="/api/data/blocked">Births</a>`,
+          'text/html',
+        ),
+      );
+    if (url === endpoint)
+      return Promise.resolve(page('year,births\n2020,1200', 'text/csv'));
+    throw new Error('Unexpected navigation');
+  });
+  const results = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'births data 2020',
+    { allowUrl: (url) => !url.endsWith('/blocked') },
+  );
+  expect(results.map(({ sourceUrl }) => sourceUrl)).toEqual([endpoint]);
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+    `${host}/`,
+    `${host}/catalog`,
+    `${host}/topics`,
+    endpoint,
+  ]);
 });
 
 it.each([
@@ -872,6 +1001,167 @@ it('follows a relevant subject directory even when its label and path do not say
     `${host}/data/other`,
   );
 });
+
+it.each(['/browse?topic=patents', '/topics/patents/index'])(
+  'follows an observed subject in the route %s with a generic label',
+  async (route) => {
+    const { service, fetchBytes } = setup(2);
+    fetchBytes.mockImplementation((url) => {
+      if (url === `${host}/`)
+        return Promise.resolve(
+          page(`<a href="${route}">Browse</a>`, 'text/html'),
+        );
+      if (url === `${host}${route}`)
+        return Promise.resolve(
+          page('<a href="/records.csv">Download</a>', 'text/html'),
+        );
+      return Promise.resolve(page('year,value\n2023,123', 'text/csv'));
+    });
+    const result = await service.discover(
+      [{ sourceUrl: `${host}/` }],
+      'patents 2023 data',
+    );
+    expect(result.map(({ sourceUrl }) => sourceUrl)).toEqual([
+      `${host}/records.csv`,
+    ]);
+    expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+      `${host}/`,
+      `${host}${route}`,
+      `${host}/records.csv`,
+    ]);
+  },
+);
+
+it('keeps a shallow subject reachable when catalogues have many descendants', async () => {
+  const { service, fetchBytes } = setup();
+  fetchBytes.mockImplementation((url) => {
+    const path = new URL(url).pathname;
+    if (path === '/')
+      return Promise.resolve(
+        page(
+          [1, 2, 3]
+            .map((i) => `<a href="/catalog/${i}">Catalogue</a>`)
+            .join('') + '<a href="/topics/patents">Patents</a>',
+          'text/html',
+        ),
+      );
+    if (/^\/catalog\/\d$/.test(path))
+      return Promise.resolve(
+        page(
+          `<a href="${path}/a">Browse</a><a href="${path}/b">Catalogue</a>`,
+          'text/html',
+        ),
+      );
+    if (path === '/topics/patents')
+      return Promise.resolve(
+        page('<a href="/records.csv">Download</a>', 'text/html'),
+      );
+    return Promise.resolve(
+      path === '/records.csv'
+        ? page('year,value\n2023,123', 'text/csv')
+        : page('', 'text/html'),
+    );
+  });
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    'patents 2023 data',
+  );
+  expect(result.map(({ sourceUrl }) => sourceUrl)).toEqual([
+    `${host}/records.csv`,
+  ]);
+  const opened = fetchBytes.mock.calls.map(([url]) => url);
+  expect(opened.indexOf(`${host}/topics/patents`)).toBeLessThan(4);
+  expect(opened.length).toBeLessThanOrEqual(9);
+});
+
+it('reaches a matching third-level subject within eight pages despite a crowded first level', async () => {
+  const { service, fetchBytes } = setup();
+  const pages = new Map([
+    [
+      '/data',
+      [
+        '<a href="/developers">For developers</a>',
+        '<a href="/data/overview">By topic</a>',
+        ...Array.from(
+          { length: 10 },
+          (_, i) => `<a href="/data/${i}">Data by place</a>`,
+        ),
+        '<a href="/data/overview">Browse data by topic: prices, solar, employment</a>',
+      ].join(''),
+    ],
+    ['/data/overview', '<a href="/data/solar">Solar and wind</a>'],
+    [
+      '/data/solar',
+      [
+        '<a href="/data/solar/other">Other series</a>',
+        '<a href="/data/solar/2023">2023</a>',
+        '<a href="/data/solar/blocked">Solar generation</a>',
+        '<a href="https://other.example.org/solar">Solar generation</a>',
+        '<a href="/data/solar/production">Solar generation</a>',
+      ].join(''),
+    ],
+    [
+      '/data/solar/production',
+      '<a href="/downloaded.csv">Solar generation</a><a href="/data/solar/fourth">Solar generation</a>',
+    ],
+  ]);
+  fetchBytes.mockImplementation((url) =>
+    Promise.resolve(
+      url.endsWith('.csv')
+        ? page('year,value\n2023,123', 'text/csv')
+        : page(pages.get(new URL(url).pathname) ?? '', 'text/html'),
+    ),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/data` }],
+    '发电量年度数据 1980-2023',
+    {
+      context: { terms: ['solar generation'] },
+      allowUrl: (url) => !url.endsWith('/blocked'),
+    },
+  );
+  const opened = fetchBytes.mock.calls.map(([url]) => url);
+  expect(result.map(({ sourceUrl }) => sourceUrl)).toEqual([
+    `${host}/downloaded.csv`,
+  ]);
+  expect(opened.length).toBeLessThanOrEqual(9);
+  expect(opened.filter((url) => url.endsWith('/overview'))).toHaveLength(1);
+  expect(
+    opened.some((url) =>
+      /other\.example|\/(other|2023|blocked|fourth)$/.test(url),
+    ),
+  ).toBe(false);
+});
+
+it.each([0, 1, 2])(
+  'respects an explicit navigation depth of %i even for exact subject matches',
+  async (limit) => {
+    const service = new SiteDataDiscoveryService(
+      {} as DocumentParserService,
+      new ConfigService({ SITE_DISCOVERY_MAX_DEPTH: limit }),
+    );
+    const fetchBytes = jest
+      .spyOn(
+        service as unknown as {
+          fetchBytes(url: string): Promise<ReturnType<typeof page>>;
+        },
+        'fetchBytes',
+      )
+      .mockImplementation((url) =>
+        Promise.resolve(
+          page(
+            `<a href="/data/${Number(url.split('/').pop()) + 1}">Solar generation</a>`,
+            'text/html',
+          ),
+        ),
+      );
+    await service.discover(
+      [{ sourceUrl: `${host}/data/0` }],
+      'solar generation annual data 2023',
+    );
+    expect(fetchBytes).toHaveBeenCalledTimes(limit + 1);
+  },
+);
 
 it.each([
   {
@@ -1483,6 +1773,162 @@ it('tries other observed candidates if the model-selected file fails', async () 
   expect(fetchBytes.mock.calls.map(([url]) => url)).toContain(
     `${host}/first.csv`,
   );
+});
+
+it.each(['1960–present', '1960-2025', '1960年至今'])(
+  'ranks the matching %s history above a shorter series',
+  async (range) => {
+    const { service, fetchBytes } = setup(1);
+    fetchBytes.mockImplementation((url) =>
+      Promise.resolve(
+        url.endsWith('.csv')
+          ? page('Year,Value\n2025,12', 'text/csv')
+          : page(
+              `<a href="/recent.csv">Solar generation, 1999-present</a><a href="/history.csv">Solar generation, ${range}</a>`,
+              'text/html',
+            ),
+      ),
+    );
+    const files = await service.discover(
+      [{ sourceUrl: `${host}/` }],
+      'solar generation annual data 1980-2025',
+      {
+        context: {
+          periods: Array.from({ length: 46 }, (_, i) => String(1980 + i)),
+        },
+      },
+    );
+    expect(files[0].sourceUrl).toBe(`${host}/history.csv`);
+  },
+);
+
+it.each([
+  { complete: true, dimensions: [] },
+  { complete: false, dimensions: [] },
+  { complete: true, dimensions: ['Country'] },
+  { complete: false, dimensions: ['Country'] },
+])(
+  'uses annual gaps for download fallback with complete=$complete and dimensions=$dimensions',
+  async ({ complete, dimensions }) => {
+    const adaptive = {
+      configured: true,
+      fromBuffer: jest.fn().mockResolvedValue(undefined),
+      analyze: jest.fn(({ links }: { links: Array<{ url: string }> }) =>
+        Promise.resolve({
+          links: links.filter((link) => link.url.endsWith('/selected.csv')),
+        }),
+      ),
+    };
+    const service = new SiteDataDiscoveryService(
+      new DocumentParserService({} as never),
+      new ConfigService(),
+      adaptive as never,
+    );
+    const fetchBytes = jest
+      .spyOn(
+        service as unknown as {
+          fetchBytes(url: string): Promise<ReturnType<typeof page>>;
+        },
+        'fetchBytes',
+      )
+      .mockImplementation((url) =>
+        Promise.resolve(
+          url.endsWith('.csv')
+            ? page(
+                `entity,indicator,year,value\nChina,Solar generation,2021,22\n${complete || url.endsWith('/history.csv') ? 'China,Solar generation,2020,21' : ''}`,
+                'text/csv',
+              )
+            : page(
+                '<a href="/selected.csv">Solar generation</a><a href="/history.csv">Solar generation 1990-present</a>',
+                'text/html',
+              ),
+        ),
+      );
+    const files = await service.discover(
+      [{ sourceUrl: `${host}/` }],
+      'China annual solar generation 2020-2021',
+      {
+        context: {
+          entityCodes: [{ code: 'CHN', name: 'China' }],
+          metricCodes: [{ code: 'solar', label: 'Solar generation' }],
+          periods: ['2020', '2021'],
+          dimensions,
+        },
+      },
+    );
+    expect(files.map(({ sourceUrl }) => sourceUrl)).toEqual(
+      complete
+        ? [`${host}/selected.csv`]
+        : [`${host}/selected.csv`, `${host}/history.csv`],
+    );
+    expect(fetchBytes).toHaveBeenCalledTimes(complete ? 2 : 3);
+  },
+);
+
+it('combines multiple selected files across years and ignores translated search phrases when checking completeness', async () => {
+  const adaptive = {
+    configured: true,
+    fromBuffer: jest.fn().mockResolvedValue(undefined),
+    analyze: jest.fn(({ links }: { links: Array<{ url: string }> }) =>
+      Promise.resolve({
+        links: links.filter((link) => !link.url.endsWith('/extra.csv')),
+      }),
+    ),
+  };
+  const service = new SiteDataDiscoveryService(
+    new DocumentParserService({} as never),
+    new ConfigService(),
+    adaptive as never,
+  );
+  const fetchBytes = jest
+    .spyOn(
+      service as unknown as {
+        fetchBytes(url: string): Promise<ReturnType<typeof page>>;
+      },
+      'fetchBytes',
+    )
+    .mockImplementation((url) =>
+      Promise.resolve(
+        url.endsWith('.csv')
+          ? page(
+              `entity,indicator,year,value\nChina,Solar generation,${url.includes('early') ? 2020 : 2021},22`,
+              'text/csv',
+            )
+          : page(
+              '<a href="/early.csv">First</a><a href="/late.csv">Second</a><a href="/extra.csv">Extra</a>',
+              'text/html',
+            ),
+      ),
+    );
+  await service.discover(
+    [{ sourceUrl: `${host}/` }],
+    '中国太阳能发电量年度数据 2020-2021',
+    {
+      context: {
+        entityCodes: [{ code: 'CHN', name: 'China' }],
+        periods: ['2020', '2021'],
+        metricCodes: [
+          '太阳能发电量',
+          'Solar generation',
+          'renewable energy',
+        ].map((label, i) => ({ code: `requested_${i}`, label })),
+        preferredIndicatorCodes: ['solar'],
+        translations: [{ zh: '太阳能发电量', en: 'Solar generation' }],
+        discovery: {
+          metrics: ['renewable energy'],
+          metricMappings: [{ code: 'solar', name: '太阳能发电量' }],
+          entities: [],
+          dataNeeds: [],
+          websites: [],
+        },
+      },
+    },
+  );
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+    `${host}/`,
+    `${host}/early.csv`,
+    `${host}/late.csv`,
+  ]);
 });
 
 it('tries another observed file when the selected download parses but has no scoped observations', async () => {

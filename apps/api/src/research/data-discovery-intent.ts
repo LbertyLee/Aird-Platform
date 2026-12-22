@@ -1,4 +1,11 @@
+import type { ResearchQueryPlan } from '../modules/search/research-query-plan';
+
 export type DataDiscoveryContext = {
+  translations?: ResearchQueryPlan['translations'];
+  discovery?: ResearchQueryPlan['discovery'];
+  preferredIndicatorCodes?: string[];
+  regions?: string[];
+  dimensions?: string[];
   metrics?: string[];
   periods?: string[];
   intent?: string;

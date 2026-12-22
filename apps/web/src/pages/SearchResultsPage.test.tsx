@@ -9,7 +9,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { useState } from 'react';
-import { MemoryRouter, useLocation } from 'react-router-dom';
+import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 import type {
   AnalysisPresentation,
   AnalysisVisualDataset,
@@ -422,6 +422,322 @@ it('点击生成数据分析表立即进入工作台，由工作台启动数据�
   fireEvent.click(button);
   expect(screen.getByTestId('location').textContent).toBe('/analysis?view=matrix');
   expect(createAnalysisSession).not.toHaveBeenCalled();
+});
+
+function emptyHistory(
+  run = initial,
+  sourceIds = ['unchecked'],
+): AnalysisSession {
+  return {
+    ...savedSession('old-empty', run, []),
+    reextraction: {
+      reason: 'empty',
+      input: {
+        reextractFromSessionId: 'old-empty',
+        runId: run.runId,
+        query: run.query,
+        sourceIds,
+        indicatorIds: ['metric'],
+      },
+    },
+  };
+}
+
+it('浏览空历史不创建任务，点击重新提取才按原来源和指标打开新会话', async () => {
+  const old = emptyHistory();
+  vi.mocked(getRecentAnalysisSessions).mockResolvedValueOnce([old]);
+  vi.mocked(createAnalysisSession).mockResolvedValueOnce(
+    savedSession('fresh', initial, ['unchecked']),
+  );
+  render(
+    <MemoryRouter initialEntries={['/results']}>
+      <Page />
+    </MemoryRouter>,
+  );
+  const retry = await screen.findByRole('button', { name: '重新提取数据' });
+  expect(createAnalysisSession).not.toHaveBeenCalled();
+  expect(screen.queryByText(/研究报告已生成/)).toBeNull();
+  expect(
+    document.querySelector<HTMLInputElement>('#research-source-unchecked input')
+      ?.checked,
+  ).toBe(true);
+  fireEvent.click(retry);
+  await waitFor(() =>
+    expect(screen.getByTestId('location').textContent).toBe(
+      '/analysis?sessionId=fresh&view=matrix',
+    ),
+  );
+  expect(createAnalysisSession).toHaveBeenCalledTimes(1);
+  expect(createAnalysisSession).toHaveBeenCalledWith(
+    old.reextraction?.input,
+    expect.any(AbortSignal),
+  );
+});
+
+it('重新提取超时时保留原页面，不把同来源的其他会话当作这次的新结果', async () => {
+  vi.mocked(getRecentAnalysisSessions).mockResolvedValueOnce([emptyHistory()]);
+  vi.mocked(createAnalysisSession).mockRejectedValueOnce({
+    response: { status: 504 },
+  });
+  render(
+    <MemoryRouter initialEntries={['/results']}>
+      <Page />
+    </MemoryRouter>,
+  );
+  fireEvent.click(await screen.findByRole('button', { name: '重新提取数据' }));
+  await screen.findByText(/重新提取超时/);
+  expect(getRecentAnalysisSessions).toHaveBeenCalledTimes(1);
+  expect(screen.getByTestId('location').textContent).toBe('/results');
+  expect(screen.getByRole('button', { name: '重新提取数据' })).toBeTruthy();
+});
+
+it.each(['fresh', 'old-empty'] as const)(
+  '返回搜索结果时刷新历史一次，最新会话为 %s 时不会重复读取或自动提取',
+  async (latestId) => {
+    const old = emptyHistory();
+    const latest =
+      latestId === 'fresh'
+        ? savedSession('fresh', initial, ['unchecked'])
+        : old;
+    vi.mocked(getRecentAnalysisSessions)
+      .mockResolvedValueOnce([old])
+      .mockResolvedValueOnce([latest]);
+    render(
+      <MemoryRouter initialEntries={['/results']}>
+        <Page />
+        <Link to="/results">返回测试结果页</Link>
+      </MemoryRouter>,
+    );
+    await screen.findByRole('button', { name: '重新提取数据' });
+    expect(getRecentAnalysisSessions).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('button', { name: '查看原分析' }));
+    expect(screen.getByTestId('location').textContent).toContain(
+      '/analysis?sessionId=old-empty',
+    );
+    expect(getRecentAnalysisSessions).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole('link', { name: '返回测试结果页' }));
+    const open = await screen.findByRole('button', {
+      name: latestId === 'fresh' ? '查看数据分析工作台' : '查看原分析',
+    });
+    expect(getRecentAnalysisSessions).toHaveBeenCalledTimes(2);
+    expect(createAnalysisSession).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    expect(screen.getByTestId('location').textContent).toContain(
+      `/analysis?sessionId=${latestId}`,
+    );
+    expect(getRecentAnalysisSessions).toHaveBeenCalledTimes(2);
+  },
+);
+
+it('直接打开旧报告只读取历史，提取失败后保留旧链接并允许再试', async () => {
+  const old = emptyHistory();
+  const fresh = savedSession('fresh', initial, ['unchecked']);
+  old.availableIndicators = [{
+    id: 'empty-catalog', code: 'population', name: '人口', unit: '人',
+    definition: '', mappedSourceIds: [],
+  }];
+  old.preferredIndicatorIds = ['empty-catalog'];
+  old.queryDimensions = {
+    entities: ['美国'],
+    periods: ['2020'],
+    preferredIndicatorCodes: ['population'],
+  };
+  fresh.availableIndicators = [old.availableIndicators[0], {
+    id: 'populated-native', code: 'downloaded:native', name: '人口', unit: '万人',
+    definition: '', mappedSourceIds: ['unchecked'],
+  }];
+  fresh.preferredIndicatorIds = ['populated-native'];
+  fresh.sources = [{
+    id: 'unchecked', title: '原始年表', origin: 'exa', capability: 'structured',
+    rowCount: 1, observationCount: 1, message: '',
+  }];
+  fresh.observations = [{
+    sourceId: 'unchecked', source: '原始年表', entity: '美国', period: '2020',
+    indicatorId: 'populated-native', indicatorCode: 'downloaded:native',
+    indicatorName: '人口', value: 125, originalValue: 125, unit: '万人',
+    citation: { rowIndex: 1, field: 'value' },
+  }];
+  const request = deferred<AnalysisSession>();
+  vi.mocked(getAnalysisSession).mockImplementation(async (id) =>
+    id === old.id ? old : fresh,
+  );
+  vi.mocked(createAnalysisSession)
+    .mockRejectedValueOnce(new Error('来源已失效'))
+    .mockReturnValueOnce(request.promise);
+  render(
+    <MemoryRouter
+      initialEntries={['/analysis?sessionId=old-empty&view=report&saved=1']}
+    >
+      <LocationProbe />
+      <DataAnalysisWorkspace
+        result={null}
+        selectedIds={[]}
+        onBack={vi.fn()}
+        session={null}
+        onLogout={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+  await screen.findByRole<HTMLButtonElement>('button', {
+    name: '重新提取数据',
+  });
+  expect(createAnalysisSession).not.toHaveBeenCalled();
+  expect(screen.queryByText('数据质量检查通过')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '返回工作台' }));
+  const oldSelector = await screen.findByRole<HTMLSelectElement>('combobox');
+  expect(oldSelector.value).toBe('empty-catalog');
+  expect(screen.getByText(/但当前分析尚无对应的可用数值/)).toBeTruthy();
+  expect(screen.queryByText(/待来源抽取完成后填入/)).toBeNull();
+  const matrixRetry = screen.getByRole<HTMLButtonElement>('button', {
+    name: '重新提取数据',
+  });
+  fireEvent.click(matrixRetry);
+  await screen.findByText('来源已失效');
+  expect(screen.getByTestId('location').textContent).toContain(
+    'sessionId=old-empty',
+  );
+  fireEvent.click(matrixRetry);
+  expect(matrixRetry.disabled).toBe(true);
+  fireEvent.click(matrixRetry);
+  expect(createAnalysisSession).toHaveBeenCalledTimes(2);
+  expect(createAnalysisSession).toHaveBeenLastCalledWith(
+    old.reextraction?.input,
+    expect.any(AbortSignal),
+  );
+  await act(async () => request.resolve(fresh));
+  await waitFor(() =>
+    expect(screen.getByTestId('location').textContent).toBe(
+      '?sessionId=fresh&view=matrix',
+    ),
+  );
+  expect(getAnalysisSession).toHaveBeenLastCalledWith(
+    'fresh',
+    expect.any(AbortSignal),
+  );
+  expect(screen.queryByRole('button', { name: '重新提取数据' })).toBeNull();
+  await screen.findByRole('cell', { name: '125' });
+  expect(screen.getByRole<HTMLSelectElement>('combobox').value).toBe('populated-native');
+});
+
+it('主动新检索不会把来源相同的旧空会话当作已完成的分析', async () => {
+  const run = { ...initial, runId: 'new', query: searchJob.query };
+  const ids = ['kept', 'unchecked'];
+  vi.mocked(searchDataAnalysisAsync).mockResolvedValueOnce(run);
+  vi.mocked(getRecentAnalysisSessions).mockResolvedValueOnce([
+    { ...emptyHistory(run, ids), selectedSourceIds: ids },
+  ]);
+  vi.mocked(createAnalysisSession).mockResolvedValueOnce(
+    savedSession('fresh', run, ids),
+  );
+  render(
+    <MemoryRouter initialEntries={['/results']}>
+      <Page newSearch />
+    </MemoryRouter>,
+  );
+  await waitFor(() =>
+    expect(screen.getByText(run.answer).getAttribute('data-analysis-id')).toBe(
+      'fresh',
+    ),
+  );
+  expect(createAnalysisSession).toHaveBeenCalledTimes(1);
+  expect(createAnalysisSession).toHaveBeenCalledWith(
+    { runId: run.runId, query: run.query, sourceIds: ids },
+    expect.any(AbortSignal),
+  );
+  expect(screen.getByTestId('location').textContent).toBe('/results');
+});
+
+it('工作台同名指标按序列 ID 切换，单位相同也能独立选择', async () => {
+  const analysis = savedSession('series', initial, ['kept']);
+  analysis.sources = [
+    {
+      id: 'kept',
+      title: '年表',
+      origin: 'exa',
+      capability: 'structured',
+      rowCount: 2,
+      observationCount: 2,
+      message: '',
+    },
+  ];
+  analysis.availableIndicators = ['美元', '百万美元', '百万美元'].map(
+    (unit, i) => ({
+      id: `series-${i}`,
+      code: `downloaded:${i}`,
+      name: '货物出口额',
+      unit,
+      definition: '',
+      mappedSourceIds: i ? ['kept'] : [],
+    }),
+  );
+  analysis.preferredIndicatorIds = ['series-2'];
+  analysis.warnings = [
+    '已按研究问题填充筛选维度：实体 美国；年份 2020；指标 （未识别）。',
+    '保留来源中的原始单位。',
+  ];
+  analysis.summary = [{
+    key: 'conflicting-series',
+    indicatorId: 'series-1',
+    indicatorCode: 'downloaded:1',
+    indicatorName: '货物出口额',
+    unit: '百万美元',
+    value: null,
+    observationCount: 2,
+    sourceCount: 2,
+    duplicateCount: 0,
+    conflict: true,
+    sourceIds: ['kept', 'second'],
+  }];
+  analysis.observations = analysis.availableIndicators
+    .slice(1)
+    .map((item, i) => ({
+      sourceId: 'kept',
+      source: '年表',
+      entity: '美国',
+      period: '2020',
+      indicatorId: item.id,
+      indicatorCode: item.code,
+      indicatorName: item.name,
+      value: 120 + i,
+      originalValue: 120 + i,
+      unit: item.unit,
+      citation: { rowIndex: i, field: 'value' },
+    }));
+  vi.mocked(getAnalysisSession).mockResolvedValueOnce(analysis);
+  render(
+    <MemoryRouter initialEntries={['/analysis?sessionId=series&view=matrix']}>
+      <DataAnalysisWorkspace
+        result={null}
+        selectedIds={[]}
+        onBack={vi.fn()}
+        session={null}
+        onLogout={vi.fn()}
+      />
+    </MemoryRouter>,
+  );
+  await screen.findByRole('cell', { name: '121' });
+  expect(screen.queryByText(/指标 （未识别）/)).toBeNull();
+  expect(screen.getByText('保留来源中的原始单位。')).toBeTruthy();
+  expect(screen.queryByText('来源口径冲突')).toBeNull();
+  const select = screen.getByRole<HTMLSelectElement>('combobox');
+  const labels = Array.from(select.options, (option) => option.text);
+  expect(labels[0]).toBe('货物出口额（美元）');
+  expect(labels.slice(1).every((text) => text.includes('百万美元'))).toBe(true);
+  expect(new Set(labels).size).toBe(3);
+  const radios = labels.map((name) =>
+    screen.getByRole<HTMLInputElement>('radio', { name }),
+  );
+  expect(radios[2].checked).toBe(true);
+  fireEvent.click(radios[0]);
+  expect(select.value).toBe('series-0');
+  expect(screen.queryByRole('cell', { name: '121' })).toBeNull();
+  fireEvent.click(radios[1]);
+  expect(select.value).toBe('series-1');
+  expect(screen.getByText('来源口径冲突')).toBeTruthy();
+  expect(screen.getByRole('cell', { name: '120' })).toBeTruthy();
+  fireEvent.change(select, { target: { value: 'series-2' } });
+  expect(radios.map((radio) => radio.checked)).toEqual([false, false, true]);
+  expect(screen.getByRole('cell', { name: '121' })).toBeTruthy();
 });
 
 it('工作台直接打开时自动创建所选来源的分析会话', async () => {

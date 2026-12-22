@@ -2,6 +2,98 @@ import type { ConfigService } from '@nestjs/config';
 import type { PrismaService } from '../infrastructure/prisma/prisma.service';
 import type { SourceEntity } from './research.types';
 import { ResearchRepository } from './research.repository';
+import { isLowQualityPageText } from './exa-content-hydration.service';
+import { isParameterErrorPage } from '../common/utils/external-text-quality';
+
+const countryGuidance =
+  'Required parameter — country. Please select a country to filter the table';
+
+it.each([
+  ['Invalid Geo Code. Please go back and select a country.', true],
+  ['Invalid parameter: reporting period. Please try again.', true],
+  ['Missing required parameter: country. Please select a country.', true],
+  ['Required parameter "country" is missing. Please enter a value.', true],
+  ['Required parameter was not supplied. Please try again.', true],
+  ['参数错误，请返回重新选择。', true],
+  ['参数缺失，请重新选择国家。', true],
+  [countryGuidance, false],
+  ['Required input: year. Please enter a year to compare exports.', false],
+  [
+    'Required parameter: year — please select how to show missing values.',
+    false,
+  ],
+  [
+    'Documentation on handling invalid geo code responses in applications.',
+    false,
+  ],
+] as const)(
+  'checks long external pages before preserving a cached body: %s',
+  async (lead, invalid) => {
+    const config = { get: jest.fn(() => 'memory') } as unknown as ConfigService;
+    const repository = new ResearchRepository({} as PrismaService, config);
+    const text = `International statistics by country and year\n${lead}\n${'Exports 2024 1240 Imports 2024 2340 '.repeat(320)}`;
+    const input = {
+      title: 'Annual statistics',
+      origin: 'exa' as const,
+      storageType: 'knowledge' as const,
+      sourceUrl: 'https://stats.example.org/report',
+      textContent: text,
+      searchText: text,
+      recordCount: 0,
+      metadata: { contentMode: 'full' },
+    };
+    await repository.createSource(input);
+    const next = await repository.createSource({
+      ...input,
+      textContent: input.title,
+      searchText: input.title,
+      metadata: { contentMode: 'deferred' },
+    });
+    expect(isParameterErrorPage(lead)).toBe(invalid);
+    expect(isLowQualityPageText(input.title, text)).toBe(invalid);
+    expect(next.textContent).toEqual(invalid ? input.title : text);
+    expect(next.metadata?.contentMode).toEqual(invalid ? 'deferred' : 'full');
+  },
+);
+
+it('keeps the stored report and search text when a deferred hit follows required-field guidance', async () => {
+  const text = `${countryGuidance}\n${'Exports 2024 1240 Imports 2024 2340 '.repeat(40)}`;
+  const cached = {
+    id: 'report',
+    sourceUrl: 'https://stats.example.org/report',
+    textContent: text,
+    searchText: `Annual statistics\n${text}`,
+    metadata: { contentMode: 'full', fullTextFetchedAt: '2025-01-01' },
+    createdAt: new Date(),
+  };
+  const researchSource = {
+    findMany: jest.fn().mockResolvedValue([cached]),
+    findUnique: jest.fn().mockResolvedValue(cached),
+    update: jest.fn(({ data }: { data: object }) => ({ ...cached, ...data })),
+  };
+  const tx = { researchSource };
+  const prisma = {
+    ...tx,
+    $transaction: (run: (client: typeof tx) => Promise<unknown>) => run(tx),
+  } as unknown as PrismaService;
+  const config = { get: () => undefined } as unknown as ConfigService;
+  const repository = new ResearchRepository(prisma, config);
+  await repository.createSource({
+    title: 'Annual statistics',
+    origin: 'exa',
+    storageType: 'knowledge',
+    sourceUrl: cached.sourceUrl,
+    textContent: 'Annual statistics',
+    searchText: 'Annual statistics',
+    recordCount: 0,
+    metadata: { contentMode: 'deferred' },
+  });
+  expect(researchSource.update.mock.calls[0][0].data).toMatchObject({
+    metadata: cached.metadata,
+    textContent: cached.textContent,
+    searchText: cached.searchText,
+  });
+});
 
 describe('ResearchRepository supplemental sources', () => {
   it('locks the run before merging concurrent supplemental source updates', async () => {

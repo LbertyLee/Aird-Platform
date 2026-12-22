@@ -73,6 +73,89 @@ const metricKey = (
   return pair ? metricTranslationKey(pair.zh) : normalized;
 };
 
+/** Resolve one requested metric set for filtering and coverage checks. */
+export function requestedStructuredMetrics(plan: ResearchQueryPlan): string[] {
+  if (plan.requestedMetrics?.length) return [...plan.requestedMetrics];
+  const mappings = plan.discovery?.metricMappings ?? [];
+  const mapped = new Set(
+    mappings.map(({ name }) => metricKey(name, plan.translations)),
+  );
+  const requested = new Set(
+    plan.metrics.map((label) => metricKey(label, plan.translations)),
+  );
+  const useMappings =
+    mapped.size > 0 &&
+    [...mapped].every((key) => key && requested.has(key)) &&
+    plan.preferredIndicatorCodes.every((code) =>
+      mappings.some((mapping) => mapping.code === code),
+    );
+  if (!useMappings) return [...plan.metrics];
+  const phrases = new Set(
+    (plan.discovery?.metrics ?? []).map((term) =>
+      metricKey(term, plan.translations),
+    ),
+  );
+  return plan.metrics.filter((label) => {
+    const key = metricKey(label, plan.translations);
+    return !phrases.has(key) || mapped.has(key);
+  });
+}
+
+function structuredMetricScope(plan: ResearchQueryPlan) {
+  const metrics = new Map<string, string>();
+  for (const metric of requestedStructuredMetrics(plan)) {
+    const key = metricKey(metric, plan.translations);
+    if (key && !metrics.has(key)) metrics.set(key, metric);
+  }
+  const identities: ResearchQueryPlan['metricIdentities'] =
+    plan.metricIdentities ?? plan.discovery?.metricMappings ?? [];
+  const aliases = new Map<string, string | undefined>();
+  const fallbackCodes = new Set(
+    plan.preferredIndicatorCodes.map((code) =>
+      metricKey(code, plan.translations),
+    ),
+  );
+  for (const { code, name, aliases: labels = [] } of identities) {
+    const key = metricKey(name, plan.translations);
+    // A known code must respect an explicitly narrowed request.
+    if (plan.requestedMetrics?.length || metrics.has(key))
+      fallbackCodes.delete(metricKey(code, plan.translations));
+    if (!metrics.has(key)) continue;
+    for (const term of [code, ...labels]) {
+      const alias = metricKey(term, plan.translations);
+      if (!alias || metrics.has(alias)) continue;
+      // A label shared by two requested indicators cannot prove either one.
+      if (!aliases.has(alias)) aliases.set(alias, key);
+      else if (aliases.get(alias) !== key) aliases.set(alias, undefined);
+    }
+  }
+  const keyFor = (term: string) => {
+    const key = metricKey(term, plan.translations);
+    return aliases.get(key) ?? key;
+  };
+  const keyForRow = (label: string, row: Record<string, unknown>) => {
+    const direct = keyFor(label);
+    if (metrics.has(direct) || fallbackCodes.has(direct)) return direct;
+    const parts = /^(.*?)\s*\(([^()]+)\)$/.exec(label.normalize('NFKC'));
+    if (!parts) return direct;
+    const unit = normalizeUnit(parts[2]);
+    const units = ['unit', '单位']
+      .map((field) => normalizeUnit(text(row, field)))
+      .filter(Boolean);
+    // A literal requested label can carry its unit in the header alone.
+    // Resolving a code or alias also requires independent unit evidence.
+    if (
+      (unitDimension(unit) === 'count' ||
+        /^(?:亿|万|百万)?(?:吨|千瓦时|度|户|辆)$/.test(unit)) &&
+      (units.length > 0 || metrics.has(metricTranslationKey(parts[1]))) &&
+      units.every((value) => value === unit)
+    )
+      return keyFor(parts[1]);
+    return direct;
+  };
+  return { metrics, keyForRow, fallbackCodes };
+}
+
 /** Scope downloaded tables and cached observations before they enter evidence. */
 export function selectScopedRows(
   data: unknown,
@@ -81,11 +164,12 @@ export function selectScopedRows(
   if (!Array.isArray(data)) return [];
   const regionTerms = plan.regions?.length ? plan.regions : plan.entities;
   const regions = new Set(regionTerms.map(researchEntityKey));
-  const metrics = new Set(
-    [...plan.metrics, ...plan.preferredIndicatorCodes].map((metric) =>
-      metricKey(metric, plan.translations),
-    ),
-  );
+  const {
+    metrics: requested,
+    keyForRow,
+    fallbackCodes,
+  } = structuredMetricScope(plan);
+  const metrics = new Set([...requested.keys(), ...fallbackCodes]);
   const periods = new Set(
     plan.periods.map((period) => period.normalize('NFKC').trim()),
   );
@@ -109,18 +193,6 @@ export function selectScopedRows(
       (subannualScope
         ? /(?:^|\D)((?:19|20|21)\d{2})(?!\d)/.exec(normalized)?.[1]
         : undefined)
-    );
-  };
-  const matchesMetric = (label: string) => {
-    if (metrics.has(metricKey(label, plan.translations))) return true;
-    const parts = /^(.*?)\s*\(([^()]+)\)$/.exec(label.normalize('NFKC'));
-    if (!parts) return false;
-    const unit = normalizeUnit(parts[2]);
-    // Strip only a physical/count unit. A currency, rate, or price basis is part of an indicator definition.
-    return (
-      (unitDimension(unit) === 'count' ||
-        /^(?:亿|万|百万)?(?:吨|千瓦时|度|户|辆)$/.test(unit)) &&
-      metrics.has(metricTranslationKey(parts[1]))
     );
   };
   return data.flatMap((row: unknown) => {
@@ -161,6 +233,8 @@ export function selectScopedRows(
     )
       return [];
 
+    const matchesMetric = (label: string) =>
+      metrics.has(keyForRow(label, values));
     const labels = metricFields.map((key) => text(values, key)).filter(Boolean);
     const metricMatches = labels.some(matchesMetric);
     const explicitPeriod = periodFields
@@ -283,11 +357,7 @@ export function checkStructuredCoverage(
     if (key && !entities.has(key))
       entities.set(key, countryCode(entity) ? countryChineseName(key) : entity);
   }
-  const metrics = new Map<string, string>();
-  for (const metric of plan.metrics) {
-    const key = metricKey(metric, plan.translations);
-    if (key && !metrics.has(key)) metrics.set(key, metric);
-  }
+  const { metrics, keyForRow } = structuredMetricScope(plan);
   const periods = [...new Set(plan.periods)].sort();
   const seenEntities = new Set<string>();
   const observed = new Set<string>();
@@ -316,7 +386,7 @@ export function checkStructuredCoverage(
       // including endTime and unit constraints; do not re-project it here.
       const field = text(row, '__originalField');
       if (field && numeric(row[field])) {
-        const metric = metricKey(field, plan.translations);
+        const metric = keyForRow(field, row);
         if (metrics.has(metric))
           observed.add(
             observationKey(entity, metric, start.replace(/年$/, '')),
@@ -324,7 +394,7 @@ export function checkStructuredCoverage(
       }
       if (!valueFields.some((field) => numeric(row[field]))) continue;
       for (const field of metricFields) {
-        const metric = metricKey(text(row, field), plan.translations);
+        const metric = keyForRow(text(row, field), row);
         if (metrics.has(metric))
           observed.add(
             observationKey(entity, metric, start.replace(/年$/, '')),

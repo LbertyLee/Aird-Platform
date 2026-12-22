@@ -126,7 +126,7 @@ it('describes a relationship using shared verified years without bridging a miss
 });
 
 it.each([false, true])(
-  'starts external retrieval before the local branch finishes only when cache coverage is incomplete (%s)',
+  'waits for local retrieval to finish before deciding whether to schedule external search (complete=%s)',
   async (complete) => {
     const result = { sources: [], stages: [], answer: '', localCoverageComplete: complete };
     let finishLocal!: () => void;
@@ -137,21 +137,31 @@ it.each([false, true])(
     const coveragePending = new Promise<void>((resolve) => {
       coverageReported = resolve;
     });
-    const searchLocal = jest.fn(async (
-      _user: string, _query: string, _filters: unknown,
-      options: { onLocalCoverageChecked: (complete: boolean) => void },
-    ) => {
-      options.onLocalCoverageChecked(complete);
-      coverageReported();
-      await localPending;
-      return result;
-    });
+    const gaps = complete ? [] : ['贵州发电量'];
+    const searchLocal = jest.fn(
+      async (
+        _user: string,
+        _query: string,
+        _filters: unknown,
+        options: {
+          onLocalCoverageChecked: (complete: boolean, gaps: string[]) => void;
+        },
+      ) => {
+        options.onLocalCoverageChecked(complete, gaps);
+        coverageReported();
+        await localPending;
+        return result;
+      },
+    );
     const searchExternal = jest.fn().mockResolvedValue(result);
     const planSources = jest.fn().mockResolvedValue({});
     const summarize = jest.fn();
     const service = new SearchOrchestratorService(
       { search: searchLocal } as never,
-      { search: searchExternal } as never,
+      {
+        search: searchExternal,
+        getStatus: jest.fn().mockReturnValue({ aiSearch: false }),
+      } as never,
       {
         prepareQueryIntent: async () => ({}),
         prepareQuerySources: planSources,
@@ -170,11 +180,20 @@ it.each([false, true])(
     try {
       await Promise.race([coveragePending, pending]);
       expect(searchLocal).toHaveBeenCalledTimes(1);
-      expect(planSources).toHaveBeenCalledTimes(complete ? 0 : 1);
-      expect(searchExternal).toHaveBeenCalledTimes(complete ? 0 : 1);
+      expect(planSources).not.toHaveBeenCalled();
+      expect(searchExternal).not.toHaveBeenCalled();
     } finally {
       finishLocal();
       await pending;
+    }
+    expect(planSources).toHaveBeenCalledTimes(complete ? 0 : 1);
+    if (!complete) {
+      expect(planSources).toHaveBeenCalledWith(
+        '查找贵州发电量',
+        expect.any(Object),
+        expect.any(Object),
+        gaps,
+      );
     }
     expect(searchExternal).toHaveBeenCalledTimes(complete ? 0 : 1);
     expect(summarize).not.toHaveBeenCalled();
@@ -231,7 +250,7 @@ it('drops other places, periods and similar indicators from a downloaded table',
 
 it('requires numerical evidence for the requested region, year and GDP measure', () => {
   const plan = buildResearchQueryPlanLite('杭州2024年GDP', {
-    indicators: ['GDP'],
+    indicators: ['GDP', '地区生产总值'],
   });
   expect(
     textMatchesRequestedData('杭州市2024年地区生产总值为21860亿元。', plan),
@@ -245,6 +264,10 @@ it('requires numerical evidence for the requested region, year and GDP measure',
   ])
     expect(textMatchesRequestedData(content, plan)).toBe(false);
 });
+
+function fetchUrl(input: Parameters<typeof fetch>[0]) {
+  return new URL(input instanceof Request ? input.url : input);
+}
 
 it('takes exact country and year observations from the official workbook when the API is blocked', async () => {
   const workbook = XLSX.utils.book_new();
@@ -273,6 +296,7 @@ it('takes exact country and year observations from the official workbook when th
   }) as Buffer;
   const mockFetch = jest
     .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('Unexpected extra World Bank request'))
     .mockResolvedValueOnce(new Response(null, { status: 403 }))
     .mockResolvedValueOnce(new Response(new Uint8Array(excel)));
   try {
@@ -290,7 +314,13 @@ it('takes exact country and year observations from the official workbook when th
     };
     const [result] = await bank.fetch(plan, '');
     expect(mockFetch).toHaveBeenCalledTimes(2);
-    expect(result.sourceUrl).toContain('downloadformat=excel');
+    const [api, download] = mockFetch.mock.calls.map(([url]) => fetchUrl(url));
+    expect(api.pathname).toBe('/v2/country/BRA/indicator/SP.POP.TOTL');
+    expect(api.searchParams.get('date')).toBe('2020:2021');
+    expect(download.href).toBe(
+      'https://api.worldbank.org/v2/en/indicator/SP.POP.TOTL?downloadformat=excel',
+    );
+    expect(result.sourceUrl).toBe(download.href);
     expect(
       result.structuredData.map(({ countryCode, year, value, sourceUrl }) => [
         countryCode,
@@ -543,7 +573,16 @@ it('queries multiple World Bank series independently and retains negative growth
       }),
     ]),
   );
-  expect(result.trace.rounds.at(-1)?.actions).toHaveLength(2);
+  const bankActions = result.trace.rounds.flatMap((round) =>
+    (round.actions ?? []).filter((action) => action.kind === 'api'),
+  );
+  expect(bankActions).toHaveLength(2);
+  expect(bankActions.map(({ target }) => target)).toEqual(
+    expect.arrayContaining([
+      expect.stringContaining('/BRA/indicator/NY.GDP.MKTP.KD.ZG'),
+      expect.stringContaining('/BRA/indicator/SP.POP.TOTL'),
+    ]),
+  );
 });
 
 it('searches the planned local statistics site and verifies the downloaded regional rows', async () => {
@@ -552,6 +591,13 @@ it('searches the planned local statistics site and verifies the downloaded regio
   const sourceUrl = site + '/public/table.xlsx';
   const searchSources = jest.fn().mockResolvedValue({
     results: [{ results: [{ url: sourceUrl }] }],
+    attempted: 1,
+    succeeded: 1,
+    failed: 0,
+    skipped: 0,
+  });
+  const discoverSources = jest.fn().mockResolvedValue({
+    results: [],
     attempted: 1,
     succeeded: 1,
     failed: 0,
@@ -572,7 +618,7 @@ it('searches the planned local statistics site and verifies the downloaded regio
     {} as never,
     new ConfigService(),
     { discover } as never,
-    { searchSources, configured: true } as never,
+    { searchSources, discoverSources, configured: true } as never,
   );
   const result = await service.retrieve('owner', scope, async () => ({
     status: 'ready',
@@ -584,6 +630,11 @@ it('searches the planned local statistics site and verifies the downloaded regio
   expect(searchSources).toHaveBeenCalledWith(
     expect.stringContaining('杭州 2021—2023 年末常住人口'),
     expect.arrayContaining([expect.objectContaining({ websiteUrl: site })]),
+  );
+  expect(discoverSources).toHaveBeenCalledWith(
+    expect.stringContaining('杭州'),
+    expect.arrayContaining([site]),
+    'exa',
   );
   expect(discover).toHaveBeenCalledWith(
     [{ sourceUrl }],
@@ -598,7 +649,7 @@ it('searches the planned local statistics site and verifies the downloaded regio
   expect(result.coverage.cells.find((cell) => cell.year === 2022)?.status).toBe(
     'missing',
   );
-  expect(result.trace.rounds.at(-1)?.actions).toEqual(
+  expect(result.trace.rounds.flatMap((round) => round.actions)).toEqual(
     expect.arrayContaining([
       expect.objectContaining({ kind: 'download', target: sourceUrl }),
     ]),
@@ -775,38 +826,46 @@ it('opens the yearbook frame before downloading the structured table', async () 
   const root = 'https://statistics.example.org/yearbook/index.htm';
   const frame = 'https://statistics.example.org/yearbook/left.htm';
   const file = 'https://statistics.example.org/yearbook/gdp.csv';
-  const dns = jest
-    .spyOn(jest.requireActual('node:dns/promises'), 'lookup')
-    .mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
-  const fetcher = jest
-    .spyOn(globalThis, 'fetch')
-    .mockImplementation(async (url) => {
-      const pages: Record<string, [string, string]> = {
-        [root]: ['<frameset><frame src="left.htm"></frameset>', 'text/html'],
-        [frame]: ['<a href="gdp.csv">地区生产总值</a>', 'text/html'],
-        [file]: ['地区,年份,地区生产总值\n上海,2024,53759.53', 'text/csv'],
-      };
-      const [body, contentType] = pages[String(url)];
-      return new Response(body, { headers: { 'Content-Type': contentType } });
+  const pages: Record<string, [string, string]> = {
+    [root]: ['<frameset><frame src="left.htm"></frameset>', 'text/html'],
+    [frame]: ['<a href="gdp.csv">地区生产总值</a>', 'text/html'],
+    [file]: ['地区,年份,地区生产总值\n上海,2024,53759.53', 'text/csv'],
+  };
+  const service = new SiteDataDiscoveryService(
+    new DocumentParserService({} as PdfTextExtractor),
+    new ConfigService(),
+  );
+  const fetchBytes = jest
+    .spyOn(
+      service as unknown as {
+        fetchBytes: (
+          url: string,
+        ) => Promise<{ buffer: Buffer; headers: Headers } | undefined>;
+      },
+      'fetchBytes',
+    )
+    .mockImplementation((url) => {
+      const page = pages[url];
+      if (!page) return Promise.resolve(undefined);
+      const [body, contentType] = page;
+      return Promise.resolve({
+        buffer: Buffer.from(body),
+        headers: new Headers({ 'Content-Type': contentType }),
+      });
     });
-  try {
-    const service = new SiteDataDiscoveryService(
-      new DocumentParserService({} as PdfTextExtractor),
-      new ConfigService(),
-    );
-    const [table] = await service.discover(
-      [{ sourceUrl: root }],
-      '上海2024—2025年GDP',
-    );
-    expect(fetcher.mock.calls.map(([url]) => url)).toEqual([root, frame, file]);
-    expect(table.sourceUrl).toBe(file);
-    expect(table.structuredData).toEqual([
-      { 地区: '上海', 年份: '2024', 地区生产总值: '53759.53' },
-    ]);
-  } finally {
-    fetcher.mockRestore();
-    dns.mockRestore();
-  }
+  const [table] = await service.discover(
+    [{ sourceUrl: root }],
+    '上海2024—2025年GDP',
+  );
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toEqual([
+    root,
+    frame,
+    file,
+  ]);
+  expect(table.sourceUrl).toBe(file);
+  expect(table.structuredData).toEqual([
+    { 地区: '上海', 年份: '2024', 地区生产总值: '53759.53' },
+  ]);
 });
 
 it('continues through a different route when the first evaluation fails', async () => {
@@ -1087,19 +1146,18 @@ it('fills the full requested external debt range from the World Bank series', as
   const plan = buildResearchQueryPlanLite(query);
   plan.metrics = ['外债总量'];
   const bank = new WorldBankDataService();
-  const fetcher = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-    new Response(
-      JSON.stringify([
-        { page: 1, pages: 1 },
-        Array.from({ length: 11 }, (_, index) => ({
-          date: String(2015 + index),
-          countryiso3code: 'CHN',
-          value: 100 + index,
-          indicator: { id: 'DT.DOD.DECT.CD' },
-        })),
-      ]),
-    ),
-  );
+  const observations = Array.from({ length: 11 }, (_, index) => ({
+    date: String(2015 + index),
+    countryiso3code: 'CHN',
+    value: 100 + index,
+    indicator: { id: 'DT.DOD.DECT.CD' },
+  }));
+  const fetcher = jest
+    .spyOn(globalThis, 'fetch')
+    .mockRejectedValue(new Error('Unexpected extra World Bank request'))
+    .mockResolvedValueOnce(
+      Response.json([{ page: 1, pages: 1 }, observations]),
+    );
   try {
     const coverage = new OfficialResearchCoverage(
       bank,
@@ -1116,9 +1174,12 @@ it('fills the full requested external debt range from the World Bank series', as
       true,
     );
     const [result] = await coverage.retrieve();
-    expect(String(fetcher.mock.calls[0][0])).toContain(
-      '/CHN/indicator/DT.DOD.DECT.CD',
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    const requestedUrl = fetchUrl(fetcher.mock.calls[0][0]);
+    expect(requestedUrl.pathname).toBe(
+      '/v2/country/CHN/indicator/DT.DOD.DECT.CD',
     );
+    expect(requestedUrl.searchParams.get('date')).toBe('2015:2025');
     expect(result.officialData).toHaveLength(11);
     expect(result.officialData?.[0]).toMatchObject({
       indicatorCode: 'external_debt_stocks_usd',

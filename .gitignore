@@ -16,9 +16,11 @@ coverage/
 !apps/api/src/research/adaptive-workbook-layout.spec.ts
 !apps/api/src/research/annual-research.service.spec.ts
 !apps/api/src/research/adaptive-data-extraction.service.spec.ts
+!apps/api/src/research/exa-content-hydration.service.spec.ts
 !apps/api/src/research/world-bank-qeds.spec.ts
 !apps/api/src/infrastructure/ai/deepseek-chat.service.spec.ts
 !apps/api/src/modules/search/research-retrieval-graph.spec.ts
+!apps/api/src/modules/search/research-query-plan.spec.ts
 !apps/api/src/modules/search/structured-research-evaluation.spec.ts
 !apps/api/src/modules/search/search-orchestrator.service.spec.ts
 !apps/api/src/modules/analysis/analysis-visualization.spec.ts

@@ -17,6 +17,13 @@ import {
 import type { AnalysisVisualView, ResearchTableMapping } from '@agent/contracts';
 
 export class CreateAnalysisSessionDto {
+  @ApiPropertyOptional({ description: '明确重新提取时使用的原分析会话 ID' })
+  @IsOptional()
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  reextractFromSessionId?: string;
+
   @IsOptional()
   @IsObject()
   tableMapping?: ResearchTableMapping;

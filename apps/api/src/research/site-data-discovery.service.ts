@@ -4,18 +4,13 @@ import { ConfigService } from '@nestjs/config';
 import { DocumentParserService } from './document-parser.service';
 import { decodeExternalHtml } from '../common/utils/external-text-quality';
 import type { CreateSourceInput, SourceEntity } from './research.types';
-import { lookup } from 'node:dns/promises';
-import { request as httpRequest, type RequestOptions } from 'node:http';
-import { request as httpsRequest } from 'node:https';
-import { pipeline, type Transform } from 'node:stream';
-import {
-  createGunzip,
-  createInflate,
-  createBrotliDecompress,
-  createZstdDecompress,
-} from 'node:zlib';
 import { publicResearchWebsite } from '../common/utils/external-search-domain';
-import { isPrivateAddress } from './exa-content-hydration.service';
+import {
+  requestPinned,
+  resolvePublicAddresses,
+  type PublicAddress,
+  type PublicHttpResponse,
+} from './public-http-transport';
 import {
   isPortalEndpoint,
   populationPortalEndpoint,
@@ -31,7 +26,10 @@ import {
   type DataDiscoveryContext,
 } from './data-discovery-intent';
 import { portalHtmlRows } from './portal-html-tables';
-import { selectScopedRows } from './structured-coverage';
+import {
+  checkStructuredCoverage,
+  selectScopedRows,
+} from './structured-coverage';
 import { htmlDataDocument, htmlDocumentBase } from './adaptive-data-document';
 import {
   AdaptiveDataExtractionService,
@@ -69,6 +67,7 @@ export class SiteDataDiscoveryService {
   >();
   private readonly maxPages: number;
   private readonly maxDepth: number;
+  private readonly maxSubjectDepth: number;
   private readonly timeoutMs: number;
   private readonly downloadTimeoutMs: number;
   private readonly rootBudgetMs: number;
@@ -84,10 +83,11 @@ export class SiteDataDiscoveryService {
       1,
       config.get<number>('SITE_DISCOVERY_MAX_PAGES') ?? 8,
     );
-    this.maxDepth = Math.max(
-      0,
-      config.get<number>('SITE_DISCOVERY_MAX_DEPTH') ?? 2,
-    );
+    const depth = config.get<number>('SITE_DISCOVERY_MAX_DEPTH');
+    this.maxDepth = Math.max(0, depth ?? 2);
+    // A catalogue can lead through a topic index and a section before the
+    // product page. Keep any operator-specified depth as a hard limit.
+    this.maxSubjectDepth = Math.max(0, depth ?? 3);
     this.timeoutMs = Math.max(
       1_000,
       config.get<number>('SITE_DISCOVERY_TIMEOUT_MS') ?? 7_000,
@@ -200,8 +200,14 @@ export class SiteDataDiscoveryService {
       Date.now() +
       Math.min(35_000, Math.max(0, Math.floor((deadline - Date.now()) * 0.6)));
     const hostname = rootUrl.hostname.toLowerCase();
-    const queue: CrawlLink[] = [
-      { url: rootUrl.toString(), label: 'search result', depth: 0 },
+    const queue: Array<CrawlLink & { preferred: boolean; priority: number }> = [
+      {
+        url: rootUrl.toString(),
+        label: 'search result',
+        depth: 0,
+        preferred: true,
+        priority: 0,
+      },
     ];
     const visited = new Set<string>();
     const candidates = new Map<string, CrawlLink>();
@@ -272,15 +278,17 @@ export class SiteDataDiscoveryService {
       pages < this.maxPages &&
       Date.now() < navigationDeadline
     ) {
+      // Explore subject and data links before generic navigation. Within each
+      // group, finish shallow branches before spending pages on descendants.
       queue.sort(
         (a, b) =>
-          a.depth - b.depth ||
           Number(Boolean(b.modelSelected)) - Number(Boolean(a.modelSelected)) ||
-          navigationScore(b, query, options.context) -
-            navigationScore(a, query, options.context),
+          Number(b.preferred) - Number(a.preferred) ||
+          a.depth - b.depth ||
+          b.priority - a.priority,
       );
       // Reserve the page budget before starting requests. Process responses in
-      // queue order so network timing cannot change breadth-first prioritization.
+      // queue order so network timing cannot change the next batch.
       const batch: CrawlLink[] = [];
       while (
         queue.length &&
@@ -477,6 +485,29 @@ export class SiteDataDiscoveryService {
                   depth: current.depth + 1,
                 });
               }
+              const plannedResponse = dataResponses.get(apiPlan.url);
+              if (plannedResponse) {
+                const pending = this.download(
+                  apiPlan.url,
+                  query,
+                  root,
+                  deadline,
+                  options.allowUrl,
+                  'documented API response',
+                  options.context,
+                  options.adaptiveBudget,
+                  title,
+                  plannedResponse,
+                );
+                sharedDownloads.set(apiPlan.url, pending);
+                const parsed = await pending;
+                const endpoint = new URL(apiPlan.url);
+                visited.add(endpoint.href);
+                // Empty or unusable responses leave observed alternatives
+                // eligible. Never synthesize a bare endpoint for a retry.
+                if (parsed && coversSelection([parsed], query, options.context))
+                  visited.add(endpoint.origin + endpoint.pathname);
+              }
             }
           }
         }
@@ -564,6 +595,7 @@ export class SiteDataDiscoveryService {
             scripts.set(script, current.url);
         }
         const modelLinks = new Set(modeled?.links.map((link) => link.url));
+        const parentUrl = new URL(current.url);
         for (const link of [...(modeled?.links ?? []), ...observedLinks]) {
           if (
             !this.relatedHost(link.url, hostname) ||
@@ -580,35 +612,46 @@ export class SiteDataDiscoveryService {
             depth: current.depth + 1,
             modelSelected: modelLinks.has(link.url),
           };
-          if (isStructuredUrl(link.url)) {
+          // At the navigation boundary an observed endpoint still has its own
+          // download budget. A subject match must not move it into a dead queue.
+          if (visited.has(this.normalizeUrl(link.url))) continue;
+          if (
+            isStructuredUrl(link.url) ||
+            (item.depth > this.maxDepth && isDownloadEndpoint(item))
+          ) {
             if (!candidates.has(link.url) || item.modelSelected)
               candidates.set(link.url, item);
             continue;
           }
+          if (item.depth > this.maxSubjectDepth) continue;
+          const { priority, subject, preferred } = navigationScore(
+            item,
+            parentUrl,
+            query,
+            options.context,
+          );
           if (
-            item.depth <= this.maxDepth &&
-            (modelLinks.has(link.url) ||
-              isPortalEndpoint(link.url) ||
+            (item.depth <= this.maxDepth || subject) &&
+            (item.modelSelected ||
+              priority > 0 ||
               /portal data/.test(link.label) ||
               isNavigationLink(item.label, link.url) ||
-              discoveryRelevance(query, item.label, link.url, options.context) >
-                0)
-          ) {
-            queue.push(item);
-          } else if (
-            item.depth > this.maxDepth &&
-            (isPortalEndpoint(link.url) || /portal data/.test(link.label))
-          ) {
-            // At the crawl boundary, allow only explicit data endpoints as
-            // bounded downloads. Their responses are inspected but never crawled.
-            if (!candidates.has(link.url) || item.modelSelected)
-              candidates.set(link.url, item);
-          }
+              isPaginationLink(item, parentUrl))
+          )
+            queue.push({ ...item, preferred, priority });
         }
       }
       // Inspect SPA bundles before crawling unrelated navigation links. Many
       // data portals expose their real catalogue only in these static bundles.
       await inspectScripts();
+    }
+    // The page or time limit can leave observed, extensionless downloads in
+    // the queue. Only explicit endpoints may use the separate file budget.
+    for (const item of queue) {
+      if (!item.depth || !isDownloadEndpoint(item)) continue;
+      const url = this.normalizeUrl(item.url);
+      if (!visited.has(url) && (!candidates.has(url) || item.modelSelected))
+        candidates.set(url, { ...item, url });
     }
     // Also inspect scripts found on later pages if the root had no concrete files.
     await inspectScripts();
@@ -699,33 +742,11 @@ export class SiteDataDiscoveryService {
           return pending;
         }),
       );
-    const hasScopedObservations = (input: CreateSourceInput | undefined) => {
-      if (!input) return false;
-      if (!options.context) return true;
-      const context = options.context;
-      return (
-        selectScopedRows(input.structuredData, {
-          originalQuery: query,
-          searchQuery: query,
-          entities: context.entityCodes?.map(({ code }) => code) ?? [],
-          metrics:
-            context.metricCodes?.map(({ label }) => label) ??
-            context.metrics ??
-            [],
-          preferredIndicatorCodes:
-            context.metricCodes?.map(({ code }) => code) ?? [],
-          periods: context.periods ?? [],
-          mustTerms: [],
-          intent: 'metric_query',
-          confidence: 1,
-        }).length > 0
-      );
-    };
     const downloads = await fetchBatch(ordered);
     if (
       selectedRanked.length &&
-      !downloads.some(hasScopedObservations) &&
-      Date.now() < deadline
+      Date.now() < deadline &&
+      !coversSelection(downloads, query, options.context)
     ) {
       const remaining = ranked
         .filter(({ url }) => !selected.has(url))
@@ -943,23 +964,13 @@ export class SiteDataDiscoveryService {
             stage === 'download' ? this.downloadTimeoutMs : this.timeoutMs,
             remainingMs,
           );
-        let dnsTimer: ReturnType<typeof setTimeout> | undefined;
-        const addresses = await Promise.race([
-          lookup(safe.hostname, { all: true, verbatim: true }),
-          new Promise<never>((_resolve, reject) => {
-            dnsTimer = setTimeout(
-              () => reject(new Error('DNS resolution timed out')),
-              Math.max(1, requestDeadline - Date.now()),
-            );
-          }),
-        ]).finally(() => clearTimeout(dnsTimer));
+        const addresses = await resolvePublicAddresses(
+          safe.hostname,
+          requestDeadline,
+        );
         const connectionTimeoutMs = requestDeadline - Date.now();
         if (connectionTimeoutMs <= 0) return fail('deadline');
-        if (
-          !addresses.length ||
-          addresses.some(({ address }) => isPrivateAddress(address))
-        )
-          return fail('dns_rejected');
+        if (!addresses.length) return fail('dns_rejected');
         const next = await this.requestPinned(
           safe,
           addresses,
@@ -1013,140 +1024,13 @@ export class SiteDataDiscoveryService {
 
   private requestPinned(
     url: URL,
-    addresses:
-      | { address: string; family: number }
-      | { address: string; family: number }[],
+    addresses: PublicAddress | PublicAddress[],
     headers: Record<string, string>,
     timeoutMs: number,
-  ): Promise<{ status: number; headers: Headers; buffer: Buffer }> {
-    const candidates = Array.isArray(addresses) ? addresses : [addresses];
-    const pinnedLookup: NonNullable<RequestOptions['lookup']> = (
-      _hostname,
-      options,
-      callback,
-    ) => {
-      if (options.all)
-        callback(
-          null,
-          candidates.map(({ address, family }) => ({ address, family })),
-        );
-      else callback(null, candidates[0].address, candidates[0].family);
-    };
-    return new Promise((resolve, reject) => {
-      let settled = false;
-      const decoders: Transform[] = [];
-      const failRequest = (error: Error) => {
-        if (settled) return;
-        settled = true;
-        for (const decoder of decoders) decoder.destroy();
-        request.destroy(error);
-        reject(error);
-      };
-      const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(
-        url,
-        {
-          headers: {
-            'Accept-Encoding': 'gzip, deflate, br, zstd',
-            'User-Agent': 'ResearchDataFetcher/1.0',
-            ...headers,
-          },
-          // A fresh socket must use these validated addresses, never a pooled one.
-          agent: false,
-          autoSelectFamily: candidates.length > 1,
-          lookup: pinnedLookup,
-          ...(url.protocol === 'https:'
-            ? { servername: url.hostname, rejectUnauthorized: true }
-            : {}),
-          signal: AbortSignal.timeout(Math.max(1, timeoutMs)),
-        } as RequestOptions & { autoSelectFamily?: boolean },
-        (response) => {
-          response.on('error', failRequest);
-          response.on('aborted', () =>
-            failRequest(new Error('response aborted')),
-          );
-          response.on('close', () => {
-            if (!response.complete)
-              failRequest(new Error('response closed before completion'));
-          });
-          const responseHeaders = new Headers();
-          for (let index = 0; index < response.rawHeaders.length; index += 2)
-            responseHeaders.append(
-              response.rawHeaders[index],
-              response.rawHeaders[index + 1],
-            );
-          const status = response.statusCode ?? 0;
-          if (status < 200 || status >= 300) {
-            settled = true;
-            resolve({
-              status,
-              headers: responseHeaders,
-              buffer: Buffer.alloc(0),
-            });
-            response.destroy();
-            return;
-          }
-          const declaredBytes = Number(
-            responseHeaders.get('content-length') ?? 0,
-          );
-          if (declaredBytes > this.maxBytes) {
-            failRequest(new Error('response byte limit exceeded'));
-            return;
-          }
-          const encodings = (responseHeaders.get('content-encoding') ?? '')
-            .split(',')
-            .map((value) => value.trim().toLowerCase())
-            .filter(Boolean);
-          for (const encoding of encodings.reverse()) {
-            if (encoding === 'identity') continue;
-            if (encoding === 'gzip' || encoding === 'x-gzip')
-              decoders.push(createGunzip());
-            else if (encoding === 'deflate') decoders.push(createInflate());
-            else if (encoding === 'br') decoders.push(createBrotliDecompress());
-            else if (encoding === 'zstd') decoders.push(createZstdDecompress());
-            else {
-              failRequest(new Error('unsupported response encoding'));
-              return;
-            }
-          }
-          const body = decoders.at(-1) ?? response;
-          const chunks: Buffer[] = [];
-          let bytes = 0;
-          let wireBytes = 0;
-          response.on('data', (chunk: Buffer) => {
-            wireBytes += chunk.length;
-            if (wireBytes > this.maxBytes)
-              failRequest(new Error('response byte limit exceeded'));
-          });
-          body.on('data', (chunk: Buffer) => {
-            if (settled) return;
-            bytes += chunk.length;
-            if (bytes > this.maxBytes) {
-              failRequest(new Error('response byte limit exceeded'));
-              return;
-            }
-            chunks.push(chunk);
-          });
-          body.on('end', () => {
-            if (settled) return;
-            settled = true;
-            resolve({
-              status,
-              headers: responseHeaders,
-              buffer: Buffer.concat(chunks),
-            });
-          });
-          if (decoders.length)
-            pipeline(
-              response,
-              ...(decoders as [Transform, ...Transform[]]),
-              (error) => {
-                if (error) failRequest(error);
-              },
-            );
-        },
-      );
-      request.on('error', failRequest);
-      request.end();
+  ): Promise<PublicHttpResponse> {
+    return requestPinned(url, addresses, headers, {
+      timeoutMs,
+      maxBytes: this.maxBytes,
     });
   }
 
@@ -1278,15 +1162,54 @@ function isInterfaceDocumentation(label: string, url: string) {
 
 function navigationScore(
   link: CrawlLink,
+  parent: URL,
   query: string,
   context?: DataDiscoveryContext,
 ) {
+  // Score the path and parameters introduced by this link. Shared directories
+  // such as /catalog or /solar carry no information about the next branch.
+  const url = new URL(link.url);
+  const path = url.pathname.split('/');
+  const base = parent.pathname.split('/');
+  let common = 0;
+  while (common < path.length && path[common] === base[common]) common++;
+  const route = [
+    ...path.slice(common),
+    ...[...url.searchParams]
+      .filter(([key, value]) => !parent.searchParams.has(key, value))
+      .flat(),
+  ].join(' ');
+  const labelScore = discoveryRelevance(query, link.label, '', context);
+  const routeScore = discoveryRelevance(query, '', route, context);
+  const subject = labelScore > 5 || routeScore > 0;
+  const explicitRoute =
+    isInterfaceDocumentation(link.label, route) ||
+    isDownloadEndpoint(link) ||
+    /\bdownloads?\b|下载/i.test(`${link.label} ${route}`);
+  const dataRoute = explicitRoute || isDataCatalogue(link.label, route);
+  return {
+    subject,
+    // Prefer explicit downloads and API routes over a matching report, but
+    // don't let generic catalogue descendants displace a subject directory.
+    preferred: subject || explicitRoute,
+    priority: (dataRoute ? 100 : 0) + labelScore + routeScore,
+  };
+}
+
+function isPaginationLink(link: CrawlLink, parent: URL) {
+  const url = new URL(link.url);
+  if (url.origin !== parent.origin || url.pathname !== parent.pathname)
+    return false;
+  const changed = [
+    ...new Set([...url.searchParams.keys(), ...parent.searchParams.keys()]),
+  ].filter((key) => url.searchParams.get(key) !== parent.searchParams.get(key));
   return (
-    (isDataCatalogue(link.label, link.url) ||
-    isInterfaceDocumentation(link.label, link.url) ||
-    isPortalEndpoint(link.url)
-      ? 100
-      : 0) + discoveryRelevance(query, link.label, link.url, context)
+    changed.length > 0 &&
+    changed.every(
+      (key) =>
+        /^(?:page|p|offset|start|cursor|after)$/i.test(key) &&
+        url.searchParams.has(key),
+    )
   );
 }
 
@@ -1303,19 +1226,86 @@ function isStructuredUrl(url: string) {
   return /\.(csv|json|xlsx?)(?:$|[?#])/i.test(url);
 }
 
+function coversSelection(
+  downloads: Array<CreateSourceInput | undefined>,
+  query: string,
+  context?: DataDiscoveryContext,
+) {
+  const files = downloads.filter((file): file is CreateSourceInput => !!file);
+  if (!context || !files.length) return files.length > 0;
+  const scope = {
+    originalQuery: query,
+    searchQuery: query,
+    entities: context.entityCodes?.map(({ code }) => code) ?? [],
+    regions: context.regions,
+    dimensions: context.dimensions,
+    metrics:
+      context.metricCodes?.map(({ label }) => label) ?? context.metrics ?? [],
+    preferredIndicatorCodes:
+      context.preferredIndicatorCodes ??
+      context.metricCodes?.map(({ code }) => code) ??
+      [],
+    translations: context.translations,
+    discovery: context.discovery,
+    periods: context.periods ?? [],
+    mustTerms: [],
+    intent: 'metric_query' as const,
+    confidence: 1,
+  };
+  // Only test completeness when the planner supplied a concrete annual scope.
+  // Several selected files can cover different years of the same request.
+  if (
+    scope.entities.length &&
+    context.metricCodes?.length &&
+    scope.periods.length &&
+    scope.periods.every((period) => /^\d{4}$/.test(period))
+  )
+    return checkStructuredCoverage(files, scope).gaps.length === 0;
+  return files.some(
+    (file) => selectScopedRows(file.structuredData, scope).length > 0,
+  );
+}
+
+function coversRequestedYears(
+  label: string,
+  query: string,
+  context?: DataDiscoveryContext,
+) {
+  const years = (context?.periods?.length ? context.periods.join(' ') : query)
+    .match(/(?:19|20|21)\d{2}/g)
+    ?.map(Number);
+  if (!years || years.length < 2) return false;
+  for (const [, start, end] of label
+    .normalize('NFKC')
+    .matchAll(
+      /\b((?:19|20|21)\d{2})\s*年?\s*(?:[-–—~至到]|to)\s*((?:19|20|21)\d{2}|present\b|current\b|今)/gi,
+    )) {
+    if (
+      years.every(
+        (year) =>
+          year >= Number(start) && (!/^\d/.test(end) || year <= Number(end)),
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
+function isDownloadEndpoint(link: CrawlLink) {
+  return isPortalEndpoint(link.url) || /portal data/.test(link.label);
+}
+
 function linkScore(
   link: CrawlLink,
   query: string,
   context?: DataDiscoveryContext,
 ) {
   const relevance = discoveryRelevance(query, link.label, link.url, context);
-  const dataLink =
-    isStructuredUrl(link.url) ||
-    isPortalEndpoint(link.url) ||
-    /portal data/.test(link.label);
+  const dataLink = isStructuredUrl(link.url) || isDownloadEndpoint(link);
   return (
     (link.modelSelected ? 1000 : 0) +
     (dataLink ? 100 : 0) +
+    (coversRequestedYears(link.label, query, context) ? 15 : 0) +
     (/download|data|dataset|indicator|excel|csv|下载|数据|指标/i.test(
       `${link.label} ${link.url}`,
     )

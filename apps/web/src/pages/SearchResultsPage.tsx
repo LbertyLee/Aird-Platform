@@ -47,6 +47,7 @@ import {
   SEARCH_MAX_WAIT_MS,
   type ResearchHistoryItem,
   type AnalysisSession,
+  type AnalysisSessionInput,
 } from '../api/data-analysis';
 import {
   addResearchSourceLink,
@@ -273,7 +274,7 @@ export default function SearchResultsPage({
   onBack: () => void;
 }) {
   const navigate = useNavigate();
-  const { key: locationKey } = useLocation();
+  const { key: locationKey, pathname } = useLocation();
   const [tab, setTab] = useState<'all' | 'exa' | 'local'>('all');
   const [active, setActive] = useState<ResearchSource | undefined>(undefined);
   const [previewFailed, setPreviewFailed] = useState(false);
@@ -380,7 +381,11 @@ export default function SearchResultsPage({
       if (!automatic || !result || automaticAnalysisRef.current !== automatic)
         return;
       automaticAnalysisRef.current = null;
-      void runAnalysis(result, automatic.sourceIds);
+      void runAnalysis({
+        runId: result.runId,
+        query: result.query,
+        sourceIds: automatic.sourceIds,
+      });
     }
     void getRecentAnalysisSessions([result.runId], controller.signal)
       .then((sessions) => {
@@ -389,10 +394,11 @@ export default function SearchResultsPage({
             (item) =>
               item.runId === result.runId &&
               (!automatic ||
-                sameSourceSelection(
-                  item.selectedSourceIds,
-                  automatic.sourceIds,
-                )),
+                (!item.reextraction &&
+                  sameSourceSelection(
+                    item.selectedSourceIds,
+                    automatic.sourceIds,
+                  ))),
           );
           setSavedAnalysis(saved);
           if (saved) {
@@ -403,9 +409,9 @@ export default function SearchResultsPage({
             const availableIds = new Set(
               result.sources.map((source) => source.id),
             );
-            onSelectionChange(
-              saved.selectedSourceIds.filter((id) => availableIds.has(id)),
-            );
+            const sourceIds =
+              saved.reextraction?.input.sourceIds ?? saved.selectedSourceIds;
+            onSelectionChange(sourceIds.filter((id) => availableIds.has(id)));
           } else {
             startAutomaticAnalysis();
           }
@@ -614,29 +620,51 @@ export default function SearchResultsPage({
     return () => window.clearInterval(timer);
   }, [running, jobStartedAt]);
 
-  const currentAnalysis =
+  // The results page stays mounted behind the workspace. A direct recovery
+  // there can create a newer session while the old one is still in this view.
+  const previousPathnameRef = useRef(pathname);
+  useEffect(() => {
+    const returnedToResults =
+      previousPathnameRef.current !== '/results' && pathname === '/results';
+    previousPathnameRef.current = pathname;
+    if (returnedToResults && savedAnalysis?.reextraction)
+      setSavedAnalysisAttempt((attempt) => attempt + 1);
+  }, [pathname, savedAnalysis?.reextraction]);
+
+  const savedForRun =
     !running && savedAnalysis?.runId === result?.runId
       ? savedAnalysis
       : undefined;
+  const recovery = savedForRun?.reextraction;
+  const currentAnalysis =
+    recovery?.reason === 'empty' ? undefined : savedForRun;
   const selectionChanged = Boolean(
-    currentAnalysis &&
-    !sameSourceSelection(selectedIds, currentAnalysis.selectedSourceIds),
+    savedForRun &&
+    !sameSourceSelection(
+      selectedIds,
+      recovery?.input.sourceIds ?? savedForRun.selectedSourceIds,
+    ),
   );
   const analysisToOpen =
-    !selectionChanged || !selectedSources.length ? currentAnalysis : undefined;
+    !selectionChanged || !selectedSources.length ? savedForRun : undefined;
+  const retryInput = selectionChanged ? undefined : recovery?.input;
   const analysisStatusMessage = creatingAnalysis
     ? '正在提取来源中的数据并生成分析表。'
-    : currentAnalysis?.status === 'partial'
-      ? '研究报告已生成，部分指标或年份缺少数据。可在工作台查看缺项与口径。'
-      : currentAnalysis?.status === 'ready'
-        ? '研究报告已生成。可进入工作台调整数据与图表。'
-        : savedAnalysisLoading
-          ? '正在查找已保存的分析…'
-          : savedAnalysisError
-            ? '历史分析查找失败，请重试。'
-            : allSources.length
-              ? '检索已完成，可使用现有来源生成分析表。'
-              : '未找到可用于分析的来源。';
+    : recovery?.reason === 'empty'
+      ? '上次分析没有可用数值。可重新提取已选来源，或重新检索获取新来源。'
+      : recovery?.reason === 'outdated'
+        ? '这份分析由旧版本生成。可重新提取数据，原记录会保留。'
+        : currentAnalysis?.status === 'partial'
+          ? '研究报告已生成，部分指标或年份缺少数据。可在工作台查看缺项与口径。'
+          : currentAnalysis?.status === 'ready'
+            ? '研究报告已生成。可进入工作台调整数据与图表。'
+            : savedAnalysisLoading
+              ? '正在查找已保存的分析…'
+              : savedAnalysisError
+                ? '历史分析查找失败，请重试。'
+                : allSources.length
+                  ? '检索已完成，可使用现有来源生成分析表。'
+                  : '未找到可用于分析的来源。';
   const progressStages = buildSearchWorkflowSteps({
     status: reanalyzing ? 'running' : progressStatus,
     stage: reanalyzing ? 'planning' : liveStage,
@@ -887,26 +915,27 @@ export default function SearchResultsPage({
     tableMapping?: ResearchTableMapping,
   ) {
     if (!result || running || savedAnalysisLoading || reanalyzing) return;
-    void runAnalysis(result, sourceIds, tableMapping, locationKey);
+    void runAnalysis(
+      { runId: result.runId, query: result.query, sourceIds, tableMapping },
+      locationKey,
+    );
   }
 
   async function runAnalysis(
-    searchResult: ResearchSearchResponse,
-    sourceIds: string[],
-    tableMapping?: ResearchTableMapping,
+    input: AnalysisSessionInput,
     openFromLocation?: string,
   ) {
+    const { runId, sourceIds, tableMapping } = input;
     if (!sourceIds.length || analysisAbortRef.current) return;
     const controller = new AbortController();
     analysisAbortRef.current = controller;
-    const { runId, query } = searchResult;
     setCreatingAnalysis(true);
     onAnalysisPending(true);
     setActionError('');
     const complete = (analysis: AnalysisSession) => {
       setSavedAnalysis(analysis);
       setSavedAnalysisError(false);
-      onAnalysisReady(analysis.id);
+      onAnalysisReady(analysis.reextraction ? null : analysis.id);
       if (
         openFromLocation !== undefined &&
         openFromLocation === locationKeyRef.current
@@ -914,15 +943,7 @@ export default function SearchResultsPage({
         openWorkbench(analysis.id);
     };
     try {
-      const analysis = await createAnalysisSession(
-        {
-          runId,
-          query,
-          sourceIds,
-          tableMapping,
-        },
-        controller.signal,
-      );
+      const analysis = await createAnalysisSession(input, controller.signal);
       if (
         analysisAbortRef.current !== controller ||
         controller.signal.aborted ||
@@ -937,6 +958,12 @@ export default function SearchResultsPage({
         analysisRunRef.current !== runId
       )
         return;
+      // A matching recent session may predate this explicit retry. Only the
+      // work job can identify the new session for this request.
+      if (input.reextractFromSessionId && isGatewayTimeout(error)) {
+        setActionError('重新提取超时。请稍后再试，系统会继续查询本次任务。');
+        return;
+      }
       if (!tableMapping && isGatewayTimeout(error)) {
         setActionError('服务响应超时，正在确认分析结果是否已保存...');
         const recovered = await recoverAnalysisSession(
@@ -1348,6 +1375,18 @@ export default function SearchResultsPage({
                     重试查找历史分析
                   </button>
                 )}
+                {retryInput && analysisToOpen && (
+                  <button
+                    type="button"
+                    className="reserve-action"
+                    disabled={
+                      reanalyzing || creatingAnalysis || savedAnalysisLoading
+                    }
+                    onClick={() => openWorkbench(analysisToOpen.id)}
+                  >
+                    查看原分析
+                  </button>
+                )}
                 <button
                   type="button"
                   className="generate-analysis-action"
@@ -1358,9 +1397,11 @@ export default function SearchResultsPage({
                     savedAnalysisLoading
                   }
                   onClick={() =>
-                    analysisToOpen
-                      ? openWorkbench(analysisToOpen.id)
-                      : navigate('/analysis?view=matrix')
+                    retryInput
+                      ? void runAnalysis(retryInput, locationKey)
+                      : analysisToOpen
+                        ? openWorkbench(analysisToOpen.id)
+                        : navigate('/analysis?view=matrix')
                   }
                 >
                   {creatingAnalysis ? (
@@ -1370,9 +1411,11 @@ export default function SearchResultsPage({
                   )}
                   {creatingAnalysis
                     ? '正在处理所选文档…'
-                    : analysisToOpen
-                      ? '查看数据分析工作台'
-                      : '生成数据分析表'}
+                    : retryInput
+                      ? '重新提取数据'
+                      : analysisToOpen
+                        ? '查看数据分析工作台'
+                        : '生成数据分析表'}
                 </button>
                 {creatingAnalysis && (
                   <button
@@ -2183,6 +2226,8 @@ async function recoverAnalysisSession(
       );
       const match = sessions.find(
         (item) =>
+          item.runId === runId &&
+          !item.reextraction &&
           item.selectedSourceIds.length === expected.length &&
           [...item.selectedSourceIds]
             .sort()

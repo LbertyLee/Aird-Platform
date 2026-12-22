@@ -9,6 +9,7 @@ import {
 } from '../modules/analysis/unit-normalize';
 import { readLegacyExcel } from '../modules/dataset/legacy-office';
 import type { DataDiscoveryContext } from './data-discovery-intent';
+import { metricTranslationKey } from '../modules/search/research-metric-aliases';
 import {
   countryCode,
   countrySearchAliases,
@@ -720,7 +721,20 @@ export function executeDataPlan(
     const metric = context.metricCodes?.find(
       (item) => item.code === series.metricCode,
     );
-    if (!validMetricHeaders(grid, series, metric?.label)) {
+    const labelKey = metric && metricTranslationKey(metric.label);
+    const translation =
+      labelKey &&
+      context.translations?.find(
+        ({ zh, en }) =>
+          metricTranslationKey(zh) === labelKey ||
+          metricTranslationKey(en) === labelKey,
+      );
+    const labels = translation
+      ? [translation.zh, translation.en]
+      : metric
+        ? [metric.label]
+        : [];
+    if (!validMetricHeaders(grid, series, labels)) {
       errors.push(
         `指标 ${series.metricCode} 的表头与 valueIndex=${series.valueIndex} 不符，请在 metricRefs 中依次引用同组的上层和末级表头，核对总计与分项：${series.metricRef}`,
       );
@@ -850,6 +864,14 @@ export function executeDataPlan(
           : {}),
         indicatorCode: series.metricCode,
         indicator: metric?.label ?? evidence.get(series.metricRef),
+        // Re-analysis can have only the original request label. Preserve its
+        // explicit translation without replacing the source header citation.
+        ...(translation
+          ? {
+              indicatorChinese: translation.zh,
+              indicatorEnglish: translation.en,
+            }
+          : {}),
         year,
         period,
         value: Number(raw.replace(/[,%]/g, '')),
@@ -1020,7 +1042,7 @@ function repeatedHeaderGroup(
 function validMetricHeaders(
   grid: DataDocument['grids'][number],
   series: z.infer<typeof seriesSchema>,
-  requestedLabel?: string,
+  requestedLabels: string[],
 ): boolean {
   const { metricRefs, metricRef, axis, valueIndex, start } = series;
   const coordinate = (ref: string) => {
@@ -1042,30 +1064,24 @@ function validMetricHeaders(
       index - 1,
       parentLevel ? line(parentLevel) : undefined,
     );
-  if (!metricRefs) {
-    // Search backwards to the selected table's nearest header. Earlier tables
-    // above that header cannot impose their hierarchy on this table.
-    if (axis === 'wide' || series.metricIndex) return true;
-    const lower = Math.max(1, coordinate(metricRef)?.level ?? 1);
-    for (let level = start - 1; level >= lower; level--) {
-      const labels = line(level);
-      const value = labels[valueIndex - 1]?.trim() ?? '';
-      const period = series.periodIndex
-        ? (labels[series.periodIndex - 1]?.trim() ?? '')
-        : '';
-      if (/\d{4}/.test(period) || /^[+-]?[\d,.]+%?$/.test(value)) continue;
-      if (groupAt(level, level - 1)) return false;
-      if (value) return true;
-    }
-    return true;
+  if (axis === 'wide' || series.metricIndex) return !metricRefs;
+  // A path ending above the repeated leaf cannot distinguish a total from a
+  // component. Limit the search to this table, skipping preceding data rows.
+  const lower = metricRefs
+    ? (coordinate(metricRefs.at(-1) ?? '')?.level ?? 0) + 1
+    : Math.max(1, coordinate(metricRef)?.level ?? 1);
+  for (let level = start - 1; level >= lower; level--) {
+    const labels = line(level);
+    const value = labels[valueIndex - 1]?.trim() ?? '';
+    const period = series.periodIndex
+      ? (labels[series.periodIndex - 1]?.trim() ?? '')
+      : '';
+    if (/\d{4}/.test(period) || /^[+-]?[\d,.]+%?$/.test(value)) continue;
+    if (groupAt(level, level - 1)) return false;
+    if (value && !metricRefs && !coordinate(metricRef)) break;
   }
-  if (
-    axis === 'wide' ||
-    metricRefs.length < 2 ||
-    !metricRefs.includes(metricRef) ||
-    series.metricIndex
-  )
-    return false;
+  if (!metricRefs) return true;
+  if (metricRefs.length < 2 || !metricRefs.includes(metricRef)) return false;
   let previous = 0;
   for (const ref of metricRefs) {
     const cell = coordinate(ref);
@@ -1080,8 +1096,21 @@ function validMetricHeaders(
   }
   const leaf = coordinate(metricRefs.at(-1)!)!;
   if (leaf.index !== valueIndex) return false;
-  const requested = requestedLabel?.trim().toLowerCase();
+  const requested = new Set(
+    requestedLabels.map(metricTranslationKey).filter(Boolean),
+  );
   const total = /^(?:total|总计|合计)$/i;
+  const ancestors: string[] = [];
+  const matchesPath = (path: string[]) => {
+    const reversed = [...path].reverse();
+    return (
+      requested.has(path.join(' ')) ||
+      requested.has(reversed.join(' ')) ||
+      requested.has(path.join(' of ')) ||
+      requested.has(path.join('')) ||
+      requested.has(reversed.join(''))
+    );
+  };
   for (let index = 1; index < metricRefs.length; index++) {
     const parent = coordinate(metricRefs[index - 1])!;
     const child = coordinate(metricRefs[index])!;
@@ -1103,21 +1132,58 @@ function validMetricHeaders(
     )
       return false;
     if (!group && parent.index !== child.index) return false;
+    if (group) {
+      // A blank spacer is harmless. A populated level within the selected
+      // group must be cited, or a subtotal could be presented as the total.
+      for (let level = parent.level + 1; level < child.level; level++) {
+        const populated = line(level)
+          .slice(group.start, group.end)
+          .map((cell) => cell.trim())
+          .filter(Boolean);
+        if (!populated.length) continue;
+        const unit = coordinate(series.unitRef);
+        if (
+          !unit ||
+          unit.level !== level ||
+          unit.index - 1 < group.start ||
+          unit.index - 1 >= group.end ||
+          populated.some((cell) => {
+            const normalized = explicitUnit(cell);
+            return (
+              unitDimension(normalized) === 'unknown' ||
+              normalized !== explicitUnit(line(level)[unit.index - 1])
+            );
+          })
+        )
+          return false;
+      }
+    }
     const labels = line(child.level).map((label) => label.trim());
+    if (!requested.size) continue;
+    const heading = metricTranslationKey(headings[parent.index - 1]);
+    ancestors.push(heading);
+    const selected = labels[child.index - 1];
     if (
-      requested &&
-      headings.some((label) => label.trim().toLowerCase() === requested)
+      group &&
+      labels.slice(group.start, group.end).some((label) => total.test(label))
     ) {
-      if (headings[parent.index - 1].trim().toLowerCase() !== requested)
+      // A repeated total/component block must support both parts of the
+      // requested label. A detached footnote is optional only if unambiguous.
+      const siblings = labels.slice(group.start, group.end);
+      const withoutNote = (label: string) =>
+        metricTranslationKey(label).replace(/\s+\d{1,2}$/, '');
+      const parts = [metricTranslationKey(selected)];
+      const plain = withoutNote(selected);
+      if (siblings.filter((label) => withoutNote(label) === plain).length === 1)
+        parts.push(plain);
+      if (total.test(selected) && matchesPath(ancestors)) continue;
+      if (!parts.some((part) => matchesPath([...ancestors, part])))
         return false;
-      const siblings = group
-        ? labels.slice(group.start, group.end)
-        : [labels[child.index - 1]];
-      if (
-        siblings.some((label) => total.test(label)) &&
-        !total.test(labels[child.index - 1])
-      )
-        return false;
+    } else if (
+      headings.some((label) => requested.has(metricTranslationKey(label))) &&
+      !requested.has(heading)
+    ) {
+      return false;
     }
   }
   return true;

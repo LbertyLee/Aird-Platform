@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import {
   UnWppDataService,
   isWppSource,
@@ -54,6 +55,7 @@ import {
 } from '@agent/contracts';
 import {
   researchEntityKey,
+  requestedStructuredMetrics,
   scopeStructuredSource,
 } from '../../research/structured-coverage';
 import {
@@ -66,6 +68,8 @@ import {
   inferQueryDimensionHints,
 } from './indicator-query-rank';
 import { buildResearchQueryPlanLite } from '../search/research-query-plan';
+import type { ResearchQueryPlan } from '../search/research-query-plan';
+import { metricTranslationKey } from '../search/research-metric-aliases';
 import {
   explicitYearRangePeriods,
   periodsFromRecentYearPhrase,
@@ -153,6 +157,8 @@ type IndicatorOption = {
   mappedSourceIds: string[];
 };
 
+const ANALYSIS_PIPELINE_VERSION = 18;
+
 type AnalysisResult = {
   coverage?: AnnualCoverage;
   tableMapping?: ResearchTableMapping;
@@ -182,6 +188,41 @@ type AnalysisResult = {
   /** Dev/debug: full prompts + document excerpts sent to the extraction model. */
   llmExtractionTraces?: LlmExtractionTrace[];
 };
+
+function isUsableObservation(item: AnalysisObservation) {
+  return (
+    item.normalizationStatus !== 'unknown' &&
+    Number.isFinite(item.normalizedValue ?? item.value)
+  );
+}
+
+// Annual snapshots and manual mappings have their own interpretation of the data.
+function reextractionReason(result: Partial<AnalysisResult>) {
+  if (result.coverage || result.tableMapping) return undefined;
+  if (!result.observations?.some(isUsableObservation)) return 'empty';
+  if (result.pipelineVersion !== ANALYSIS_PIPELINE_VERSION) return 'outdated';
+}
+
+function reextractionFor(
+  result: Partial<AnalysisResult>,
+  sessionId: string,
+  sourceIds: string[],
+  indicatorIds: string[],
+) {
+  const reason = reextractionReason(result);
+  if (!reason || !result.runId || !result.query || !sourceIds.length)
+    return undefined;
+  return {
+    reason,
+    input: {
+      reextractFromSessionId: sessionId,
+      runId: result.runId,
+      query: result.query,
+      sourceIds,
+      ...(indicatorIds.length ? { indicatorIds } : {}),
+    },
+  };
+}
 
 /** Builds a persisted, server-validated analysis context from selected search sources. */
 @Injectable()
@@ -235,6 +276,25 @@ export class AnalysisSessionService {
       throw new ForbiddenException('所选来源不属于本次检索结果。');
     }
 
+    if (dto.reextractFromSessionId) {
+      const original = await this.readSession(
+        userId,
+        dto.reextractFromSessionId,
+      );
+      const input = original.reextraction?.input;
+      if (
+        !input ||
+        dto.tableMapping ||
+        dto.runId !== input.runId ||
+        dto.query.trim() !== input.query ||
+        !isDeepStrictEqual(dto.sourceIds, input.sourceIds) ||
+        !isDeepStrictEqual(dto.indicatorIds ?? [], input.indicatorIds ?? [])
+      )
+        throw new BadRequestException(
+          '请按原分析会话的检索条件和选择重新提取。',
+        );
+    }
+
     const sources = await this.repository.getSourcesByIds(sourceIds);
     if (sources.length !== sourceIds.length) {
       throw new NotFoundException('部分已选来源已失效，请重新检索。');
@@ -256,31 +316,30 @@ export class AnalysisSessionService {
         )
       : sources;
 
-    const existing = await this.prisma.analysisSession.findFirst({
-      where: {
-        userId,
-        selectedSourceIds: { equals: sourceIds },
-        selectedIndicatorIds: {
-          equals: uniqueIds(dto.indicatorIds ?? []).sort(),
-        },
-        AND: [
-          { resultJson: { path: ['runId'], equals: dto.runId } },
-          { resultJson: { path: ['query'], equals: dto.query.trim() } },
-        ],
-      },
-      orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
-      select: { id: true, createdAt: true, resultJson: true },
-    });
-    if (
-      !mapping &&
-      existing?.resultJson &&
-      typeof existing.resultJson === 'object'
-    ) {
+    const indicatorIds = uniqueIds(dto.indicatorIds ?? []).sort();
+    const existing =
+      mapping || dto.reextractFromSessionId
+        ? null
+        : await this.prisma.analysisSession.findFirst({
+            where: {
+              userId,
+              selectedSourceIds: { equals: sourceIds },
+              selectedIndicatorIds: { equals: indicatorIds },
+              AND: [
+                { resultJson: { path: ['runId'], equals: dto.runId } },
+                { resultJson: { path: ['query'], equals: dto.query.trim() } },
+              ],
+            },
+            orderBy: [{ updatedAt: 'desc' }, { createdAt: 'desc' }],
+            select: { id: true, createdAt: true, resultJson: true },
+          });
+    if (existing?.resultJson && typeof existing.resultJson === 'object') {
       const result = existing.resultJson as unknown as AnalysisResult;
       if (
         !result.tableMapping &&
-        result.pipelineVersion === 16 &&
-        result.status === 'ready'
+        !result.coverage &&
+        result.status === 'ready' &&
+        !reextractionReason(result)
       )
         return {
           id: existing.id,
@@ -302,7 +361,11 @@ export class AnalysisSessionService {
         '手动字段映射用于普通表格分析。年度已核验数据保留原始口径。',
       );
     const context = searchContext(run.filters, run.resultJson);
-    const queryPlan = buildResearchQueryPlanLite(dto.query.trim(), context);
+    const queryPlan = withSavedResearchSemantics(
+      buildResearchQueryPlanLite(dto.query.trim(), context),
+      selectedSources,
+      searchContext(run.filters, {}).indicators,
+    );
     const scopedSources = annual
       ? selectedSources
       : selectedSources.flatMap((source) =>
@@ -338,6 +401,7 @@ export class AnalysisSessionService {
           hydratedSources,
           dto.indicatorIds,
           context,
+          queryPlan,
         );
     logStage(
       'prepare',
@@ -364,7 +428,7 @@ export class AnalysisSessionService {
             ? AnalysisSessionStatus.READY
             : AnalysisSessionStatus.PARTIAL,
         selectedSourceIds: sourceIds,
-        selectedIndicatorIds: uniqueIds(dto.indicatorIds ?? []).sort(),
+        selectedIndicatorIds: indicatorIds,
         sourceSummary: result.sources as unknown as Prisma.InputJsonValue,
         resultJson: result as unknown as Prisma.InputJsonValue,
       },
@@ -381,6 +445,12 @@ export class AnalysisSessionService {
       id: session.id,
       createdAt: session.createdAt.toISOString(),
       ...result,
+      reextraction: reextractionFor(
+        result,
+        session.id,
+        sourceIds,
+        indicatorIds,
+      ),
       visualDatasets: buildVisualDatasets(result),
     };
   }
@@ -538,24 +608,45 @@ export class AnalysisSessionService {
   }
 
   async get(userId: string, id: string) {
+    const result = await this.readSession(userId, id);
+    return { ...result, visualDatasets: buildVisualDatasets(result) };
+  }
+
+  private async readSession(userId: string, id: string) {
     const session = await this.prisma.analysisSession.findFirst({
       where: { id, userId },
-      select: { id: true, createdAt: true, resultJson: true },
+      select: {
+        id: true,
+        createdAt: true,
+        resultJson: true,
+        selectedSourceIds: true,
+        selectedIndicatorIds: true,
+      },
     });
     if (!session) throw new NotFoundException('分析会话不存在或无权访问。');
     if (!session.resultJson || typeof session.resultJson !== 'object') {
       throw new NotFoundException('分析会话结果不存在。');
     }
-    const result = session.resultJson as unknown as Partial<AnalysisResult>;
+    const stored = session.resultJson as unknown as Partial<AnalysisResult>;
+    const result = {
+      ...stored,
+      observations: Array.isArray(stored.observations)
+        ? stored.observations
+        : [],
+      summary: Array.isArray(stored.summary) ? stored.summary : [],
+    };
     return {
+      ...result,
       id: session.id,
       createdAt: session.createdAt.toISOString(),
-      ...result,
-      visualDatasets: buildVisualDatasets(result),
-      observations: Array.isArray(result.observations)
-        ? result.observations
-        : [],
-      summary: Array.isArray(result.summary) ? result.summary : [],
+      // The result contains only sources remaining after scoping. A retry needs
+      // the original selection, even if the previous filter removed every row.
+      reextraction: reextractionFor(
+        result,
+        session.id,
+        jsonStringArray(session.selectedSourceIds),
+        jsonStringArray(session.selectedIndicatorIds),
+      ),
     };
   }
 
@@ -634,6 +725,7 @@ export class AnalysisSessionService {
       visualReport: _previousReport,
       ...result
     } = session;
+    delete result.reextraction;
     const next = {
       ...result,
       presentation,
@@ -692,6 +784,7 @@ export class AnalysisSessionService {
       visualDatasets: _datasets,
       ...result
     } = session;
+    delete result.reextraction;
     const visualReport = {
       ...report,
       title: dto.title,
@@ -850,6 +943,7 @@ export class AnalysisSessionService {
     sources: SourceEntity[],
     requestedIndicatorIds?: string[],
     context: Record<string, string[]> = {},
+    queryPlan: ResearchQueryPlan = buildResearchQueryPlanLite(query, context),
   ): Promise<AnalysisResult> {
     const prepareStartedAt = Date.now();
     const logPrepareStage = (stage: string, extra = '') => {
@@ -915,13 +1009,6 @@ export class AnalysisSessionService {
       definition: indicator.definition,
       aliases: indicator.aliases.map((alias) => alias.alias),
     }));
-    const queryPlan = buildResearchQueryPlanLite(query, {
-      countries: context.countries,
-      regions: context.regions,
-      entities: context.entities,
-      indicators: context.indicators,
-      timeRanges: context.timeRanges,
-    });
     const selection = selectIndicatorsForExtraction(query, rankable, {
       indicatorHints: context.indicators,
     });
@@ -941,14 +1028,15 @@ export class AnalysisSessionService {
       ...explicit.map((item) => item.code),
     ]);
     const dimensionHints = inferQueryDimensionHints(query);
-    const contextEntities = uniqueIds([
-      ...queryPlan.entities,
-      ...(context.countries ?? []),
-      ...(context.regions ?? []),
-      ...(context.entities ?? []),
-    ]);
-    if (contextEntities.length)
-      dimensionHints.entities = contextEntities.map(normalizeDisplayEntity);
+    const contextEntities = uniqueIds(
+      [
+        ...queryPlan.entities,
+        ...(context.countries ?? []),
+        ...(context.regions ?? []),
+        ...(context.entities ?? []),
+      ].map(normalizeDisplayEntity),
+    );
+    if (contextEntities.length) dimensionHints.entities = contextEntities;
     const recentPeriods =
       periodsFromRecentYearPhrase(query) ?? explicitYearRangePeriods(query);
     if (recentPeriods) {
@@ -974,7 +1062,7 @@ export class AnalysisSessionService {
       `期望年份：${dimensionHints.periods.join('、') || '（未指定）'}`,
       '只抽取原文明确支持的实体、年份及数值；实体或年份与上述期望明显不符时跳过该条，不要编造。',
     ].join('\n');
-    const preferredIndicatorIds = extractionCatalog
+    const requestedPreferredIndicatorIds = extractionCatalog
       .filter((item) => preferredCodes.includes(item.code))
       .map((item) => item.id);
     const configuredByCode = new Map(
@@ -1321,19 +1409,32 @@ export class AnalysisSessionService {
     const inferredLabels = uniqueIds(
       sources.flatMap((source) =>
         structuredValues(source.structuredData)
-          .map(
-            (row) =>
-              row.indicator ??
-              row.indicatorName ??
-              row.metric ??
-              row['指标'] ??
+          .flatMap((row) =>
+            [
+              row.indicator,
+              row.indicatorName,
+              row.indicatorChinese,
+              row.indicatorEnglish,
+              row.metric,
+              row['指标'],
               row['指标名称'],
+            ].filter(
+              (label): label is string | number =>
+                typeof label === 'string' || typeof label === 'number',
+            ),
           )
-          .filter(
-            (label): label is string | number =>
-              typeof label === 'string' || typeof label === 'number',
-          )
-          .map(String),
+          .flatMap((label) => {
+            const text = String(label);
+            const translation = queryPlan.translations?.find(({ zh, en }) =>
+              [zh, en].some(
+                (term) =>
+                  metricTranslationKey(term) === metricTranslationKey(text),
+              ),
+            );
+            return translation
+              ? [text, translation.zh, translation.en]
+              : [text];
+          }),
       ),
     );
     const inferredIndicators = inferredCodes.length
@@ -1395,6 +1496,61 @@ export class AnalysisSessionService {
         inferredByLabel.set(normalizeLabel(alias.alias), indicator),
       );
     });
+    for (const { zh, en } of queryPlan.translations ?? []) {
+      const candidates = allInferredIndicators.filter((indicator) =>
+        [
+          indicator.name,
+          ...(indicator.aliases?.map((alias) => alias.alias) ?? []),
+        ].some((label) =>
+          [zh, en].some(
+            (term) =>
+              metricTranslationKey(term) === metricTranslationKey(label),
+          ),
+        ),
+      );
+      if (candidates.length !== 1) continue;
+      for (const label of [zh, en]) {
+        const key = normalizeLabel(label);
+        const existing = inferredByLabel.get(key);
+        if (!existing || existing.id === candidates[0].id)
+          inferredByLabel.set(key, candidates[0]);
+      }
+    }
+    const inferredIndicatorFor = (value: Record<string, unknown>) => {
+      const rawCode = value.indicatorCode ?? value.indicator_code;
+      const code = inferredByCode.get(
+        typeof rawCode === 'string' || typeof rawCode === 'number'
+          ? String(rawCode)
+          : '',
+      );
+      if (code) return code;
+      const candidates = uniqueIds(
+        [
+          value.indicator,
+          value.indicatorName,
+          value.indicatorChinese,
+          value.indicatorEnglish,
+          value.metric,
+          value['指标'],
+          value['指标名称'],
+        ]
+          .filter(
+            (label): label is string | number =>
+              typeof label === 'string' || typeof label === 'number',
+          )
+          .map((label) => inferredByLabel.get(normalizeLabel(String(label))))
+          .filter(
+            (indicator): indicator is (typeof allInferredIndicators)[number] =>
+              indicator !== undefined,
+          )
+          .map((indicator) => indicator.id),
+      );
+      return candidates.length === 1
+        ? allInferredIndicators.find(
+            (indicator) => indicator.id === candidates[0],
+          )
+        : undefined;
+    };
 
     const rows: AnalysisRow[] = [];
     const observations: AnalysisObservation[] = [];
@@ -1407,6 +1563,8 @@ export class AnalysisSessionService {
     >();
     let truncatedSources = 0;
     const tableRecognitionWarnings: string[] = [];
+    let nativeUnitFallbackCount = 0;
+    const sourceSeriesCatalogCodes = new Map<string, string>();
     for (const source of sources) {
       let values = structuredValues(source.structuredData);
       if (
@@ -1500,22 +1658,41 @@ export class AnalysisSessionService {
               mapping.datasetField.fieldName,
             ),
           );
+          const isModelLayout =
+            value.extractionMethod === 'model_layout' &&
+            typeof value.indicator === 'string' &&
+            value.indicator.trim().length > 0 &&
+            value.citation !== null &&
+            typeof value.citation === 'object' &&
+            typeof (value.citation as Record<string, unknown>).valueRef ===
+              'string';
+          const catalogIndicator = inferredIndicatorFor(value);
+          // A label match alone cannot establish a conversion. Keep the
+          // original unit in its own series, separate from catalog totals.
+          const originalUnit = sourceUnit(value);
+          const useSourceUnit =
+            isModelLayout &&
+            source.origin === 'exa' &&
+            !matchedMappings.length &&
+            catalogIndicator &&
+            originalUnit &&
+            normalizeObservationUnits({
+              value: numericValue(value.value),
+              originalUnit,
+              targetUnit: catalogIndicator.unit,
+              period: periodAndEntity(value).period,
+            }).normalizationStatus === 'unknown';
+          if (useSourceUnit) nativeUnitFallbackCount += 1;
+          // A catalog label does not identify a particular source category.
+          // Keep verified layout categories in independent original-unit series.
+          const preserveLayoutCategory =
+            isModelLayout &&
+            !matchedMappings.length &&
+            Boolean(categoryOf(value).category);
           const inferredIndicator =
-            inferredByCode.get(
-              String(value.indicatorCode ?? value.indicator_code ?? ''),
-            ) ??
-            inferredByLabel.get(
-              normalizeLabel(
-                String(
-                  value.indicator ??
-                    value.indicatorName ??
-                    value.metric ??
-                    value['指标'] ??
-                    value['指标名称'] ??
-                    '',
-                ),
-              ),
-            );
+            useSourceUnit || preserveLayoutCategory
+              ? undefined
+              : catalogIndicator;
           const hasInferredMapping = inferredIndicator
             ? matchedMappings.some(
                 (mapping) => mapping.indicator.id === inferredIndicator.id,
@@ -1600,14 +1777,6 @@ export class AnalysisSessionService {
               (observationCounts.get(source.id) ?? 0) + 1,
             );
           }
-          const isModelLayout =
-            value.extractionMethod === 'model_layout' &&
-            typeof value.indicator === 'string' &&
-            value.indicator.trim().length > 0 &&
-            value.citation !== null &&
-            typeof value.citation === 'object' &&
-            typeof (value.citation as Record<string, unknown>).valueRef ===
-              'string';
           if (
             (isModelLayout ||
               ((source.origin === 'upload' ||
@@ -1635,6 +1804,8 @@ export class AnalysisSessionService {
               const prefix =
                 source.origin === 'upload' ? 'uploaded' : 'downloaded';
               const code = `${prefix}:${JSON.stringify([source.id, value.__sheet ?? '', name, unit])}`;
+              if (catalogIndicator)
+                sourceSeriesCatalogCodes.set(code, catalogIndicator.code);
               uploadedIndicators.set(code, {
                 id: code,
                 code,
@@ -1688,51 +1859,14 @@ export class AnalysisSessionService {
             )
             .map((mapping) => mapping.indicator.name),
         );
-        if (
-          allInferredIndicators.some((indicator) =>
+        for (const indicator of allInferredIndicators) {
+          if (
             values.some(
-              (value) =>
-                String(value.indicatorCode ?? value.indicator_code ?? '') ===
-                  indicator.code ||
-                inferredByLabel.get(
-                  normalizeLabel(
-                    String(
-                      value.indicator ??
-                        value.indicatorName ??
-                        value.metric ??
-                        value['指标'] ??
-                        value['指标名称'] ??
-                        '',
-                    ),
-                  ),
-                )?.id === indicator.id,
-            ),
+              (value) => inferredIndicatorFor(value)?.id === indicator.id,
+            ) &&
+            !mappedNames.includes(indicator.name)
           )
-        ) {
-          allInferredIndicators.forEach((indicator) => {
-            if (
-              !values.some(
-                (value) =>
-                  String(value.indicatorCode ?? value.indicator_code ?? '') ===
-                    indicator.code ||
-                  inferredByLabel.get(
-                    normalizeLabel(
-                      String(
-                        value.indicator ??
-                          value.indicatorName ??
-                          value.metric ??
-                          value['指标'] ??
-                          value['指标名称'] ??
-                          '',
-                      ),
-                    ),
-                  )?.id === indicator.id,
-              )
-            )
-              return;
-            if (!mappedNames.includes(indicator.name))
-              mappedNames.push(indicator.name);
-          });
+            mappedNames.push(indicator.name);
         }
         mappedNames.push(
           ...[...uploadedNames].filter((name) => !mappedNames.includes(name)),
@@ -1897,7 +2031,10 @@ export class AnalysisSessionService {
 
     const requested = uniqueIds(requestedIndicatorIds ?? []);
     // Keep requested catalog indicators first and expose numeric upload fields below.
-    const indicatorIds = uniqueIds([...preferredIndicatorIds, ...requested]);
+    const indicatorIds = uniqueIds([
+      ...requestedPreferredIndicatorIds,
+      ...requested,
+    ]);
     const indicators = indicatorIds.length
       ? await this.prisma.indicator.findMany({
           where: {
@@ -1943,25 +2080,47 @@ export class AnalysisSessionService {
         .filter((source) => source.origin === 'upload')
         .map((source) => source.id),
     );
+    const matchesRequestedPeriod = (period: string) =>
+      dimensionHints.periods.includes(period) ||
+      dimensionHints.periods.includes(period.match(/^\d{4}/)?.[0] ?? '');
     const normalizedObservations = allNormalizedObservations.filter(
       (item) =>
         !uploadIds.has(item.sourceId) ||
         !dimensionHints.periods.length ||
         !item.period ||
-        dimensionHints.periods.includes(item.period),
+        matchesRequestedPeriod(item.period),
+    );
+    const preferredIndicatorIds = choosePreferredObservationSeries(
+      extractionCatalog,
+      availableIndicators,
+      normalizedObservations,
+      queryPlan,
+      requestedPreferredIndicatorIds,
+      sourceSeriesCatalogCodes,
     );
     // The detail table and exports must use the same values as charts.
     const normalizedRows = rows.map((row) => {
-      if (!row.indicatorCode) return row;
+      if (!row.indicatorCode && !citationValueRef(row.citation)) return row;
       const dimensions = periodAndEntity(row);
-      const observation = normalizedObservations.find(
-        (item) =>
-          item.sourceId === row.__sourceId &&
-          item.indicatorCode === row.indicatorCode &&
-          (item.period ?? '') === (dimensions.period ?? '') &&
-          (item.entity ?? '') === (dimensions.entity ?? '') &&
-          String(item.originalValue) === String(row.value),
-      );
+      const sameValueAndDimensions = (item: AnalysisObservation) =>
+        item.sourceId === row.__sourceId &&
+        (item.period ?? '') === (dimensions.period ?? '') &&
+        (item.entity ?? '') === (dimensions.entity ?? '') &&
+        String(item.originalValue) === String(row.value);
+      const rowValueRef = citationValueRef(row.citation);
+      const observation =
+        normalizedObservations.find(
+          (item) =>
+            sameValueAndDimensions(item) &&
+            item.indicatorCode === row.indicatorCode,
+        ) ??
+        (rowValueRef
+          ? normalizedObservations.find(
+              (item) =>
+                sameValueAndDimensions(item) &&
+                citationValueRef(item.citation.evidence) === rowValueRef,
+            )
+          : undefined);
       return observation
         ? {
             ...row,
@@ -2003,11 +2162,23 @@ export class AnalysisSessionService {
       'summarize',
       `stageMs=${Date.now() - summaryStartedAt} observations=${normalizedObservations.length}`,
     );
+    const observedPeriods = uniqueIds(
+      normalizedObservations.flatMap((item) =>
+        item.period ? [item.period] : [],
+      ),
+    );
     const queryDimensions = {
       entities: dimensionHints.entities,
-      periods: dimensionHints.periods,
+      periods: observedPeriods.some((period) => !/^\d{4}年?$/.test(period))
+        ? observedPeriods.sort((left, right) =>
+            left.localeCompare(right, undefined, { numeric: true }),
+          )
+        : dimensionHints.periods,
       preferredIndicatorCodes: preferredCodes,
     };
+    const requestedMetricLabels = preferredCodes.length
+      ? preferredCodes
+      : requestedStructuredMetrics(queryPlan);
     const warnings = summaries
       .filter(
         (source) =>
@@ -2015,6 +2186,11 @@ export class AnalysisSessionService {
       )
       .map((source) => `「${source.title}」${source.message}`);
     warnings.push(...tableRecognitionWarnings);
+    if (nativeUnitFallbackCount) {
+      warnings.push(
+        `${nativeUnitFallbackCount} 条观测无法换算为目录单位，已按原单位单独展示并保留来源引用。`,
+      );
+    }
     for (const source of sources.filter((item) => item.origin === 'upload')) {
       const periods = [
         ...new Set(
@@ -2027,7 +2203,7 @@ export class AnalysisSessionService {
       if (
         periods.length &&
         dimensionHints.periods.length &&
-        !periods.some((period) => dimensionHints.periods.includes(period))
+        !periods.some(matchesRequestedPeriod)
       )
         warnings.push(
           `「${source.title}」数据年份为 ${periods.join('、')}，与问题要求的 ${dimensionHints.periods.join('、')} 不符，不能用于该年份排名。`,
@@ -2049,7 +2225,9 @@ export class AnalysisSessionService {
               (period) =>
                 !normalizedObservations.some(
                   (item) =>
-                    item.indicatorCode === indicator.code &&
+                    (item.indicatorCode === indicator.code ||
+                      sourceSeriesCatalogCodes.get(item.indicatorId) ===
+                        indicator.code) &&
                     item.period?.match(/[12]\d{3}/)?.[0] === period &&
                     (!entityKey ||
                       researchEntityKey(item.entity ?? '') === entityKey) &&
@@ -2100,10 +2278,9 @@ export class AnalysisSessionService {
         `${conflictCount} 个指标/实体/期间组合存在不同来源数值冲突，未静默覆盖。`,
       );
     }
-    const usableCount = normalizedObservations.filter(
-      (item) => item.value != null && item.normalizationStatus !== 'unknown',
-    ).length;
-    if (!usableCount) {
+    const hasUsableObservations =
+      normalizedObservations.some(isUsableObservation);
+    if (!hasUsableObservations) {
       warnings.unshift(
         '所选来源暂未形成结构化观测值，当前仅可查看来源与生成研究报告。',
       );
@@ -2125,10 +2302,10 @@ export class AnalysisSessionService {
     if (
       queryDimensions.entities.length ||
       queryDimensions.periods.length ||
-      queryDimensions.preferredIndicatorCodes.length
+      requestedMetricLabels.length
     ) {
       warnings.unshift(
-        `已按研究问题填充筛选维度：实体 ${queryDimensions.entities.join('、') || '（未识别）'}；年份 ${queryDimensions.periods.join('、') || '（未识别）'}；指标 ${queryDimensions.preferredIndicatorCodes.join('、') || '（未识别）'}。数值仍以来源抽取为准。`,
+        `已按研究问题填充筛选维度：实体 ${queryDimensions.entities.join('、') || '（未识别）'}；年份 ${queryDimensions.periods.join('、') || '（未识别）'}；指标 ${requestedMetricLabels.join('、') || '（未识别）'}。数值仍以来源抽取为准。`,
       );
     }
     if (llmExtractionTraces.length) {
@@ -2165,10 +2342,10 @@ export class AnalysisSessionService {
       `totalMs=${Date.now() - prepareStartedAt} observations=${normalizedObservations.length}`,
     );
     return {
-      pipelineVersion: 16,
+      pipelineVersion: ANALYSIS_PIPELINE_VERSION,
       query,
       status:
-        usableCount &&
+        hasUsableObservations &&
         !missingTargets.length &&
         !incompleteSources &&
         !truncatedSources
@@ -2234,6 +2411,222 @@ function shouldRetryEmptyExtraction(
   return needles.some((needle) => normalizedContent.includes(needle));
 }
 
+function choosePreferredObservationSeries(
+  requestedMetrics: Array<{
+    id: string;
+    code: string;
+    name: string;
+    aliases?: string[];
+  }>,
+  availableIndicators: Array<{ id: string; code: string; name: string }>,
+  observations: AnalysisObservation[],
+  plan: ResearchQueryPlan,
+  fallbackIds: string[],
+  sourceSeriesCatalogCodes: ReadonlyMap<string, string>,
+): string[] {
+  const keyFor = (value: string) => {
+    const key = metricTranslationKey(value);
+    const translation = plan.translations?.find(
+      ({ zh, en }) =>
+        key === metricTranslationKey(zh) || key === metricTranslationKey(en),
+    );
+    return metricTranslationKey(translation?.zh ?? value);
+  };
+  return uniqueIds(
+    requestedMetrics.map((metric) => {
+      const aliases = [metric.name, metric.code, ...(metric.aliases ?? [])];
+      const keys = new Set(aliases.map(keyFor));
+      const matches = availableIndicators.filter((indicator) => {
+        const catalogCode =
+          sourceSeriesCatalogCodes.get(indicator.id) ??
+          (!/^(?:uploaded|downloaded):/.test(indicator.code)
+            ? indicator.code
+            : undefined);
+        return catalogCode
+          ? catalogCode === metric.code
+          : keys.has(keyFor(indicator.name));
+      });
+      const scored = matches
+        .map((indicator, index) => ({
+          indicator,
+          index,
+          count: new Set(
+            observations
+              .filter(
+                (item) =>
+                  item.indicatorId === indicator.id &&
+                  isUsableObservation(item),
+              )
+              .map((item) =>
+                JSON.stringify([item.entity ?? '', item.period ?? '']),
+              ),
+          ).size,
+        }))
+        .filter(({ count }) => count > 0)
+        .sort(
+          (left, right) =>
+            right.count - left.count ||
+            Number(!fallbackIds.includes(left.indicator.id)) -
+              Number(!fallbackIds.includes(right.indicator.id)) ||
+            left.index - right.index,
+        );
+      return (
+        scored[0]?.indicator.id ??
+        fallbackIds.find((id) => matches.some((item) => item.id === id)) ??
+        metric.id
+      );
+    }),
+  );
+}
+
+function withSavedResearchSemantics(
+  plan: ResearchQueryPlan,
+  sources: SourceEntity[],
+  explicitMetrics: string[] = [],
+): ResearchQueryPlan {
+  const record = (value: unknown): Record<string, unknown> =>
+    value && typeof value === 'object' && !Array.isArray(value)
+      ? (value as Record<string, unknown>)
+      : {};
+  const stringList = (value: unknown): string[] =>
+    Array.isArray(value)
+      ? value.filter(
+          (item): item is string => typeof item === 'string' && !!item.trim(),
+        )
+      : [];
+  const discoveries = [
+    record(plan.discovery),
+    ...sources.map((source) => record(source.metadata?.researchDiscovery)),
+  ];
+  const savedRequested = sources.flatMap((source) =>
+    stringList(source.metadata?.researchRequestedMetrics),
+  );
+  const savedMappings = discoveries.flatMap((discovery) =>
+    Array.isArray(discovery.metricMappings)
+      ? discovery.metricMappings.flatMap((item) => {
+          const mapping = record(item);
+          return typeof mapping.code === 'string' &&
+            mapping.code.trim() &&
+            typeof mapping.name === 'string' &&
+            mapping.name.trim()
+            ? [{ code: mapping.code, name: mapping.name }]
+            : [];
+        })
+      : [],
+  );
+  const translations = sources.flatMap((source) => {
+    const value = record(source.metadata?.researchSourcePlan).translations;
+    return Array.isArray(value)
+      ? value.flatMap((item) => {
+          const pair = record(item);
+          return typeof pair.zh === 'string' &&
+            typeof pair.en === 'string' &&
+            pair.zh.trim() &&
+            pair.en.trim()
+            ? [{ zh: pair.zh, en: pair.en }]
+            : [];
+        })
+      : [];
+  });
+  const candidates = [...(plan.translations ?? []), ...translations].filter(
+    ({ zh, en }) =>
+      [
+        ...plan.metrics,
+        ...explicitMetrics,
+        ...savedRequested,
+        ...savedMappings.map(({ name }) => name),
+      ].some((metric) =>
+        [zh, en].some(
+          (label) =>
+            metricTranslationKey(metric) === metricTranslationKey(label),
+        ),
+      ),
+  );
+  // Conflicting saved translations cannot establish indicator equivalence.
+  const relevantTranslations = candidates.filter(
+    (pair) =>
+      !candidates.some(
+        (other) =>
+          (metricTranslationKey(pair.zh) === metricTranslationKey(other.zh) &&
+            metricTranslationKey(pair.en) !== metricTranslationKey(other.en)) ||
+          (metricTranslationKey(pair.en) === metricTranslationKey(other.en) &&
+            metricTranslationKey(pair.zh) !== metricTranslationKey(other.zh)),
+      ),
+  );
+  const keyFor = (value: string) => {
+    const key = metricTranslationKey(value);
+    const translation = relevantTranslations.find(
+      ({ zh, en }) =>
+        key === metricTranslationKey(zh) || key === metricTranslationKey(en),
+    );
+    return metricTranslationKey(translation?.zh ?? value);
+  };
+  const discoveryPhrases = new Set(
+    discoveries.flatMap((item) => stringList(item.metrics)).map(keyFor),
+  );
+  const specific = plan.metrics.filter(
+    (metric) => !discoveryPhrases.has(keyFor(metric)),
+  );
+  // Explicit user filters remain authoritative. For a historical lightweight
+  // plan containing only discovery phrases, restore the saved canonical scope.
+  const requested = explicitMetrics.length
+    ? explicitMetrics
+    : plan.requestedMetrics?.length
+      ? plan.requestedMetrics
+      : specific.length
+        ? specific
+        : savedRequested.length
+          ? savedRequested
+          : savedMappings.length
+            ? savedMappings.map(({ name }) => name)
+            : plan.metrics;
+  const mappings = savedMappings.filter(({ code, name }) =>
+    requested.some((metric) =>
+      [code, name].some((label) => keyFor(metric) === keyFor(label)),
+    ),
+  );
+  const metricMappings = mappings.filter(
+    (mapping, index) =>
+      !mappings.some(
+        (other) =>
+          other.code === mapping.code &&
+          keyFor(other.name) !== keyFor(mapping.name),
+      ) &&
+      mappings.findIndex(
+        (other) =>
+          other.code === mapping.code &&
+          keyFor(other.name) === keyFor(mapping.name),
+      ) === index,
+  );
+  const merged: ResearchQueryPlan = {
+    ...plan,
+    translations: relevantTranslations,
+    ...(metricMappings.length
+      ? {
+          discovery: {
+            metricMappings,
+            metrics: uniqueIds(
+              discoveries.flatMap((item) => stringList(item.metrics)),
+            ),
+            entities: [],
+            dataNeeds: [],
+            websites: [],
+          },
+        }
+      : {}),
+  };
+  return {
+    ...merged,
+    requestedMetrics: uniqueIds(
+      requested.map(
+        (metric) =>
+          metricMappings.find(({ code }) => keyFor(code) === keyFor(metric))
+            ?.name ?? metric,
+      ),
+    ),
+  };
+}
+
 function searchContext(
   filters: unknown,
   result: unknown,
@@ -2290,6 +2683,13 @@ function exportCellValue(value: unknown): string | number | boolean | null {
     return value;
   }
   return JSON.stringify(value);
+}
+
+function citationValueRef(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    return undefined;
+  const ref = (value as Record<string, unknown>).valueRef;
+  return typeof ref === 'string' ? ref : undefined;
 }
 
 function structuredValues(value: unknown): Record<string, unknown>[] {
@@ -2390,8 +2790,7 @@ function uploadedNumericCells(row: Record<string, unknown>, period?: string) {
     )
       return [];
     const year = field.match(/^((?:19|20|21)\d{2})年?$/)?.[1];
-    const cellPeriod =
-      year ?? period?.match(/^(\d{4})(?:年|[-/]\d{1,2}.*)?$/)?.[1];
+    const cellPeriod = year ?? /^(\d{4})年?$/.exec(period ?? '')?.[1] ?? period;
     if (!cellPeriod || (year && !labelEntry)) return [];
     const usesRowLabel = year || /^(value|数值|值)$/i.test(field);
     const label =
@@ -2526,18 +2925,30 @@ function categoryOf(value: Record<string, unknown>): { category?: string } {
 }
 
 function periodAndEntity(value: Record<string, unknown>) {
-  const periodKey = Object.keys(value).find((key) =>
-    /^(year|date|period|年份|年度|时间|日期)$/i.test(key),
+  const periodEntries = Object.entries(value).filter(
+    (entry): entry is [string, string | number] =>
+      /^(year|date|period|年份|年度|时间|日期)$/i.test(entry[0]) &&
+      ((typeof entry[1] === 'string' && !!entry[1].trim()) ||
+        (typeof entry[1] === 'number' && Number.isFinite(entry[1]))),
   );
+  // A declared year-end selection deliberately has an annual year alongside
+  // its source period. Otherwise preserve the more precise observed period.
+  const periodEntry =
+    value.periodSelection === 'year_end_stock'
+      ? periodEntries.find(([key]) => /^year$/i.test(key))
+      : periodEntries.find(
+          ([, period]) =>
+            /\d{4}/.test(String(period)) &&
+            !/^\d{4}年?$/.test(String(period).trim()),
+        );
+  const period = (periodEntry ?? periodEntries[0])?.[1];
   const entityKey = Object.keys(value).find((key) =>
     /^(entity|entityName|country|countryName|region|province|city|地区|区域|省份|城市|国家|公司|主体)$/i.test(
       key.replace(/\s+/g, ''),
     ),
   );
   return {
-    ...(periodKey && value[periodKey] != null
-      ? { period: String(value[periodKey]) }
-      : {}),
+    ...(period != null ? { period: String(period) } : {}),
     ...(entityKey && value[entityKey] != null
       ? { entity: normalizeDisplayEntity(String(value[entityKey])) }
       : {}),

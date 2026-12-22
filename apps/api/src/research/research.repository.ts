@@ -12,6 +12,7 @@ import type { CreateSourceInput, SourceEntity } from './research.types';
 import type { WorldBankQueryCriteria } from './world-bank-data.service';
 import { StructuredDataStore } from './structured-data-store';
 import { researchSourceMatchesFilter } from './research-source-priority';
+import { isParameterErrorPage } from '../common/utils/external-text-quality';
 import {
   browsableExternalUrl,
   externalUrlLookupVariants,
@@ -193,7 +194,8 @@ export class ResearchRepository {
         }
         const preserveFull =
           existing?.metadata?.contentMode === 'full' &&
-          normalizedInput.metadata?.contentMode === 'deferred';
+          normalizedInput.metadata?.contentMode === 'deferred' &&
+          !isParameterErrorPage(existing.textContent);
         const source: SourceEntity = {
           id: existing?.id ?? snapshotId ?? randomUUID(),
           title: normalizedInput.title,
@@ -282,7 +284,8 @@ export class ResearchRepository {
         : {};
     const preserveFull =
       existingMeta.contentMode === 'full' &&
-      incomingMetadata?.contentMode === 'deferred';
+      incomingMetadata?.contentMode === 'deferred' &&
+      !isParameterErrorPage(existing?.textContent ?? '');
     if (!preserveFull) return data;
     return {
       ...data,

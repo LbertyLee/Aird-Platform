@@ -1,3 +1,22 @@
+const parameterPrompt =
+  /\b(invalid|missing|required) (?:[\w-]+ ){0,3}(?:code|parameter|argument|identifier|request|input)\b(.{0,90}?)\bplease (?:go back|return|try again|select|enter)\b/gi;
+
+/** A parameter error followed by recovery instructions can precede a long site menu. */
+export function isParameterErrorPage(text: string): boolean {
+  const lead = text.slice(0, 600).normalize('NFKC').replace(/\s+/g, ' ');
+  for (const [, kind, detail] of lead.matchAll(parameterPrompt)) {
+    // A required-field label needs an explicit failure before the prompt.
+    if (
+      kind.toLowerCase() !== 'required' ||
+      /\b(?:missing|invalid|not (?:provided|supplied))\b/i.test(detail)
+    )
+      return true;
+  }
+  return /(?:参数(?:错误|无效|缺失)|无效的?(?:代码|参数|请求)).{0,60}?请(?:返回|重新|重试|选择)/.test(
+    lead,
+  );
+}
+
 /** Encoding damage must not be treated as searchable evidence. */
 export function hasEncodingDamage(text: string): boolean {
   const compact = text.replace(/\s/g, '');

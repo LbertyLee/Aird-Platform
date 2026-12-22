@@ -1,17 +1,26 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { lookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
 import { ExaSearchService } from './exa-search.service';
 import { ResearchRepository } from './research.repository';
 import type { SourceEntity } from './research.types';
 import {
   decodeExternalHtml,
   hasEncodingDamage,
+  isParameterErrorPage,
 } from '../common/utils/external-text-quality';
 import {
   browsableExternalUrl,
   externalUrlFetchCandidates,
 } from '../common/utils/external-search-domain';
+import {
+  isPrivateAddress,
+  requestPinned,
+  resolvePublicAddresses,
+  type PublicHttpResponse,
+} from './public-http-transport';
+
+const PUBLIC_FETCH_REQUEST_TIMEOUT_MS = 12_000;
+const PUBLIC_FETCH_TOTAL_TIMEOUT_MS = 30_000;
+const PUBLIC_FETCH_MAX_BYTES = 2_000_000;
 
 /**
  * Lazily hydrates Exa ResearchSource rows with full page text.
@@ -107,7 +116,11 @@ export class ExaContentHydrationService {
                 isLowQualityPageText(source.title, text) ||
                 flattenedTables
               ) {
-                const direct = (await this.fetchPageText(url)) ?? '';
+                const direct =
+                  (await this.fetchPageText(
+                    source.sourceUrl!,
+                    sourceStartedAt + PUBLIC_FETCH_TOTAL_TIMEOUT_MS,
+                  )) ?? '';
                 if (
                   direct.trim() &&
                   !isLowQualityPageText(source.title, direct) &&
@@ -187,51 +200,39 @@ export class ExaContentHydrationService {
   }
 
   /** Best-effort HTML → plain text when Exa Contents is empty. */
-  private async fetchPageText(url: string): Promise<string | null> {
+  private async fetchPageText(
+    url: string,
+    deadline = Date.now() + PUBLIC_FETCH_TOTAL_TIMEOUT_MS,
+  ): Promise<string | null> {
+    // Preserve HTTPS even when legacy URL candidates prefer municipal HTTP.
+    let requireHttps = !/^http:\/\//i.test(url.trim());
     for (const candidate of externalUrlFetchCandidates(url)) {
-      const text = await this.fetchSinglePageText(candidate);
+      const isHttps = /^https:\/\//i.test(candidate);
+      if (requireHttps && !isHttps) continue;
+      requireHttps ||= isHttps;
+      if (Date.now() >= deadline) return null;
+      const text = await this.fetchSinglePageText(candidate, deadline);
       if (text) return text;
     }
     return null;
   }
 
-  private async fetchSinglePageText(url: string): Promise<string | null> {
+  private async fetchSinglePageText(
+    url: string,
+    deadline: number,
+  ): Promise<string | null> {
     try {
-      const response = await this.fetchPublicPage(url);
+      const response = await this.fetchPublicPage(url, deadline);
       if (!response) return null;
-      if (!response.ok) {
+      if (response.status < 200 || response.status >= 300) {
         this.logger.warn(`直连抓取失败 ${response.status}: ${url}`);
         return null;
       }
       const contentType = response.headers.get('content-type') ?? '';
-      if (
-        contentType &&
-        !/text\/html|application\/xhtml|text\/plain/i.test(contentType)
-      ) {
-        this.logger.warn(`直连抓取跳过非 HTML: ${contentType} (${url})`);
-        return null;
-      }
-      const reader = response.body?.getReader();
-      if (!reader) return null;
-      const chunks: Uint8Array[] = [];
-      let total = 0;
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        total += value.byteLength;
-        if (total > 2_000_000) {
-          await reader.cancel();
-          return null;
-        }
-        chunks.push(value);
-      }
-      const bytes = new Uint8Array(total);
-      let offset = 0;
-      for (const chunk of chunks) {
-        bytes.set(chunk, offset);
-        offset += chunk.byteLength;
-      }
-      const html = decodeExternalHtml(bytes.buffer, contentType);
+      const html = decodeExternalHtml(
+        new Uint8Array(response.buffer).buffer,
+        contentType,
+      );
       const text = htmlToPlainText(html);
       return text.length >= 20 ? text.slice(0, 50_000) : null;
     } catch (error) {
@@ -240,68 +241,62 @@ export class ExaContentHydrationService {
     }
   }
 
-  private async fetchPublicPage(initialUrl: string): Promise<Response | null> {
-    let current = new URL(initialUrl);
+  private async fetchPublicPage(
+    initialUrl: string,
+    totalDeadline = Date.now() + PUBLIC_FETCH_TOTAL_TIMEOUT_MS,
+  ): Promise<PublicHttpResponse | null> {
+    let current: URL;
+    try {
+      current = new URL(initialUrl);
+    } catch {
+      return null;
+    }
     for (let redirects = 0; redirects <= 5; redirects += 1) {
-      if (
-        !['http:', 'https:'].includes(current.protocol) ||
-        current.username ||
-        current.password ||
-        current.port
-      )
-        return null;
-      const host = current.hostname.replace(/^\[|\]$/g, '');
-      if (
-        !host.includes('.') ||
-        /(^|\.)(localhost|local|internal|test|invalid|example)$/i.test(host)
-      )
-        return null;
-      const addresses = isIP(host)
-        ? [{ address: host }]
-        : await lookup(host, { all: true, verbatim: true });
-      if (
-        !addresses.length ||
-        addresses.some(({ address }) => isPrivateAddress(address))
-      )
-        return null;
-      const response = await fetch(current, {
-        signal: AbortSignal.timeout(12_000),
-        headers: {
+      if (!isSafeHydrationUrl(current)) return null;
+      const requestDeadline = Math.min(
+        totalDeadline,
+        Date.now() + PUBLIC_FETCH_REQUEST_TIMEOUT_MS,
+      );
+      if (requestDeadline <= Date.now()) return null;
+      const addresses = await resolvePublicAddresses(
+        current.hostname.replace(/^\[|\]$/g, ''),
+        requestDeadline,
+      );
+      const remainingMs = requestDeadline - Date.now();
+      if (remainingMs <= 0 || !addresses.length) return null;
+      const response = await requestPinned(
+        current,
+        addresses,
+        {
           Accept: 'text/html,application/xhtml+xml;q=0.9,text/plain;q=0.8',
+          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
           'User-Agent':
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-          'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
         },
-        redirect: 'manual',
-      });
+        {
+          timeoutMs: remainingMs,
+          maxBytes: PUBLIC_FETCH_MAX_BYTES,
+          contentType:
+            /^(?:text\/html|application\/xhtml\+xml|text\/plain)(?:\s*;|$)/i,
+        },
+      );
       if (![301, 302, 303, 307, 308].includes(response.status)) return response;
       const location = response.headers.get('location');
-      await response.body?.cancel();
       if (!location || redirects === 5) return null;
-      current = new URL(location, current);
+      try {
+        const redirected = new URL(location, current);
+        if (current.protocol === 'https:' && redirected.protocol !== 'https:')
+          return null;
+        current = redirected;
+      } catch {
+        return null;
+      }
     }
     return null;
   }
 }
 
-export function isPrivateAddress(address: string): boolean {
-  const value = address.toLowerCase();
-  if (value === '::1' || value === '::' || /^(fe[89ab]|fc|fd)/.test(value))
-    return true;
-  const v4 = value.startsWith('::ffff:') ? value.slice(7) : value;
-  if (isIP(v4) !== 4) return isIP(value) !== 6;
-  const [a, b] = v4.split('.').map(Number);
-  return (
-    a === 0 ||
-    a === 10 ||
-    a === 127 ||
-    a! >= 224 ||
-    (a === 169 && b === 254) ||
-    (a === 172 && b! >= 16 && b! <= 31) ||
-    (a === 192 && b === 168) ||
-    (a === 100 && b! >= 64 && b! <= 127)
-  );
-}
+export { isPrivateAddress };
 
 export function needsFullText(source: SourceEntity): boolean {
   if (
@@ -548,7 +543,7 @@ function normalizeTitleText(value: string): string {
  * the article body (common on municipal *.gov.cn CMS templates).
  */
 export function isLowQualityPageText(title: string, text: string): boolean {
-  if (hasEncodingDamage(text)) return true;
+  if (isParameterErrorPage(text) || hasEncodingDamage(text)) return true;
   const body = text.replace(/\s+/g, ' ').trim();
   if (!body) return true;
   if (isTitleOnly(title, text)) return true;
@@ -880,4 +875,19 @@ function hasStructuredRows(value: unknown): boolean {
     );
   }
   return Boolean(value) && typeof value === 'object';
+}
+
+function isSafeHydrationUrl(url: URL): boolean {
+  if (
+    !['http:', 'https:'].includes(url.protocol) ||
+    url.username ||
+    url.password ||
+    url.port
+  )
+    return false;
+  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  return (
+    host.includes('.') &&
+    !/(^|\.)(localhost|local|internal|test|invalid|example)$/i.test(host)
+  );
 }

@@ -11,6 +11,11 @@ import { DocumentParserService } from './document-parser.service';
 jest.mock('node:http', () => ({ request: jest.fn() }));
 jest.mock('node:https', () => ({ request: jest.fn() }));
 jest.mock('node:dns/promises', () => ({ lookup: jest.fn() }));
+// Node 20 has no zstd decoder, even when Jest runs on a newer runtime.
+jest.mock('node:zlib', () => ({
+  ...jest.requireActual<typeof import('node:zlib')>('node:zlib'),
+  createZstdDecompress: undefined,
+}));
 
 type ResponseBytes = { status: number; headers: Headers; buffer: Buffer };
 type Transport = {
@@ -103,10 +108,6 @@ it.each([
     ];
     expect(actualUrl).toEqual(url);
     expect(options.agent).toBe(false);
-    expect(options.headers).toMatchObject({
-      'Accept-Encoding': 'gzip, deflate, br, zstd',
-      'User-Agent': 'ResearchDataFetcher/1.0',
-    });
     expect(options.autoSelectFamily).toBe(false);
     expect(options.signal).toBeDefined();
     if (protocol === 'https:') {
@@ -123,6 +124,30 @@ it.each([
     response.complete = true;
     response.end('year,value\n2020,1');
     expect((await result).buffer.toString()).toContain('2020,1');
+    expect(options.headers).toMatchObject({
+      'Accept-Encoding': 'gzip, deflate, br',
+      'User-Agent': 'ResearchDataFetcher/1.0',
+    });
+  },
+);
+
+it.each(['zstd', 'zstd, gzip', 'unknown'])(
+  'rejects unsupported %s through the promise without throwing in the response callback',
+  async (encoding) => {
+    jest.useFakeTimers();
+    const { service, request, respond } = setup(200, [
+      'Content-Encoding',
+      encoding,
+    ]);
+    const result = service.requestPinned(
+      new URL('https://stats.example.org/data'),
+      { address: '8.8.8.8', family: 4 },
+      {},
+      1000,
+    );
+    expect(respond).not.toThrow();
+    await expect(result).rejects.toThrow('unsupported response encoding');
+    expect(request.destroy).toHaveBeenCalledTimes(1);
   },
 );
 
@@ -267,7 +292,7 @@ it('pins only the validated resolution even if the next resolution changes', asy
     '*/*',
     Date.now() + 1000,
   );
-  for (let i = 0; i < 5; i++) await Promise.resolve();
+  await new Promise<void>((resolve) => setImmediate(resolve));
   const options = requestCalls(httpsRequest)[0][1] as RequestOptions;
   const callback = jest.fn();
   options.lookup!('stats.example.org', {}, callback);
@@ -297,7 +322,7 @@ it.each([
       '*/*',
       Date.now() + 1000,
     );
-    for (let i = 0; i < 5; i++) await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
     respond();
     expect(await result).toBeUndefined();
     expect(lookup).toHaveBeenCalledTimes(2);

@@ -352,6 +352,64 @@ export function SearchResultsPanel({
   );
 }
 
+function AnalysisRecovery({
+  recovery,
+}: {
+  recovery: NonNullable<AnalysisSession['reextraction']>;
+}) {
+  const [, setSearchParams] = useSearchParams();
+  const request = useRef<AbortController | null>(null);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function retry() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setPending(true);
+    setError('');
+    try {
+      const next = await createAnalysisSession(
+        recovery.input,
+        controller.signal,
+      );
+      if (!controller.signal.aborted)
+        setSearchParams({ sessionId: next.id, view: 'matrix' });
+    } catch (err) {
+      if (!controller.signal.aborted) setError(apiErrorMessage(err));
+    } finally {
+      request.current = null;
+      if (!controller.signal.aborted) setPending(false);
+    }
+  }
+
+  return (
+    <div
+      className={`analysis-session-state${error ? ' error' : ''}`}
+      role={error ? 'alert' : 'status'}
+    >
+      <span>
+        {error ||
+          (pending
+            ? '正在重新提取原来选中的来源…'
+            : recovery.reason === 'empty'
+              ? '本次分析没有可用数值。可重新提取原来源，或返回搜索结果更换来源。'
+              : '这份分析由旧版本生成。重新提取后，原记录仍会保留。')}
+      </span>
+      <button
+        type="button"
+        className="secondary-button"
+        disabled={pending}
+        onClick={() => void retry()}
+      >
+        {pending && <LoaderCircle className="spin" size={14} />}
+        重新提取数据
+      </button>
+    </div>
+  );
+}
+
 export default function DataAnalysisWorkspace({
   result,
   selectedIds,
@@ -565,6 +623,7 @@ export default function DataAnalysisWorkspace({
   const [generateFinalReport, setGenerateFinalReport] = useState(false);
   useEffect(() => setGenerateFinalReport(false), [analysisSessionId]);
   const [matrixIndicator, setMatrixIndicator] = useState('');
+  const matrixSessionId = useRef<string>();
   const [matrixSortPeriod, setMatrixSortPeriod] = useState<string>();
   const [selectedMatrixEntities, setSelectedMatrixEntities] = useState<
     string[]
@@ -630,10 +689,20 @@ export default function DataAnalysisWorkspace({
         preferredCodes.has(item.code) ||
         preferredIds.has(item.id),
     );
-    return (preferred.length ? preferred : available).map((item) => ({
-      id: item.id,
-      name: item.name,
-      unit: item.unit,
+    const indicators = preferred.length ? preferred : available;
+    const labels = indicators.map(
+      (item) => `${item.name}${item.unit ? `（${item.unit}）` : ''}`,
+    );
+    const counts = new Map<string, number>();
+    for (const label of labels) counts.set(label, (counts.get(label) ?? 0) + 1);
+    return indicators.map(({ id, name, unit }, index) => ({
+      id,
+      name,
+      unit,
+      label:
+        (counts.get(labels[index]) ?? 0) > 1
+          ? `${labels[index]} · 序列 ${index + 1}`
+          : labels[index],
     }));
   }, [
     analysisSession?.availableIndicators,
@@ -787,15 +856,17 @@ export default function DataAnalysisWorkspace({
   }
   useEffect(() => {
     if (matrixIndicators.length === 0) return;
+    const sessionChanged = matrixSessionId.current !== analysisSession?.id;
+    matrixSessionId.current = analysisSession?.id;
     setMatrixIndicator((current) => {
-      if (matrixIndicators.some((item) => item.id === current)) return current;
+      if (!sessionChanged && matrixIndicators.some((item) => item.id === current)) return current;
       const preferred = analysisSession?.preferredIndicatorIds ?? [];
       const preferredHit = preferred
         .map((id) => matrixIndicators.find((item) => item.id === id))
         .find(Boolean);
       return preferredHit?.id ?? matrixIndicators[0].id;
     });
-  }, [analysisSession?.preferredIndicatorIds, matrixIndicators]);
+  }, [analysisSession?.id, analysisSession?.preferredIndicatorIds, matrixIndicators]);
   const matrixEntityOptionsSignature = filterOptions.entities.join('\u0001');
   const matrixPeriodOptionsSignature = matrixPeriods.join('\u0001');
   const matrixSourceOptionsSignature = selectedSources
@@ -999,6 +1070,12 @@ export default function DataAnalysisWorkspace({
                 </button>
               </div>
             )}
+            {analysisSession?.reextraction && (
+              <AnalysisRecovery
+                key={analysisSession.id}
+                recovery={analysisSession.reextraction}
+              />
+            )}
             {exportError && (
               <div className="analysis-session-state error" role="alert">
                 {exportError}
@@ -1036,16 +1113,14 @@ export default function DataAnalysisWorkspace({
                   />
                   <SelectableFilterGroup
                     title="指标序列"
-                    items={matrixIndicators.map((item) => item.name)}
+                    items={matrixIndicators.map((item) => item.id)}
+                    displayLabels={Object.fromEntries(
+                      matrixIndicators.map((item) => [item.id, item.label]),
+                    )}
                     selected={
-                      activeMatrixIndicator ? [activeMatrixIndicator.name] : []
+                      activeMatrixIndicator ? [activeMatrixIndicator.id] : []
                     }
-                    onChange={(names) => {
-                      const next = matrixIndicators.find((item) =>
-                        names.includes(item.name),
-                      );
-                      if (next) setMatrixIndicator(next.id);
-                    }}
+                    onChange={([id]) => setMatrixIndicator(id)}
                     singleSelect
                   />
                   <SelectableFilterGroup
@@ -1083,8 +1158,7 @@ export default function DataAnalysisWorkspace({
                       ) : (
                         matrixIndicators.map((item) => (
                           <option key={item.id} value={item.id}>
-                            {item.name}
-                            {item.unit ? `（${item.unit}）` : ''}
+                            {item.label}
                           </option>
                         ))
                       )}
@@ -1128,7 +1202,9 @@ export default function DataAnalysisWorkspace({
                     {matrixRows.length === 0 ? (
                       <AnalysisEmpty
                         title="暂无可聚合的指标观测"
-                        description="请返回搜索结果选择知识库或 Exa 来源，并等待指标提取完成。"
+                        description={analysisSession?.reextraction
+                          ? '此历史分析没有可聚合的观测，可点击“重新提取数据”创建新分析。'
+                          : '请核对所选来源、指标与筛选条件，或返回搜索结果重新提取数据。'}
                       />
                     ) : (
                       <>
@@ -1144,7 +1220,7 @@ export default function DataAnalysisWorkspace({
                             {(
                               analysisSession?.queryDimensions?.periods ?? []
                             ).join('、') || '年份'}
-                            」维度骨架；数值待来源抽取完成后填入。
+                            」维度，但当前分析尚无对应的可用数值。{analysisSession?.reextraction ? '可点击“重新提取数据”创建新分析，原报告会保留。' : '请核对来源与提取结果。'}
                           </div>
                         ) : null}
                         <table className="prototype-matrix-table">
@@ -1494,14 +1570,13 @@ function detectMatrixAnomalies(
   indicatorName: string | undefined,
   periods: string[],
 ): MatrixAnomaly[] {
+  const matchesIndicator = (item: { indicatorId?: string; indicatorName: string }) =>
+    !indicatorId || (item.indicatorId ? item.indicatorId === indicatorId : item.indicatorName === indicatorName);
   const observations = (session?.observations ?? []).filter(
-    (item) =>
-      !indicatorId ||
-      item.indicatorId === indicatorId ||
-      item.indicatorName === indicatorName,
+    (item) => matchesIndicator(item) && item.normalizationStatus !== 'unknown',
   );
   const notices: MatrixAnomaly[] = (session?.warnings ?? [])
-    .filter((warning) => !warning.startsWith('开发调试：'))
+    .filter((warning) => !/^(?:开发调试：|已按研究问题填充筛选维度：)/.test(warning))
     .slice(0, 3)
     .map((warning, index) => ({
       key: `session-warning-${index}`,
@@ -1518,10 +1593,7 @@ function detectMatrixAnomalies(
 
   const conflicts = (session?.summary ?? []).filter(
     (item) =>
-      item.conflict &&
-      (!indicatorId ||
-        item.indicatorId === indicatorId ||
-        item.indicatorName === indicatorName),
+      item.conflict && matchesIndicator(item),
   );
   if (conflicts.length > 0) {
     notices.push({
@@ -1529,6 +1601,17 @@ function detectMatrixAnomalies(
       level: 'warning',
       title: '来源口径冲突',
       detail: `${conflicts.length} 个实体/年份存在多个来源数值不一致，已按统一口径汇总，请展开行复核来源。`,
+    });
+  }
+
+  if (values.length === 0) {
+    notices.push({
+      key: 'empty',
+      level: 'warning',
+      title: '暂无可检查的有效观测',
+      detail: session?.reextraction
+        ? '此历史分析尚无可用数值，可点击“重新提取数据”创建新分析，原报告会保留。'
+        : '当前指标没有可用数值，请核对来源、指标选择与提取结果。',
     });
   }
 

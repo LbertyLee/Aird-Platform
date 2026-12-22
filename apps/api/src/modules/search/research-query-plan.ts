@@ -22,6 +22,10 @@ export type ResearchQueryPlan = {
   /** Explicit localities must match even if a broader country also matches. */
   regions?: string[];
   metrics: string[];
+  /** Canonical requested indicators, separated from source-discovery phrases. */
+  requestedMetrics?: string[];
+  /** Catalog and mapped codes with the requested name each one satisfies. */
+  metricIdentities?: Array<{ code: string; name: string; aliases?: string[] }>;
   dimensions?: string[];
   periods: string[];
   mustTerms: string[];
@@ -37,15 +41,18 @@ export function buildResearchQueryPlan(input: {
   resolution: SemanticResolution;
 }): ResearchQueryPlan {
   const hints = inferQueryDimensionHints(input.originalQuery);
-  const catalogMetricKeys = new Set(
-    input.resolution.metrics.flatMap((metric) =>
-      [metric.code, metric.name, ...(metric.aliases ?? [])].map(
-        metricTranslationKey,
-      ),
-    ),
-  );
+  const metricNames = new Map<string, string | undefined>();
+  const indexMetricName = (term: string, name: string) => {
+    const key = metricTranslationKey(term);
+    // Shared aliases cannot identify a particular series.
+    if (!metricNames.has(key)) metricNames.set(key, name);
+    else if (metricNames.get(key) !== name) metricNames.set(key, undefined);
+  };
+  for (const { code, name, aliases = [] } of input.resolution.metrics) {
+    for (const term of [code, name, ...aliases]) indexMetricName(term, name);
+  }
   const discoveryMetrics = (input.resolution.discovery?.metrics ?? []).filter(
-    (metric) => !catalogMetricKeys.has(metricTranslationKey(metric)),
+    (metric) => !metricNames.has(metricTranslationKey(metric)),
   );
   const catalogEntityKeys = new Set(
     input.resolution.entities.flatMap((entity) =>
@@ -98,17 +105,59 @@ export function buildResearchQueryPlan(input: {
       input.resolution.sourcePlan,
     ),
   );
+  const metricMappings = input.resolution.discovery?.metricMappings ?? [];
+  // Prefer a grounded code, then an unambiguous catalog label. Preserve other
+  // mapping names as evidence labels without adding a second requirement.
+  const byCode = new Map(
+    input.resolution.metrics.map(({ code, name, aliases = [] }) => [
+      normalizeTerm(code),
+      { code, name, aliases: [...aliases] },
+    ]),
+  );
+  for (const { code, name } of metricMappings) {
+    const key = normalizeTerm(code);
+    const canonical = metricNames.get(metricTranslationKey(name)) ?? name;
+    const identity = byCode.get(key) ?? { code, name: canonical, aliases: [] };
+    if (identity.name !== name && !identity.aliases.includes(name))
+      identity.aliases.push(name);
+    byCode.set(key, identity);
+  }
+  const metricIdentities = [...byCode.values()];
+  // Resolve explicit filters only after every mapping has a catalog identity.
+  for (const { name, aliases } of metricIdentities) {
+    for (const term of [name, ...aliases]) indexMetricName(term, name);
+  }
   const metrics = uniqueStrings(
     bilingualResearchTerms(
       [
         ...discoveryMetrics,
         ...input.resolution.metrics.map((item) => item.name),
+        ...metricMappings.map((item) => item.name),
         ...input.filters.indicators,
       ],
       input.resolution.sourcePlan,
       'metric',
     ),
   );
+  // Older plans without canonical mappings can contain uncatalogued metrics in
+  // discovery.metrics. Preserve that scope until semantic mappings establish it.
+  const requestedMetrics = metricMappings.length
+    ? uniqueStrings(
+        bilingualResearchTerms(
+          [
+            ...metricIdentities.map(({ name }) => name),
+            ...input.filters.indicators.map(
+              (term) =>
+                byCode.get(normalizeTerm(term))?.name ??
+                metricNames.get(metricTranslationKey(term)) ??
+                term,
+            ),
+          ],
+          input.resolution.sourcePlan,
+          'metric',
+        ),
+      )
+    : metrics;
   const dimensions = uniqueStrings([
     ...input.resolution.dimensions.map((item) => item.name),
     ...discoveryDimensions,
@@ -152,6 +201,8 @@ export function buildResearchQueryPlan(input: {
     entityGroups: input.resolution.entityGroups,
     discovery: input.resolution.discovery,
     translations: input.resolution.sourcePlan?.translations,
+    ...(requestedMetrics.length ? { requestedMetrics } : {}),
+    ...(metricMappings.length ? { metricIdentities } : {}),
     originalQuery: input.originalQuery.trim(),
     searchQuery,
     entities,

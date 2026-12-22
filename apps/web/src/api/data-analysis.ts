@@ -401,8 +401,21 @@ export interface QueryDimensions {
   preferredIndicatorCodes: string[];
 }
 
+export interface AnalysisSessionInput {
+  reextractFromSessionId?: string;
+  runId: string;
+  query: string;
+  sourceIds: string[];
+  indicatorIds?: string[];
+  tableMapping?: ResearchTableMapping;
+}
+
 export interface AnalysisSession {
   runId?: string;
+  reextraction?: {
+    reason: 'empty' | 'outdated';
+    input: AnalysisSessionInput;
+  };
   presentation?: AnalysisPresentation;
   visualReport?: AnalysisVisualReport;
   visualDatasets?: AnalysisVisualDataset[];
@@ -474,13 +487,7 @@ export async function saveAnalysisReportEdits(
 }
 
 export async function createAnalysisSession(
-  input: {
-    runId: string;
-    query: string;
-    sourceIds: string[];
-    indicatorIds?: string[];
-    tableMapping?: ResearchTableMapping;
-  },
+  input: AnalysisSessionInput,
   signal?: AbortSignal,
 ): Promise<AnalysisSession> {
   return runWorkJob<AnalysisSession>('analysis', input, signal);
