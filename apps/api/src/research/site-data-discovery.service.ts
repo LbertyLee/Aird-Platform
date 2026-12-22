@@ -511,20 +511,33 @@ export class SiteDataDiscoveryService {
             }
           }
         }
-        const hasDataRoute = observedLinks.some(
+        const hasConcreteDataRoute = observedLinks.some(
           (link) =>
             this.sameHost(link.url, hostname) &&
             options.allowUrl?.(link.url) !== false &&
-            (isStructuredUrl(link.url) ||
-              isPortalEndpoint(link.url) ||
-              isInterfaceDocumentation(link.label, link.url) ||
-              isDataCatalogue(link.label, link.url)),
+            (isStructuredUrl(link.url) || isPortalEndpoint(link.url)),
+        );
+        const hasRelevantDataRoute = observedLinks.some(
+          (link) =>
+            this.sameHost(link.url, hostname) &&
+            options.allowUrl?.(link.url) !== false &&
+            (isInterfaceDocumentation(link.label, link.url) ||
+              isDataCatalogue(link.label, link.url)) &&
+            discoveryRelevance(query, link.label, link.url, options.context) >=
+              8,
+        );
+        const hasObservedDownloadCatalogue = observedLinks.some((link) =>
+          /\bdownloads?\b|\bdatasets?\b|下载/i.test(
+            `${link.label} ${link.url}`,
+          ),
         );
         let modeled: AdaptiveExtraction | undefined;
         // Follow explicit data links first. Model navigation is a fallback for
         // ambiguous layouts, not a prerequisite to opening a download catalogue.
         if (
-          !hasDataRoute &&
+          !hasConcreteDataRoute &&
+          !hasRelevantDataRoute &&
+          !hasObservedDownloadCatalogue &&
           this.adaptiveEnabled &&
           this.adaptive?.configured &&
           options.adaptiveBudget!.calls > 0 &&
@@ -789,11 +802,22 @@ export class SiteDataDiscoveryService {
     try {
       const responseMime = response.headers.get('content-type');
       const filename = downloadFileName(url, response.headers);
+      const verification = verifyDownloadPayload(
+        filename,
+        responseMime,
+        response.buffer,
+      );
+      if (!verification.ok) {
+        this.logger.log(
+          `site discovery download stage=verification_failed host=${this.safeUrl(url)?.hostname ?? 'invalid'} file=${filename.slice(0, 120)} reason=${verification.reason}`,
+        );
+        return undefined;
+      }
       const mimeType =
         !responseMime || responseMime.includes('octet-stream')
           ? mimeFromUrl(filename)
           : responseMime;
-      const modeled =
+      let modeled =
         this.adaptiveEnabled && budget && this.adaptive?.configured
           ? await this.adaptive
               .fromBuffer(
@@ -870,15 +894,89 @@ export class SiteDataDiscoveryService {
           paginationComplete = false;
         buffer = Buffer.from(JSON.stringify(rows));
       }
-      const parsed = modeled?.rows.length
+      const acceptedBeforeFallback = Boolean(
+        modeled?.rows.length && hasValidatedAnnualSeries(modeled.rows, context),
+      );
+      const parsedFallback = acceptedBeforeFallback
+        ? undefined
+        : await this.parser.parseBuffer(filename, mimeType, buffer, { query });
+      const complexWorkbook = parsedFallback
+        ? isComplexWorkbook(filename, mimeType, parsedFallback)
+        : false;
+      if (parsedFallback && complexWorkbook) {
+        if (
+          this.adaptiveEnabled &&
+          this.adaptive?.configured &&
+          !hasValidatedAnnualSeries(modeled?.rows, context) &&
+          Date.now() < deadline
+        ) {
+          modeled = await this.adaptive
+            .fromBuffer(
+              response.buffer,
+              filename,
+              mimeType,
+              url,
+              query,
+              context ?? {},
+              deadline,
+              { calls: 2 },
+              sourceTitle,
+            )
+            .catch(() => undefined);
+        }
+        const acceptedModel = Boolean(
+          modeled?.rows.length &&
+          hasValidatedAnnualSeries(modeled.rows, context),
+        );
+        if (acceptedModel) {
+          // Continue below with the AI-verified rows. The generic fallback is
+          // retained only as diagnostic context and is never published.
+        } else {
+          this.logger.log(
+            `site discovery extraction stage=unresolved host=${this.safeUrl(url)?.hostname ?? 'invalid'} file=${filename.slice(0, 120)} reason=ai_layout_unresolved fallbackRecords=${parsedFallback.recordCount}`,
+          );
+          return {
+            title: filename,
+            origin: 'exa',
+            storageType: 'knowledge',
+            sourceUrl: url,
+            mimeType,
+            textContent: parsedFallback.textContent.slice(0, 30_000),
+            searchText: `${filename}\n${parsedFallback.textContent.slice(0, 30_000)}`,
+            metadata: {
+              ...parsedFallback.metadata,
+              provider: 'site-navigation',
+              discoveryQuery: query,
+              discoveredFrom,
+              contentMode: 'knowledge',
+              extractionStatus: 'extraction_unresolved',
+              extractionReason:
+                '复杂工作簿未通过 AI 年度序列识别，未发布普通解析行。',
+              downloadVerified: true,
+              downloadBytes: response.buffer.length,
+              downloadMimeType: responseMime ?? mimeType,
+              discoveryLabel: label,
+              ...(modeled ? { adaptiveExtraction: modeled.diagnostic } : {}),
+            },
+            recordCount: 0,
+          };
+        }
+      }
+      const acceptedModel = Boolean(
+        modeled?.rows.length && hasValidatedAnnualSeries(modeled.rows, context),
+      );
+      const parsed = acceptedModel
         ? {
             storageType: 'structured' as const,
-            structuredData: modeled.rows,
-            recordCount: modeled.rows.length,
-            textContent: JSON.stringify(modeled.rows),
-            metadata: { format: 'model-layout' },
+            structuredData: modeled!.rows,
+            recordCount: modeled!.rows.length,
+            textContent: JSON.stringify(modeled!.rows),
+            metadata: {
+              format: 'model-layout',
+              extractionStatus: 'ai_verified',
+            },
           }
-        : await this.parser.parseBuffer(filename, mimeType, buffer, { query });
+        : parsedFallback!;
       if (
         parsed.storageType !== 'structured' ||
         !parsed.structuredData ||
@@ -916,6 +1014,9 @@ export class SiteDataDiscoveryService {
                 ? false
                 : paginationComplete,
           discoveryLabel: label,
+          downloadVerified: true,
+          downloadBytes: response.buffer.length,
+          downloadMimeType: responseMime ?? mimeType,
           ...(modeled ? { adaptiveExtraction: modeled.diagnostic } : {}),
         },
         recordCount: parsed.recordCount,
@@ -971,19 +1072,35 @@ export class SiteDataDiscoveryService {
         const connectionTimeoutMs = requestDeadline - Date.now();
         if (connectionTimeoutMs <= 0) return fail('deadline');
         if (!addresses.length) return fail('dns_rejected');
-        const next = await this.requestPinned(
-          safe,
-          addresses,
-          {
-            Accept: accept,
-            ...(this.populationApiToken &&
-            safe.origin === 'https://population.un.org' &&
-            safe.pathname.startsWith('/dataportalapi/api/v1/')
-              ? { Authorization: `Bearer ${this.populationApiToken}` }
-              : {}),
-          },
-          connectionTimeoutMs,
-        );
+        let next: PublicHttpResponse | undefined;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          try {
+            next = await this.requestPinned(
+              safe,
+              addresses,
+              {
+                Accept: accept,
+                'User-Agent': 'Aird-Research-DataDiscovery/1.0',
+                ...(this.populationApiToken &&
+                safe.origin === 'https://population.un.org' &&
+                safe.pathname.startsWith('/dataportalapi/api/v1/')
+                  ? { Authorization: `Bearer ${this.populationApiToken}` }
+                  : {}),
+              },
+              connectionTimeoutMs,
+            );
+            if (
+              ![408, 425, 429].includes(next.status) &&
+              (next.status < 500 || next.status > 599)
+            )
+              break;
+          } catch (error) {
+            if (attempt === 1) throw error;
+          }
+          if (attempt === 0 && Date.now() + 250 < deadline)
+            await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+        if (!next) return fail('no_response');
         if (next.status < 300 || next.status >= 400) {
           response = next;
           break;
@@ -1318,6 +1435,71 @@ function linkScore(
 
 function isHtml(contentType: string) {
   return !contentType || /html|xhtml/i.test(contentType);
+}
+
+function verifyDownloadPayload(
+  filename: string,
+  contentType: string | null,
+  buffer: Buffer,
+): { ok: true } | { ok: false; reason: string } {
+  if (!buffer.length) return { ok: false, reason: 'empty_body' };
+  const mime = (contentType ?? '').toLowerCase();
+  const name = filename.toLowerCase();
+  if (/(?:html|xhtml)/i.test(mime))
+    return { ok: false, reason: 'html_response_for_download' };
+  if (
+    /\.xlsx?$/.test(name) &&
+    !/(?:spreadsheet|excel|octet-stream|zip)/i.test(mime)
+  )
+    return { ok: false, reason: `unexpected_excel_mime:${mime || 'missing'}` };
+  if (/\.csv$/.test(name) && mime && !/(?:csv|text|octet-stream)/i.test(mime))
+    return { ok: false, reason: `unexpected_csv_mime:${mime}` };
+  if (/\.json$/.test(name) && mime && !/(?:json|text|octet-stream)/i.test(mime))
+    return { ok: false, reason: `unexpected_json_mime:${mime}` };
+  return { ok: true };
+}
+
+function isComplexWorkbook(
+  filename: string,
+  mimeType: string,
+  parsed: { metadata?: Record<string, unknown>; recordCount: number },
+): boolean {
+  if (
+    !/\.xlsx?$/.test(filename.toLowerCase()) &&
+    !/(?:spreadsheet|excel)/i.test(mimeType)
+  )
+    return false;
+  const sheets = Array.isArray(parsed.metadata?.sheets)
+    ? parsed.metadata.sheets.length
+    : 0;
+  return sheets > 1 || parsed.recordCount > 500;
+}
+
+function hasValidatedAnnualSeries(
+  rows: Array<Record<string, unknown>> | undefined,
+  context?: DataDiscoveryContext,
+): boolean {
+  if (!rows?.length) return false;
+  const requestedPeriods = new Set(context?.periods ?? []);
+  let matchedPeriods = 0;
+  for (const row of rows) {
+    const period = String(row.year ?? row.period ?? row.年份 ?? '')
+      .trim()
+      .replace(/年$/, '');
+    const value = row.value ?? row.metric_value ?? row.dataValue ?? row.数值;
+    if (!/^\d{4}$/.test(period) || !isFiniteNumeric(value)) continue;
+    if (!requestedPeriods.size || requestedPeriods.has(period))
+      matchedPeriods++;
+  }
+  return matchedPeriods >= (requestedPeriods.size > 1 ? 2 : 1);
+}
+
+function isFiniteNumeric(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'string') return false;
+  return Number.isFinite(
+    Number(value.replace(/,/g, '').replace(/%$/, '').trim()),
+  );
 }
 
 function isDataContentType(value: string) {

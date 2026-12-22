@@ -1659,6 +1659,55 @@ it('does not parse authentication errors as data', async () => {
   expect(parser.parseBuffer).not.toHaveBeenCalled();
 });
 
+it('does not treat an HTML error page as a downloadable workbook', async () => {
+  const { service, parser, fetchBytes } = setup(1);
+  fetchBytes.mockResolvedValue(
+    page('<html><body>Access denied</body></html>', 'text/html'),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/files/trade.xlsx` }],
+    'annual exports 2020',
+    { structuredIntent: true },
+  );
+  expect(result).toEqual([]);
+  expect(parser.parseBuffer).not.toHaveBeenCalled();
+});
+
+it('marks a complex workbook unresolved when AI returns no validated annual series', async () => {
+  const { service, parser, fetchBytes } = setup(1);
+  parser.parseBuffer.mockResolvedValue({
+    storageType: 'structured',
+    structuredData: Array.from({ length: 700 }, (_, year) => ({
+      year: 1980 + year,
+      value: year,
+    })),
+    textContent: 'raw workbook rows',
+    recordCount: 700,
+    metadata: {
+      format: 'xlsx',
+      sheets: [{ name: 'Readme' }, { name: 'Table 1' }],
+    },
+  });
+  fetchBytes.mockResolvedValue(
+    page(
+      'workbook',
+      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ),
+  );
+  const result = await service.discover(
+    [{ sourceUrl: `${host}/files/trade.xlsx` }],
+    'annual exports 1980-2025',
+    { structuredIntent: true, context: { periods: ['1980', '2025'] } },
+  );
+  expect(result).toHaveLength(1);
+  expect(result[0]).toMatchObject({
+    storageType: 'knowledge',
+    recordCount: 0,
+    metadata: { extractionStatus: 'extraction_unresolved' },
+  });
+  expect(result[0].structuredData).toBeUndefined();
+});
+
 it('limits streaming response bytes even without a content-length header', async () => {
   (lookup as jest.Mock).mockResolvedValue([{ address: '8.8.8.8', family: 4 }]);
   const parser = { parseBuffer: jest.fn() };
