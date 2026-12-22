@@ -283,7 +283,24 @@ export function documentPlanningPacket(
   const normalizedEntities = entities
     .map((value) => value.normalize('NFKC').trim().toLowerCase())
     .filter(Boolean);
-  const grids = document.grids.map((grid, gridIndex) => {
+  const orderedGrids = [...document.grids].sort((left, right) => {
+    const score = (grid: DataGrid) => {
+      const name =
+        document.text[`sheet-name:${grid.id.replace('sheet:', '')}`] ?? '';
+      const text = name.normalize('NFKC').toLowerCase();
+      let value = 0;
+      if (
+        /table|data|annual|series|trade|export|import|统计|数据|年度|时间序列/.test(
+          text,
+        )
+      )
+        value += 30;
+      if (/readme|note|说明|目录|footnote/.test(text)) value -= 30;
+      return value;
+    };
+    return score(right) - score(left);
+  });
+  const grids = orderedGrids.map((grid, gridIndex) => {
     let gridBudget = Math.min(
       12_000,
       Math.floor(remaining / (document.grids.length - gridIndex)),
