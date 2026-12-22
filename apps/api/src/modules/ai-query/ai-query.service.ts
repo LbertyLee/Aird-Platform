@@ -76,7 +76,10 @@ import {
   SiteDataDiscoveryService,
   needsStructuredDiscovery,
 } from '../../research/site-data-discovery.service';
-import { siteDataDiscoveryTargets } from '../../research/site-data-discovery-targets';
+import {
+  siteDataDiscoveryTargets,
+  structuredDownloadSearchQuery,
+} from '../../research/site-data-discovery-targets';
 import { bilingualResearchTerms } from '../search/research-bilingual-terms';
 import { metricTranslationKey } from '../search/research-metric-aliases';
 import { countryCode } from '../../common/utils/query-countries';
@@ -672,6 +675,7 @@ export class AiQueryService {
         }),
       );
       const visitedDownloads = new Set<string>();
+      const searchedDownloadDomains = new Set<string>();
       let discoveryOutcome: DiscoveryOutcome | undefined;
       const evaluations = new Map<string, ResearchEvaluation>();
       const retrieval = await runResearchRetrievalGraph({
@@ -871,6 +875,56 @@ export class AiQueryService {
             summary.succeeded += item.value.succeeded ?? 1;
             summary.failed += item.value.failed ?? 0;
             summary.skipped += item.value.skipped ?? 0;
+          }
+          const initialSearchResults = summary.results.flatMap(
+            (group) => group.results,
+          );
+          const hasDirectDataFile = initialSearchResults.some((item) =>
+            /\.(?:csv|json|xlsx?|tsv)(?:$|[?#])/i.test(item.url),
+          );
+          const downloadSearchSources = currentPlan.sources.filter((source) => {
+            const domain = externalSearchDomain(source.websiteUrl).domain;
+            if (!domain || searchedDownloadDomains.has(domain)) return false;
+            searchedDownloadDomains.add(domain);
+            return true;
+          });
+          if (
+            structuredIntent &&
+            webConfigured &&
+            !hasDirectDataFile &&
+            downloadSearchSources.length
+          ) {
+            const downloadQuery = structuredDownloadSearchQuery(
+              normalized,
+              [
+                ...requestedStructuredMetrics(plan),
+                ...bilingualResearchTerms(plan.metrics, sourcePlan, 'metric'),
+              ],
+              plan.periods,
+            );
+            try {
+              const downloadSearch = await this.exa.searchSources(
+                downloadQuery,
+                downloadSearchSources.map((source) => ({
+                  id: '',
+                  name: source.reason,
+                  websiteUrl: source.websiteUrl,
+                })),
+                provider,
+              );
+              summary.results.push(...downloadSearch.results);
+              summary.attempted += downloadSearch.attempted;
+              summary.succeeded += downloadSearch.succeeded;
+              summary.failed += downloadSearch.failed;
+              summary.skipped += downloadSearch.skipped;
+              this.logger.log(
+                `Structured download search domains=${downloadSearchSources.length} results=${downloadSearch.results.reduce((count, group) => count + group.results.length, 0)}`,
+              );
+            } catch (error) {
+              this.logger.warn(
+                `Structured download search failed: ${error instanceof Error ? error.message : String(error)}`,
+              );
+            }
           }
           if (
             this.siteDataDiscovery &&

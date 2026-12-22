@@ -10,6 +10,26 @@ import {
 
 type PlannedSite = { websiteUrl?: string | null };
 
+/** A bounded second-pass query for raw files after ordinary web retrieval. */
+export function structuredDownloadSearchQuery(
+  query: string,
+  metrics: string[],
+  periods: string[],
+): string {
+  const scope = [...new Set([...metrics, ...periods])]
+    .map((value) => value.normalize('NFKC').trim())
+    .filter(Boolean)
+    .join(' ');
+  return [
+    query.normalize('NFKC').trim().slice(0, 500),
+    scope.slice(0, 500),
+    'official downloadable dataset Excel XLSX CSV JSON time series observations',
+  ]
+    .filter(Boolean)
+    .join(' ')
+    .slice(0, 1400);
+}
+
 const DOWNLOAD_EXTENSION = /\.(?:csv|json|xlsx?|tsv)(?:$|[?#])/i;
 const DOCUMENT_EXTENSION = /\.(?:pdf|docx?|pptx?)(?:$|[?#])/i;
 const GENERIC_PATH_SEGMENTS = new Set([

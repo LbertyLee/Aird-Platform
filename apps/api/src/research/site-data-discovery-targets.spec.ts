@@ -1,4 +1,20 @@
-import { siteDataDiscoveryTargets } from './site-data-discovery-targets';
+import {
+  siteDataDiscoveryTargets,
+  structuredDownloadSearchQuery,
+} from './site-data-discovery-targets';
+
+it('builds a bounded raw-file query from the requested metric scope', () => {
+  const query = structuredDownloadSearchQuery(
+    '查找美国年度货物进出口数据',
+    ['货物出口额', 'Goods Exports', '货物进口额', 'Goods Imports'],
+    ['1980', '2025'],
+  );
+  expect(query).toContain('货物出口额');
+  expect(query).toContain('Goods Imports');
+  expect(query).toContain('1980 2025');
+  expect(query).toContain('Excel XLSX CSV JSON');
+  expect(query.length).toBeLessThanOrEqual(1400);
+});
 
 it('prioritizes model-planned pages and follows a document to its topical site directory', () => {
   const targets = siteDataDiscoveryTargets(
