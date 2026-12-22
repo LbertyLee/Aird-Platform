@@ -278,6 +278,7 @@ export function documentPlanningPacket(
   document: DataDocument,
   periods: string[] = [],
   entities: string[] = [],
+  relevanceTerms: string[] = [],
 ) {
   let remaining = 40_000;
   const normalizedEntities = entities
@@ -289,6 +290,20 @@ export function documentPlanningPacket(
         document.text[`sheet-name:${grid.id.replace('sheet:', '')}`] ?? '';
       const text = name.normalize('NFKC').toLowerCase();
       let value = 0;
+      const sampleText = [
+        name,
+        ...grid.rows.slice(0, 80).flatMap((row) => row.slice(0, 40)),
+      ]
+        .join(' ')
+        .normalize('NFKC')
+        .toLowerCase();
+      const terms = relevanceTerms
+        .map((term) => term.normalize('NFKC').trim().toLowerCase())
+        .filter((term) => term.length >= 3);
+      for (const term of terms) {
+        if (text.includes(term)) value += 12;
+        else if (sampleText.includes(term)) value += 4;
+      }
       if (
         /table|data|annual|series|trade|export|import|统计|数据|年度|时间序列/.test(
           text,

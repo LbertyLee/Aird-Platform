@@ -383,6 +383,71 @@ it('interprets irregular valid HTML through a model plan and reads values from o
   ).toHaveLength(2);
 });
 
+it('retries a transient model failure and extracts a requested percentage series from a wide sheet', async () => {
+  const { chat, adaptive } = setup();
+  const workbook = new ExcelJS.Workbook();
+  workbook.addWorksheet('Read me').addRows([
+    ['Instructions'],
+    ['Population totals, methodology and notes'],
+  ]);
+  workbook.addWorksheet('Cities').addRows([
+    ['Population share (percent)', 'ISO3', '1950', '2020'],
+    ['United States', 'USA', 64.2, 82.7],
+  ]);
+  const document = workbookDataDocument(workbook);
+  document.text['source:title'] =
+    'Population share by degree of urbanization (percent)';
+  chat.planDataDocument
+    .mockRejectedValueOnce(new Error('temporary timeout'))
+    .mockResolvedValueOnce({
+      series: [
+        {
+          tableId: 'sheet:1',
+          axis: 'wide',
+          valueIndex: 2,
+          start: 3,
+          end: 4,
+          periodIndex: 1,
+          entityCode: 'USA',
+          entityRef: 'sheet:1:r2:c2',
+          entityIndex: 2,
+          metricCode: 'requested_0',
+          metricRef: 'source:title',
+          unitRef: 'source:title',
+          frequency: 'annual',
+          frequencyRef: 'sheet:1:r1:c3',
+          categoryRef: 'sheet-name:1',
+        },
+      ],
+      linkIds: [],
+      reason: 'Percentage population series matches the requested level indicator',
+    });
+  const result = await adaptive.analyze(
+    document,
+    'United States urbanization rate 1950-2020',
+    {
+      metricCodes: [
+        {
+          code: 'requested_0',
+          label: '城市化率 (%)',
+          aliases: ['Urbanization rate', 'population share'],
+        },
+      ],
+      entityCodes: [{ code: 'USA', name: '美国' }],
+      periods: ['1950', '2020'],
+      terms: ['percentage of population by degree of urbanization'],
+    },
+    Date.now() + 10_000,
+    { calls: 2 },
+  );
+  expect(result.rows.map(({ year, value }) => [year, value])).toEqual([
+    [1950, 64.2],
+    [2020, 82.7],
+  ]);
+  expect(chat.planDataDocument).toHaveBeenCalledTimes(2);
+  expect(chat.planDataDocument.mock.calls[0][0].grids[0].id).toBe('sheet:1');
+});
+
 it('accepts a valid extraction when the model includes a long layout explanation', async () => {
   const { chat, adaptive } = setup();
   chat.planDataDocument.mockResolvedValue({

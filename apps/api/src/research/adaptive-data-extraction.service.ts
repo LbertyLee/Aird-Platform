@@ -390,6 +390,14 @@ export class AdaptiveDataExtractionService {
       document,
       context.periods,
       context.entityCodes?.flatMap(({ code, name }) => [code, name]) ?? [],
+      [
+        ...(context.metricCodes ?? []).flatMap((metric) => [
+          metric.label,
+          ...(metric.aliases ?? []),
+        ]),
+        ...(context.metrics ?? []),
+        ...(context.terms ?? []),
+      ],
     );
     const visibleRefs = packetEvidenceRefs(basePacket);
     const inspected = new Map<string, string>();
@@ -509,11 +517,19 @@ export class AdaptiveDataExtractionService {
         return best && best.rows.length > rows.length
           ? { ...best, diagnostic: { ...best.diagnostic, attempts: attempt } }
           : result;
-      } catch {
-        // Do not leak API responses/keys into source metadata or retry timeouts indefinitely.
+      } catch (error) {
+        // A transient model timeout must not discard the remaining bounded plan
+        // attempts. Keep the feedback short and never persist provider details.
+        feedback = ['上一轮模型调用失败，请基于同一份原始证据重新提交完整提取方案'];
+        if (
+          attempt < MAX_PLAN_ATTEMPTS &&
+          budget.calls > 0 &&
+          Date.now() < deadline
+        )
+          continue;
         return fallback(
           'model_failed',
-          '大模型提取请求失败或超时，保留原始来源继续补查',
+          `大模型提取请求失败或超时（${error instanceof Error ? error.name : 'unknown'}），保留原始来源继续补查`,
           attempt,
         );
       }
