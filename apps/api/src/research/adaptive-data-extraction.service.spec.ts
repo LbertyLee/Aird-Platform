@@ -383,6 +383,22 @@ it('interprets irregular valid HTML through a model plan and reads values from o
   ).toHaveLength(2);
 });
 
+it('accepts a valid extraction when the model includes a long layout explanation', async () => {
+  const { chat, adaptive } = setup();
+  chat.planDataDocument.mockResolvedValue({
+    ...annualPlan(),
+    reason: '表头和年度范围证据。'.repeat(180),
+  });
+  const result = await adaptive.analyze(
+    annualDocument(),
+    'Australia population 2020-2021',
+    context,
+    Date.now() + 10000,
+    { calls: 1 },
+  );
+  expect(result.rows.map((row) => row.value)).toEqual([25, 26]);
+});
+
 function inspectionDocument() {
   const document = annualDocument();
   document.grids[0].rows.push(

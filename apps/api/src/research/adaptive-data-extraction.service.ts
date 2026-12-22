@@ -96,7 +96,9 @@ const inspectionSchema = z.object({
 const planSchema = z.object({
   series: z.array(seriesSchema).max(32),
   linkIds: z.array(z.string()).max(4),
-  reason: z.string().max(1000),
+  // Some models include a useful table-layout trace here. Keep it bounded, but
+  // do not reject an otherwise valid extraction because the explanation is long.
+  reason: z.string().max(4000),
   inspect: z.array(inspectionSchema).max(3).optional(),
 });
 export type AdaptiveBudget = { calls: number };
@@ -649,17 +651,43 @@ export function executeDataPlan(
         : []),
       ...(series.periodIndex == null ? [series.periodRef ?? ''] : []),
     ];
+    if (!grid) {
+      errors.push(`拒绝不存在的表格：${series.tableId}`);
+      continue;
+    }
+    const missingEvidence = refs.filter(
+      (ref) => !evidence.has(ref) || !visible.has(ref),
+    );
+    if (missingEvidence.length) {
+      errors.push(
+        `拒绝未展示或不存在的原文证据：${series.tableId} refs=${missingEvidence.slice(0, 4).join(',')}`,
+      );
+      continue;
+    }
+    if (series.start > series.end) {
+      errors.push(`拒绝反向数据范围：${series.tableId}`);
+      continue;
+    }
+    if (series.axis === 'wide' && series.periodIndex == null) {
+      errors.push(`拒绝缺少期间表头的宽表序列：${series.tableId}`);
+      continue;
+    }
     if (
-      !grid ||
-      refs.some((ref) => !evidence.has(ref) || !visible.has(ref)) ||
-      series.start > series.end ||
-      (series.axis === 'wide' && series.periodIndex == null) ||
-      (context.metricCodes?.length &&
-        !context.metricCodes.some((m) => m.code === series.metricCode)) ||
-      (context.entityCodes?.length &&
-        !context.entityCodes.some((e) => e.code === series.entityCode))
+      context.metricCodes?.length &&
+      !context.metricCodes.some((m) => m.code === series.metricCode)
     ) {
-      errors.push(`拒绝无效表格、实体/指标编码或证据引用：${series.tableId}`);
+      errors.push(
+        `拒绝不在请求指标范围内的编码：${series.metricCode}；允许=${context.metricCodes.map((m) => m.code).join(',')}`,
+      );
+      continue;
+    }
+    if (
+      context.entityCodes?.length &&
+      !context.entityCodes.some((e) => e.code === series.entityCode)
+    ) {
+      errors.push(
+        `拒绝不在请求实体范围内的编码：${series.entityCode}；允许=${context.entityCodes.map((e) => e.code).join(',')}`,
+      );
       continue;
     }
     if (
