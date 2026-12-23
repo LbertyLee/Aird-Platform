@@ -15,8 +15,9 @@ export function structuredDownloadSearchQuery(
   query: string,
   metrics: string[],
   periods: string[],
+  granularityTerms: string[] = [],
 ): string {
-  const scope = [...new Set([...metrics, ...periods])]
+  const scope = [...new Set([...metrics, ...periods, ...granularityTerms])]
     .map((value) => value.normalize('NFKC').trim())
     .filter(Boolean)
     .join(' ');
@@ -28,6 +29,58 @@ export function structuredDownloadSearchQuery(
     .filter(Boolean)
     .join(' ')
     .slice(0, 1400);
+}
+
+/** Search vocabulary for the requested entity level, in English and Chinese. */
+export function entityGranularitySearchTerms(values: string[]): string[] {
+  const text = values.join(' ').normalize('NFKC').toLowerCase();
+  const terms: string[] = [];
+  if (/州|省|地级|市级|县级|state(?:s|[- ]level)?|province|subnational|regional/i.test(text))
+    terms.push(
+      '州级',
+      '按州',
+      '地区级',
+      'state-level',
+      'by state',
+      'state-by-state',
+      'regional data',
+      'subnational',
+    );
+  if (/城市|市级|city|cities|municipal|urban area/i.test(text))
+    terms.push('城市级', '按城市', 'city-level', 'by city', 'municipal data');
+  if (/县|区县|county|counties|district/i.test(text))
+    terms.push('县级', '按县', 'county-level', 'by county', 'district data');
+  if (/国家|各国|countries|country-level/i.test(text))
+    terms.push('国家级', 'country-level', 'by country', 'national data');
+  return [...new Set(terms)];
+}
+
+/** Search each planned source that has not already returned its own data file. */
+export function structuredDownloadSearchDomains(
+  plannedUrls: string[],
+  observedFileUrls: string[],
+  alreadySearched: Set<string>,
+): string[] {
+  const fileDomains = new Set(
+    observedFileUrls.flatMap((url) => {
+      const domain = externalSearchDomain(url).domain;
+      return domain ? [domain] : [];
+    }),
+  );
+  const domains = new Set<string>();
+  for (const url of plannedUrls) {
+    const domain = externalSearchDomain(url).domain;
+    if (
+      !domain ||
+      fileDomains.has(domain) ||
+      alreadySearched.has(domain) ||
+      domains.has(domain)
+    )
+      continue;
+    domains.add(domain);
+    alreadySearched.add(domain);
+  }
+  return [...domains];
 }
 
 const DOWNLOAD_EXTENSION = /\.(?:csv|json|xlsx?|tsv)(?:$|[?#])/i;

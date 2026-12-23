@@ -77,7 +77,9 @@ import {
   needsStructuredDiscovery,
 } from '../../research/site-data-discovery.service';
 import {
+  entityGranularitySearchTerms,
   siteDataDiscoveryTargets,
+  structuredDownloadSearchDomains,
   structuredDownloadSearchQuery,
 } from '../../research/site-data-discovery-targets';
 import { bilingualResearchTerms } from '../search/research-bilingual-terms';
@@ -876,22 +878,28 @@ export class AiQueryService {
             summary.failed += item.value.failed ?? 0;
             summary.skipped += item.value.skipped ?? 0;
           }
-          const initialSearchResults = summary.results.flatMap(
-            (group) => group.results,
+          const observedDataFiles = summary.results.flatMap((group) =>
+            group.results.flatMap((item) =>
+              /\.(?:csv|json|xlsx?|tsv)(?:$|[?#])/i.test(item.url)
+                ? [item.url]
+                : [],
+            ),
           );
-          const hasDirectDataFile = initialSearchResults.some((item) =>
-            /\.(?:csv|json|xlsx?|tsv)(?:$|[?#])/i.test(item.url),
+          const downloadDomains = structuredDownloadSearchDomains(
+            currentPlan.sources.flatMap((source) =>
+              source.websiteUrl ? [source.websiteUrl] : [],
+            ),
+            observedDataFiles,
+            searchedDownloadDomains,
           );
-          const downloadSearchSources = currentPlan.sources.filter((source) => {
-            const domain = externalSearchDomain(source.websiteUrl).domain;
-            if (!domain || searchedDownloadDomains.has(domain)) return false;
-            searchedDownloadDomains.add(domain);
-            return true;
-          });
+          const downloadSearchSources = currentPlan.sources.filter((source) =>
+            downloadDomains.includes(
+              externalSearchDomain(source.websiteUrl).domain ?? '',
+            ),
+          );
           if (
             structuredIntent &&
             webConfigured &&
-            !hasDirectDataFile &&
             downloadSearchSources.length
           ) {
             const downloadQuery = structuredDownloadSearchQuery(
@@ -901,6 +909,12 @@ export class AiQueryService {
                 ...bilingualResearchTerms(plan.metrics, sourcePlan, 'metric'),
               ],
               plan.periods,
+              entityGranularitySearchTerms([
+                ...plan.entities,
+                ...(plan.regions ?? []),
+                ...(plan.dimensions ?? []),
+                ...sourcePlan.dataNeeds,
+              ]),
             );
             try {
               const downloadSearch = await this.exa.searchSources(

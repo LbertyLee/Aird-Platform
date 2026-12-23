@@ -1,19 +1,50 @@
 import {
+  entityGranularitySearchTerms,
   siteDataDiscoveryTargets,
+  structuredDownloadSearchDomains,
   structuredDownloadSearchQuery,
 } from './site-data-discovery-targets';
 
 it('builds a bounded raw-file query from the requested metric scope', () => {
+  const granularity = entityGranularitySearchTerms([
+    '美国各州',
+    'state-level annual GDP',
+  ]);
   const query = structuredDownloadSearchQuery(
     '查找美国年度货物进出口数据',
     ['货物出口额', 'Goods Exports', '货物进口额', 'Goods Imports'],
     ['1980', '2025'],
+    granularity,
   );
   expect(query).toContain('货物出口额');
   expect(query).toContain('Goods Imports');
   expect(query).toContain('1980 2025');
   expect(query).toContain('Excel XLSX CSV JSON');
+  expect(query).toContain('按州');
+  expect(query).toContain('state-by-state');
   expect(query.length).toBeLessThanOrEqual(1400);
+});
+
+it('performs raw-file search per source domain rather than skipping all sources for one unrelated file', () => {
+  const searched = new Set<string>();
+  expect(
+    structuredDownloadSearchDomains(
+      [
+        'https://bea.gov/data/gdp-by-state',
+        'https://stats.example.org/catalog',
+        'https://www.bea.gov/data/gdp-by-state',
+      ],
+      ['https://stats.example.org/files/unrelated.csv'],
+      searched,
+    ),
+  ).toEqual(['bea.gov']);
+  expect(
+    structuredDownloadSearchDomains(
+      ['https://bea.gov/news'],
+      [],
+      searched,
+    ),
+  ).toEqual([]);
 });
 
 it('prioritizes model-planned pages and follows a document to its topical site directory', () => {
