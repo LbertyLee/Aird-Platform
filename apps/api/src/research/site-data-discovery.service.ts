@@ -916,6 +916,9 @@ export class SiteDataDiscoveryService {
         !responseMime || responseMime.includes('octet-stream')
           ? mimeFromUrl(filename)
           : responseMime;
+      const archiveDownload =
+        /\.zip$/i.test(filename) || /application\/(?:zip|x-zip-compressed)/i.test(mimeType);
+      const extractionBudget = archiveDownload ? { calls: 5 } : budget;
       let modeled =
         this.adaptiveEnabled && extractionBudget && this.adaptive?.configured
           ? await this.adaptive
@@ -1038,14 +1041,12 @@ export class SiteDataDiscoveryService {
             !/^[A-Z]{3}$/.test(String(row.ISO3_Code ?? '').trim())
           )
             return [];
-          return [
-            {
-              ...row,
-              indicator: 'Urban population share by degree of urbanization',
-              unit: '%',
-              category,
-            },
-          ];
+          return [{
+            ...row,
+            indicator: 'Urban population share by degree of urbanization',
+            unit: '%',
+            category,
+          }];
         });
         parsedFallback = {
           ...parsedFallback,
@@ -1503,7 +1504,7 @@ function isNavigationLink(label: string, url: string) {
 }
 
 function isStructuredUrl(url: string) {
-  return /\.(csv|json|xlsx?)(?:$|[?#])/i.test(url);
+  return /\.(csv|json|zip|xlsx?)(?:$|[?#])/i.test(url);
 }
 
 function coversSelection(
@@ -1636,6 +1637,12 @@ function isComplexWorkbook(
     ? parsed.metadata.sheets.length
     : 0;
   return sheets > 1 || parsed.recordCount > 500;
+}
+
+function isUnWupUrbanizationWorkbook(filename: string): boolean {
+  return /^WUP2025-F02-Degree-of-Urbanization_percPop_by_category\.xlsx$/i.test(
+    filename,
+  );
 }
 
 function hasValidatedAnnualSeries(
