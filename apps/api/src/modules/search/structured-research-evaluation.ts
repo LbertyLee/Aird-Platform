@@ -7,6 +7,7 @@ export type DiscoveryOutcome = {
   targets: number;
   parsedFiles: number;
   matchedFiles: number;
+  extractionReasons?: string[];
 };
 
 /** Give the next planner a factual failure signal without exposing downloaded content. */
@@ -22,7 +23,13 @@ export function withDiscoveryFeedback(
   return {
     sufficient: false,
     reason: evaluation?.reason || '尚未获得符合请求范围的结构化数据',
-    gaps: [...new Set([...(evaluation?.gaps ?? []), gap])],
+    gaps: [...new Set([
+      gap,
+      ...(outcome.extractionReasons ?? []).map(
+        (reason) => `已下载来源未满足请求：${reason}`,
+      ),
+      ...(evaluation?.gaps ?? []),
+    ])],
     coveredNeeds: evaluation?.coveredNeeds ?? [],
     evidenceUrls: evaluation?.evidenceUrls ?? [],
   };

@@ -16,8 +16,9 @@ export function structuredDownloadSearchQuery(
   metrics: string[],
   periods: string[],
   granularityTerms: string[] = [],
+  feedback: string[] = [],
 ): string {
-  const scope = [...new Set([...metrics, ...periods, ...granularityTerms])]
+  const scope = [...new Set([...granularityTerms, ...metrics, ...periods])]
     .map((value) => value.normalize('NFKC').trim())
     .filter(Boolean)
     .join(' ');
@@ -25,6 +26,9 @@ export function structuredDownloadSearchQuery(
     query.normalize('NFKC').trim().slice(0, 500),
     scope.slice(0, 500),
     'official downloadable dataset Excel XLSX CSV JSON time series observations',
+    feedback.length
+      ? `Previous downloads did not satisfy the request. Find a different dataset or bulk download catalogue. ${feedback.join(' ').slice(0, 350)}`
+      : '',
   ]
     .filter(Boolean)
     .join(' ')
@@ -60,6 +64,7 @@ export function structuredDownloadSearchDomains(
   plannedUrls: string[],
   observedFileUrls: string[],
   alreadySearched: Set<string>,
+  retryKey?: string,
 ): string[] {
   const fileDomains = new Set(
     observedFileUrls.flatMap((url) => {
@@ -72,13 +77,13 @@ export function structuredDownloadSearchDomains(
     const domain = externalSearchDomain(url).domain;
     if (
       !domain ||
-      fileDomains.has(domain) ||
-      alreadySearched.has(domain) ||
+      (!retryKey && fileDomains.has(domain)) ||
+      alreadySearched.has(retryKey ? `${domain}\n${retryKey}` : domain) ||
       domains.has(domain)
     )
       continue;
     domains.add(domain);
-    alreadySearched.add(domain);
+    alreadySearched.add(retryKey ? `${domain}\n${retryKey}` : domain);
   }
   return [...domains];
 }
@@ -211,14 +216,31 @@ export function siteDataDiscoveryTargets(
   ];
   const targets: string[] = [];
   const seen = new Set<string>();
+  const endpointPaths = new Set<string>();
+  const deferred: string[] = [];
   for (const value of candidates) {
     const url = publicResearchPageUrl(value);
     if (!url || !eligible(url)) continue;
     const key = canonicalUrl(url);
     if (seen.has(key)) continue;
     seen.add(key);
+    // Diversify the small crawl budget before trying parameter variants of
+    // the same API. Preserve those variants as fallbacks, not as duplicates.
+    if (isInterface(url)) {
+      const parsed = new URL(url);
+      const endpoint = `${parsed.origin}${parsed.pathname.replace(/\/+$/, '')}`;
+      if (endpointPaths.has(endpoint)) {
+        deferred.push(url);
+        continue;
+      }
+      endpointPaths.add(endpoint);
+    }
     targets.push(url);
     if (targets.length >= Math.max(1, limit)) break;
+  }
+  for (const url of deferred) {
+    if (targets.length >= Math.max(1, limit)) break;
+    targets.push(url);
   }
   return targets;
 }

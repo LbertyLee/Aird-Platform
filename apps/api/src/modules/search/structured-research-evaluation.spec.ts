@@ -3,6 +3,16 @@ import {
   withDiscoveryFeedback,
 } from './structured-research-evaluation';
 
+it('passes document rejection reasons to the next source planner', () => {
+  const evaluation = withDiscoveryFeedback(null, {
+    targets: 4,
+    parsedFiles: 0,
+    matchedFiles: 0,
+    extractionReasons: ['GDP.xlsx: 全国季度数据，缺少州级实体'],
+  });
+  expect(evaluation?.gaps.join(' ')).toContain('全国季度数据，缺少州级实体');
+});
+
 it.each([0, 4])(
   'feeds discovery failure back to planning after parsing %s files',
   (parsedFiles) => {

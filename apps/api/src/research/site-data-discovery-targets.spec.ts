@@ -5,6 +5,40 @@ import {
   structuredDownloadSearchQuery,
 } from './site-data-discovery-targets';
 
+it('reserves crawl roots for catalogues before parameter variants of one API', () => {
+  const targets = siteDataDiscoveryTargets(
+    [
+      { websiteUrl: 'https://stats.example.org/itable/regional' },
+      { websiteUrl: 'https://stats.example.org/regional/downloads' },
+    ],
+    [1, 2, 3].map((version) => ({
+      url: `https://stats.example.org/api/data?version=${version}`,
+      title: 'Regional GDP',
+    })),
+    new Set(['stats.example.org']),
+    new Set(),
+    3,
+  );
+  expect(targets).toContain('https://stats.example.org/regional/downloads');
+  expect(targets.filter((url) => url.includes('/api/data'))).toHaveLength(1);
+});
+
+it('allows a new file search after extraction rejects an observed file, but deduplicates identical feedback', () => {
+  const searched = new Set(['stats.example.org']);
+  const sources = ['https://stats.example.org/regional'];
+  const files = ['https://stats.example.org/national-gdp.xlsx'];
+  const feedback = 'Downloaded file contains national quarterly data, not state annual data';
+  expect(structuredDownloadSearchDomains(sources, files, searched, feedback))
+    .toEqual(['stats.example.org']);
+  expect(structuredDownloadSearchDomains(sources, files, searched, feedback))
+    .toEqual([]);
+  const query = structuredDownloadSearchQuery(
+    'state GDP annual data', ['real GDP growth'], ['2000', '2025'], [], [feedback],
+  );
+  expect(query).toContain('not state annual data');
+  expect(query).toContain('different dataset');
+});
+
 it('builds a bounded raw-file query from the requested metric scope', () => {
   const granularity = entityGranularitySearchTerms([
     '美国各州',

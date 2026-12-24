@@ -678,6 +678,7 @@ export class AiQueryService {
       );
       const visitedDownloads = new Set<string>();
       const searchedDownloadDomains = new Set<string>();
+      let downloadSearchFeedback: string[] = [];
       let discoveryOutcome: DiscoveryOutcome | undefined;
       const evaluations = new Map<string, ResearchEvaluation>();
       const retrieval = await runResearchRetrievalGraph({
@@ -687,6 +688,9 @@ export class AiQueryService {
             : sourcePlan,
         maxRounds: this.researchMaxRounds,
         replan: async (evaluation, previousQueries) => {
+          downloadSearchFeedback = [evaluation.reason, ...evaluation.gaps]
+            .filter(Boolean)
+            .slice(0, 4);
           let next: SemanticResolution['sourcePlan'] | null = null;
           try {
             next = await this.chat.planResearchSources(
@@ -891,6 +895,9 @@ export class AiQueryService {
             ),
             observedDataFiles,
             searchedDownloadDomains,
+            downloadSearchFeedback.length
+              ? downloadSearchFeedback.join(' ').slice(0, 1000)
+              : undefined,
           );
           const downloadSearchSources = currentPlan.sources.filter((source) =>
             downloadDomains.includes(
@@ -915,6 +922,7 @@ export class AiQueryService {
                 ...(plan.dimensions ?? []),
                 ...sourcePlan.dataNeeds,
               ]),
+              downloadSearchFeedback,
             );
             try {
               const downloadSearch = await this.exa.searchSources(
@@ -1068,6 +1076,15 @@ export class AiQueryService {
                     (file.recordCount ?? 0) > 0,
                 ).length,
                 matchedFiles: structuredResults.length,
+                extractionReasons: files.flatMap((file) => {
+                  const diagnostic = file.metadata?.adaptiveExtraction as
+                    | { reason?: unknown }
+                    | undefined;
+                  const reason = diagnostic?.reason;
+                  return typeof reason === 'string' && reason
+                    ? [`${file.title}: ${reason.slice(0, 240)}`]
+                    : [];
+                }).slice(0, 3),
               };
               this.logger.log(
                 `Site data discovery completed files=${files.length} matchedFiles=${structuredResults.length} matchedRows=${matchedRows}`,
