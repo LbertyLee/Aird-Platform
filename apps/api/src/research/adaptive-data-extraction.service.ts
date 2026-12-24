@@ -340,11 +340,39 @@ export class AdaptiveDataExtractionService {
               ),
             ),
         );
+      const definitionCache = new Map<string, string>();
+      let definitionBytes = 0;
+      const fileLabel = async (name: string) => {
+        const table = /^(.+?)__(?:ALL_AREAS|[A-Z0-9_]+)_\d{4}/i.exec(name)?.[1];
+        if (!table) return name;
+        const definitionName = `${table}__definition.xml`;
+        let definition = definitionCache.get(definitionName);
+        const definitionFile = archive.file(definitionName);
+        if (definition === undefined && definitionFile && definitionCache.size < 100) {
+          try {
+            const raw = await definitionFile.async('string');
+            const bounded = raw.slice(0, 64_000);
+            definitionBytes += bounded.length;
+            if (definitionBytes <= 1_000_000) {
+              const title = /<TABLE_DEFINITIONS\b[^>]*\bName="([^"]{1,300})"/i.exec(bounded)?.[1];
+              const descriptions = [...bounded.matchAll(/<Description>([^<]{1,240})<\/Description>/gi)]
+                .slice(0, 12)
+                .map((match) => match[1].replace(/&amp;/g, '&').trim());
+              definition = [title, ...descriptions].filter(Boolean).join('; ');
+              definitionCache.set(definitionName, definition);
+            }
+          } catch {
+            /* File names remain usable if an optional definition is malformed. */
+          }
+        }
+        return definition ? `${name} — ${definition}` : name;
+      };
       const links = files.slice(0, 600).map((entry, i) => ({
         id: `archive:${i}`,
         url: `${sourceUrl.split('#')[0]}#archive-entry=${encodeURIComponent(entry.name)}`,
         label: entry.name,
       }));
+      for (let i = 0; i < links.length; i++) links[i].label = await fileLabel(files[i].name);
       const selection = await this.analyze(
         {
           grids: [],
@@ -536,6 +564,13 @@ export class AdaptiveDataExtractionService {
           continue;
         }
         if (parsed.data.inspect?.length) {
+          if (!document.grids.length && packetLinks(packet).length) {
+            feedback = [
+              '当前输入只有已观察文件链接，没有任何表格网格。不要请求 inspect；请依据文件名和附带定义直接选择相关 linkIds，series 返回空数组。',
+            ];
+            if (attempt < MAX_PLAN_ATTEMPTS && budget.calls > 0) continue;
+            return fallback('invalid_plan', feedback[0], attempt);
+          }
           const result = inspectDocument(
             document,
             parsed.data.inspect,

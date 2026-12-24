@@ -359,10 +359,26 @@ it('selects a CSV from a ZIP with AI and copies original values with archive pro
   const { chat, adaptive } = setup();
   const archive = new JSZip();
   archive.file(
-    'population.csv',
+    'SAGDP11__ALL_AREAS_1998_2025.csv',
     'Year,Population,Entity,Unit\n2020,25,AUS,people\n2021,26,AUS,people',
   );
+  archive.file(
+    'SAGDP11__definition.xml',
+    '<TABLE_DEFINITIONS Table="SAGDP11" Name="Contributions to percent change in real GDP"><LINE><Code>1</Code><Description>All industry total</Description></LINE></TABLE_DEFINITIONS>',
+  );
   chat.planDataDocument
+    .mockResolvedValueOnce({
+      series: [],
+      linkIds: [],
+      reason: 'Need more evidence',
+      inspect: [{
+        tableId: 'archive:0',
+        startRow: 1,
+        endRow: 1,
+        startColumn: 1,
+        endColumn: 1,
+      }],
+    })
     .mockResolvedValueOnce({
       series: [],
       linkIds: ['archive:0'],
@@ -392,7 +408,13 @@ it('selects a CSV from a ZIP with AI and copies original values with archive pro
     { calls: 3 },
   );
   expect(result?.rows.map((row) => row.value)).toEqual([25, 26]);
-  expect(result?.rows[0].sourceArchiveEntry).toBe('population.csv');
+  expect(result?.rows[0].sourceArchiveEntry).toBe(
+    'SAGDP11__ALL_AREAS_1998_2025.csv',
+  );
+  expect(chat.planDataDocument).toHaveBeenCalledTimes(3);
+  expect(chat.planDataDocument.mock.calls[1][0].links[0].label).toContain(
+    'Contributions to percent change in real GDP',
+  );
 });
 
 it('interprets irregular valid HTML through a model plan and reads values from original cells', async () => {
