@@ -862,6 +862,27 @@ it.each([
 
 it('discovers a relative workbook URL with spaces in a script catalogue', async () => {
   const { service, parser, fetchBytes } = setup();
+  parser.parseBuffer.mockResolvedValue({
+    storageType: 'structured',
+    structuredData: [
+      {
+        __sheet: 'Cities',
+        ISO3_Code: 'CHN',
+        Location: 'China',
+        2020: 65.4,
+      },
+      {
+        __sheet: 'Towns',
+        ISO3_Code: 'CHN',
+        Location: 'China',
+        2020: 22.1,
+      },
+      { __sheet: 'info', ISO3_Code: 'CHN', Location: 'China', 2020: 1 },
+    ],
+    textContent: 'workbook records',
+    recordCount: 3,
+    metadata: { format: 'xlsx' },
+  });
   fetchBytes.mockImplementation(async (url) => {
     if (url === `${host}/wup/downloads`)
       return page(
@@ -888,8 +909,34 @@ it('discovers a relative workbook URL with spaces in a script catalogue', async 
   expect(fetchBytes.mock.calls.map(([url]) => url)).toContain(
     `${host}/wup/assets/Download/Countries%20and%20Aggregates/WUP2025-F02-Degree-of-Urbanization_percPop_by_category.xlsx`,
   );
-  expect(result).toHaveLength(1);
-  expect(parser.parseBuffer).toHaveBeenCalled();
+  expect(result).toHaveLength(2);
+  const workbook = result.find((source) =>
+    source.sourceUrl?.includes('WUP2025-F02-Degree-of-Urbanization'),
+  );
+  expect(result.map((source) => source.sourceUrl)).toContain(
+    'https://population.un.org/wup/assets/Download/Countries%20and%20Aggregates/WUP2025-F02-Degree-of-Urbanization_percPop_by_category.xlsx',
+  );
+  expect(workbook?.structuredData).toMatchObject([
+    {
+      ISO3_Code: 'CHN',
+      indicator: 'Urban population share by degree of urbanization',
+      unit: '%',
+      category: 'Cities',
+    },
+    {
+      ISO3_Code: 'CHN',
+      indicator: 'Urban population share by degree of urbanization',
+      unit: '%',
+      category: 'Towns',
+    },
+  ]);
+  expect(workbook?.recordCount).toBe(2);
+  expect(parser.parseBuffer).toHaveBeenCalledWith(
+    expect.stringMatching(/^WUP2025-F02-Degree-of-Urbanization/),
+    expect.any(String),
+    expect.any(Buffer),
+    {},
+  );
 });
 
 it('discovers an extensionless API in a script and flattens paginated rows before parsing', async () => {
@@ -2189,7 +2236,7 @@ liveWupTest(
         }
       }
     }
-    expect(adaptive.analyze).toHaveBeenCalledTimes(1);
+    expect(adaptive.analyze).not.toHaveBeenCalled();
   },
   150_000,
 );

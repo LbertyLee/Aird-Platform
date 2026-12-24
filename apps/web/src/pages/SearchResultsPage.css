@@ -125,6 +125,7 @@
 .research-report-kpis>div{padding:14px 12px;border:1px solid #e2e8f0;border-radius:12px}
 .research-report-kpis span{display:block;font-size:12px;color:#64748b}.research-report-kpis strong{display:block;margin-top:6px;font-size:20px}
 .research-report-insights{display:grid;grid-template-columns:1fr 1fr;gap:12px}.research-report-insights section{padding:14px 16px;border:1px solid #dbeafe;background:#f8faff;border-radius:12px}
+.research-data-status{margin:14px 0;padding:14px 16px;border:1px solid #dbeafe;border-radius:12px;background:#f8faff}.research-data-status h3{margin:0 0 6px;color:#24446f;font-size:13px}.research-data-status p{margin:0;font-size:12px}.research-data-status ul{margin:8px 0 0;padding-left:18px}.research-data-status li{font-size:12px;line-height:1.6}.research-data-status-ready{border-color:#b7e4cc;background:#f3fcf7}.research-data-status-ready h3{color:#16794f}.research-data-status-partial{border-color:#f2d39b;background:#fffaf0}.research-data-status-partial h3{color:#9a5a00}.research-data-status-unavailable{border-color:#f0c6c6;background:#fff8f8}.research-data-status-unavailable h3{color:#a52b2b}
 .research-report-insights h3{font-size:13px;margin:0 0 8px}.research-report-insights p,.research-source-note{font-size:12px!important}
 .research-inline-chart{margin:14px 0;padding:12px;border:1px solid #dbeafe;border-radius:12px;background:#f8faff;min-width:0}
 .research-source-overlay{position:fixed;inset:0;z-index:100;background:#0f172a66;display:flex;justify-content:flex-end}

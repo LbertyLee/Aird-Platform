@@ -84,6 +84,7 @@ import { normalizeObservationUnits } from './unit-normalize';
 import { extractNominalGdpFallback } from '../../infrastructure/ai/gdp-text-fallback';
 import { WorldBankDataService } from '../../research/world-bank-data.service';
 import { OurWorldInDataService } from '../../research/our-world-in-data.service';
+import { SiteDataDiscoveryService } from '../../research/site-data-discovery.service';
 
 type AnalysisRow = Record<string, unknown> & {
   __source: string;
@@ -239,6 +240,7 @@ export class AnalysisSessionService {
     private readonly worldBank: WorldBankDataService,
     private readonly unWpp: UnWppDataService = new UnWppDataService(),
     private readonly ourWorldInData: OurWorldInDataService = new OurWorldInDataService(),
+    private readonly siteDataDiscovery?: SiteDataDiscoveryService,
   ) {
     this.structuredStore = new StructuredDataStore(
       undefined,
@@ -1118,6 +1120,44 @@ export class AnalysisSessionService {
       'ourWorldInData',
       `stageMs=${Date.now() - owidStartedAt} sources=${sources.length}`,
     );
+    if (
+      this.siteDataDiscovery &&
+      sources.some((source) => source.sourceUrl) &&
+      /\b(?:BEA|Bureau of Economic Analysis)\b|经济分析局|GDP.{0,10}(?:州|state)|(?:州|state).{0,10}GDP/i.test(query)
+    ) {
+      const discoveryStartedAt = Date.now();
+      const discovered = await this.siteDataDiscovery.discover(
+        sources
+          .filter((source) => source.sourceUrl)
+          .map((source) => ({ sourceUrl: source.sourceUrl })),
+        query,
+        {
+          structuredIntent: true,
+          context: {
+            ...queryPlan,
+            metrics: requestedStructuredMetrics(queryPlan),
+            periods: dimensionHints.periods,
+          },
+        },
+      );
+      const discoveredSources = discovered.map((input, index) => ({
+        ...input,
+        id: `analysis-discovery-${createHash('sha256')
+          .update(input.sourceUrl ?? input.title)
+          .digest('hex')
+          .slice(0, 20)}-${index}`,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        excerpt: input.textContent.slice(0, 500),
+        score: 1,
+        metadata: input.metadata ?? {},
+      })) as SourceEntity[];
+      sources = [...sources, ...discoveredSources];
+      logPrepareStage(
+        'siteDataDiscovery',
+        `stageMs=${Date.now() - discoveryStartedAt} sources=${discoveredSources.length}`,
+      );
+    }
     const wppRows = sources
       .filter((source) => source.metadata?.analysisProvider === 'un-wpp-2024')
       .flatMap((source) => structuredValues(source.structuredData));

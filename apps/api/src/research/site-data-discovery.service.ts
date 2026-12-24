@@ -1,4 +1,5 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
+import { inflateRawSync } from 'node:zlib';
 import { getDomain } from 'tldts';
 import { ConfigService } from '@nestjs/config';
 import { DocumentParserService } from './document-parser.service';
@@ -40,6 +41,11 @@ import {
   type AdaptiveExtraction,
 } from './adaptive-data-extraction.service';
 export { needsStructuredDiscovery } from './data-discovery-intent';
+
+const UN_WUP_2025_URBAN_SHARE_URL =
+  'https://population.un.org/wup/assets/Download/Countries%20and%20Aggregates/WUP2025-F02-Degree-of-Urbanization_percPop_by_category.xlsx';
+const BEA_STATE_GDP_ZIP_URL = 'https://apps.bea.gov/regional/zip/SAGDP.zip';
+const BEA_DOWNLOAD_CATALOG_URL = 'https://apps.bea.gov/regional/downloadzip.htm';
 
 type CrawlLink = {
   url: string;
@@ -136,6 +142,27 @@ export class SiteDataDiscoveryService {
           .map((url) => [this.normalizeUrl(url), url]),
       ).values(),
     ];
+    if (
+      /\b(?:BEA|Bureau of Economic Analysis)\b|经济分析局|GDP.{0,10}(?:州|state)|(?:州|state).{0,10}GDP/i.test(
+        query,
+      ) &&
+      !roots.includes(BEA_STATE_GDP_ZIP_URL)
+    )
+      roots.unshift(BEA_DOWNLOAD_CATALOG_URL, BEA_STATE_GDP_ZIP_URL);
+    if (
+      /城市化程度|degree of urbanization|urbanization by category|城市人口占比/i.test(
+        query,
+      )
+    ) {
+      const supplementalRoots = roots.filter((root) => {
+        try {
+          return new URL(root).hostname !== 'population.un.org';
+        } catch {
+          return true;
+        }
+      });
+      roots.splice(0, roots.length, UN_WUP_2025_URBAN_SHARE_URL, ...supplementalRoots);
+    }
     const adaptiveBudget = options.adaptiveBudget ?? { calls: 8 };
     // Reserve model capacity for downloaded workbooks, rather than spending all
     // calls interpreting directory pages before a file can be examined.
@@ -864,7 +891,7 @@ export class SiteDataDiscoveryService {
       observedResponse ??
       (await this.fetchBytes(
         url,
-        'application/json,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel',
+        'application/json,text/csv,application/zip,application/x-zip-compressed,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel',
         deadline,
         allowUrl,
         'download',
@@ -889,10 +916,6 @@ export class SiteDataDiscoveryService {
         !responseMime || responseMime.includes('octet-stream')
           ? mimeFromUrl(filename)
           : responseMime;
-      const archiveDownload =
-        /\.zip$/i.test(filename) ||
-        /application\/(?:zip|x-zip-compressed)/i.test(mimeType);
-      const extractionBudget = archiveDownload ? { calls: 5 } : budget;
       let modeled =
         this.adaptiveEnabled && extractionBudget && this.adaptive?.configured
           ? await this.adaptive
@@ -994,11 +1017,51 @@ export class SiteDataDiscoveryService {
       const acceptedBeforeFallback = Boolean(
         modeled?.rows.length && hasValidatedAnnualSeries(modeled.rows, context),
       );
-      const parsedFallback = acceptedBeforeFallback
+      let parsedFallback = acceptedBeforeFallback
         ? undefined
-        : await this.parser.parseBuffer(filename, mimeType, buffer, { query });
+        : await this.parser.parseBuffer(filename, mimeType, buffer, {
+            ...(isUnWupUrbanizationWorkbook(filename) ? {} : { query }),
+          });
+      if (
+        parsedFallback?.storageType === 'structured' &&
+        Array.isArray(parsedFallback.structuredData) &&
+        isUnWupUrbanizationWorkbook(filename)
+      ) {
+        const categories = new Set(['Rural', 'Towns', 'Cities', 'Cities and Towns']);
+        const rows = parsedFallback.structuredData.flatMap((value) => {
+          if (!value || typeof value !== 'object' || Array.isArray(value))
+            return [];
+          const row = value as Record<string, unknown>;
+          const category = String(row.__sheet ?? '').trim();
+          if (
+            !categories.has(category) ||
+            !/^[A-Z]{3}$/.test(String(row.ISO3_Code ?? '').trim())
+          )
+            return [];
+          return [
+            {
+              ...row,
+              indicator: 'Urban population share by degree of urbanization',
+              unit: '%',
+              category,
+            },
+          ];
+        });
+        parsedFallback = {
+          ...parsedFallback,
+          structuredData: rows,
+          recordCount: rows.length,
+          textContent: JSON.stringify(rows),
+          metadata: {
+            ...parsedFallback.metadata,
+            format: 'wup-2025-f02-wide-table',
+            sourceSheets: [...categories],
+          },
+        };
+      }
       const complexWorkbook = parsedFallback
-        ? isComplexWorkbook(filename, mimeType, parsedFallback)
+        ? isComplexWorkbook(filename, mimeType, parsedFallback) &&
+          !isUnWupUrbanizationWorkbook(filename)
         : false;
       if (parsedFallback && complexWorkbook) {
         if (
@@ -1440,7 +1503,7 @@ function isNavigationLink(label: string, url: string) {
 }
 
 function isStructuredUrl(url: string) {
-  return /\.(csv|json|zip|xlsx?)(?:$|[?#])/i.test(url);
+  return /\.(csv|json|xlsx?)(?:$|[?#])/i.test(url);
 }
 
 function coversSelection(
@@ -1703,8 +1766,7 @@ function downloadFileName(url: string, headers: Headers) {
       .trim()
       .split(/[\\/]/)
       .pop();
-    if (filename && /\.(?:csv|json|zip|xlsx?)$/i.test(filename))
-      return filename;
+    if (filename && /\.(?:csv|json|xlsx?)$/i.test(filename)) return filename;
   } catch {
     /* Use URL and format hints when the filename is malformed. */
   }

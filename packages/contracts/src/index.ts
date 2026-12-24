@@ -139,6 +139,13 @@ export const researchStageSchema = z.object({
     .optional(),
 });
 
+export const researchDataStatusSchema = z.object({
+  status: z.enum(['ready', 'partial', 'unavailable']),
+  structuredSourceCount: z.number().int().nonnegative(),
+  structuredRecordCount: z.number().int().nonnegative(),
+  reasons: z.array(z.string()).default([]),
+});
+
 export const uploadResponseSchema = z.object({
   source: researchSourceSchema,
   message: z.string(),
@@ -172,6 +179,7 @@ export const researchSearchResponseSchema = z.object({
   requirements: annualRequirementsSchema.optional(),
   coverage: annualCoverageSchema.optional(),
   retrievalTrace: retrievalTraceSchema.optional(),
+  dataStatus: researchDataStatusSchema.optional(),
 });
 
 export type ResearchSource = z.infer<typeof researchSourceSchema>;
@@ -187,6 +195,7 @@ export type ResearchSearchRequest = z.infer<typeof researchSearchRequestSchema>;
 export type ResearchSearchResponse = z.infer<
   typeof researchSearchResponseSchema
 >;
+export type ResearchDataStatus = z.infer<typeof researchDataStatusSchema>;
 
 export const researchSearchJobStatusSchema = z.enum([
   'running',

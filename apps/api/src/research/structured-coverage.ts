@@ -26,6 +26,8 @@ const entityFields = [
   'city',
   'entityCode',
   'countryCode',
+  'GeoFips',
+  'GeoName',
   '地区',
   '国家',
   '省份',
@@ -44,10 +46,26 @@ const metricFields = [
   'indicatorName',
   'indicatorEnglish',
   'indicatorChinese',
+  'Series Name',
+  'LineDescription',
   '指标',
 ];
-const periodFields = ['year', 'period', 'startTime', '年份', '年度', 'Year'];
-const valueFields = ['value', 'metric_value', 'dataValue', '数值'];
+const periodFields = [
+  'year',
+  'period',
+  'startTime',
+  'TimePeriod',
+  '年份',
+  '年度',
+  'Year',
+];
+const valueFields = [
+  'value',
+  'metric_value',
+  'dataValue',
+  'DataValue',
+  '数值',
+];
 const text = (row: Record<string, unknown>, key: string) =>
   String(row[key] ?? '').trim();
 const numeric = (value: unknown) =>

@@ -237,6 +237,29 @@ export default function ResearchReport({
           </div>
         ))}
       </div>
+      {result.dataStatus && (
+        <section className={`research-data-status research-data-status-${result.dataStatus.status}`}>
+          <h3>
+            数据可用性 ·{' '}
+            {result.dataStatus.status === 'ready'
+              ? '已获得结构化数据'
+              : result.dataStatus.status === 'partial'
+                ? '仅部分来源包含结构化数据'
+                : '尚未获得结构化数据'}
+          </h3>
+          <p>
+            已解析 {result.dataStatus.structuredSourceCount} 个结构化来源，
+            {result.dataStatus.structuredRecordCount} 条数值记录。
+          </p>
+          {result.dataStatus.reasons.length > 0 && (
+            <ul>
+              {result.dataStatus.reasons.slice(0, 3).map((reason) => (
+                <li key={reason}>{reason}</li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
       <div className="research-report-insights">
         <section>
           <h3>数据标准化与清洗</h3>

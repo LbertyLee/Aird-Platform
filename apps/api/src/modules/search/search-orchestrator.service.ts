@@ -24,6 +24,7 @@ import type {
   ResearchSearchResponse,
   ResearchStage,
   ResearchSearchProgress,
+  ResearchDataStatus,
 } from '@agent/contracts';
 import {
   annualRequirementsSchema,
@@ -79,6 +80,44 @@ import { sortResearchSources } from '../../research/research-source-priority';
 import { ModelSelectionService } from '../../infrastructure/ai/model-selection.service';
 
 const EXA_PREVIEW_MAX_CHARS = 200_000;
+
+function buildResearchDataStatus(
+  sources: ResearchSearchResponse['sources'],
+  stages: ResearchStage[],
+): ResearchDataStatus {
+  const structured = sources.filter(
+    (source) =>
+      source.storageType === 'structured' &&
+      Array.isArray(source.structuredData) &&
+      source.structuredData.length > 0,
+  );
+  const structuredRecordCount = structured.reduce(
+    (total, source) =>
+      total +
+      (Array.isArray(source.structuredData) ? source.structuredData.length : 0),
+    0,
+  );
+  const reasons = stages
+    .filter((stage) => stage.status === 'failed' || stage.status === 'skipped')
+    .map((stage) => `${stage.label}：${stage.detail}`)
+    .filter(Boolean);
+  if (structuredRecordCount > 0) {
+    return {
+      status: structured.length === sources.length ? 'ready' : 'partial',
+      structuredSourceCount: structured.length,
+      structuredRecordCount,
+      reasons,
+    };
+  }
+  return {
+    status: 'unavailable',
+    structuredSourceCount: 0,
+    structuredRecordCount: 0,
+    reasons: reasons.length
+      ? reasons
+      : ['已找到来源，但尚未解析出可比较的结构化数值。'],
+  };
+}
 
 type SearchJobRecord = {
   jobId: string;
@@ -452,6 +491,8 @@ export class SearchOrchestratorService {
     if (cached)
       return {
         ...cached,
+        dataStatus:
+          cached.dataStatus ?? buildResearchDataStatus(cached.sources, cached.stages),
         filters: normalizeFilters(filters),
         ...(model ? { model } : {}),
         cacheHit: true,
@@ -717,6 +758,7 @@ export class SearchOrchestratorService {
               )
             : '暂无足够内部或外部证据回答该问题。',
       } as ResearchSearchResponse;
+      merged.dataStatus = buildResearchDataStatus(merged.sources, merged.stages);
       mark('summarizeMixedAnswer', summarizeStartedAt);
       const persistStartedAt = Date.now();
       const runId = await this.repository.createRun({
@@ -742,6 +784,9 @@ export class SearchOrchestratorService {
       result = { ...merged, runId };
       mark('persistRun', persistStartedAt);
     }
+
+    if (!result.dataStatus)
+      result.dataStatus = buildResearchDataStatus(result.sources, result.stages);
 
     // Neither cache nor notifications are part of the user-visible search
     // critical path. They must not consume the frontend timeout budget.
@@ -876,6 +921,12 @@ export class SearchOrchestratorService {
         },
       ],
       answer: `已从联合国 WPP 2024 官方年度数据读取 ${rows.length} 条观测，覆盖 ${countries.join('、')} ${firstYear}—${lastYear} 年。${periodNotes.join('；')}。“移民人口”按官方净迁移人数口径。`,
+      dataStatus: {
+        status: 'ready',
+        structuredSourceCount: 1,
+        structuredRecordCount: rows.length,
+        reasons: [],
+      },
     };
     await this.repository.completeRun({
       id: runId,
@@ -1111,6 +1162,15 @@ export class SearchOrchestratorService {
             detail: answer,
           },
         ],
+        dataStatus: {
+          status: observations.length === coverage.expected ? 'ready' : 'partial',
+          structuredSourceCount: sources.length,
+          structuredRecordCount: observations.length,
+          reasons: coverage.cells
+            .filter((cell) => cell.status !== 'verified')
+            .slice(0, 5)
+            .map((cell) => `${cell.entity} ${cell.year} ${cell.metric}：${cell.status}`),
+        },
       };
       await this.repository.completeRun({
         id: runId,
