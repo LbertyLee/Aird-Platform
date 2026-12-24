@@ -19,6 +19,9 @@ import {
   portalNextPage,
   portalScriptLinks,
   portalHasMoreRecords,
+  portalPageModule,
+  portalCatalogueRequests,
+  portalCatalogueFiles,
 } from './portal-data-links';
 import {
   discoveryRelevance,
@@ -104,7 +107,7 @@ export class SiteDataDiscoveryService {
     );
     this.maxBytes = Math.max(
       256_000,
-      config.get<number>('SITE_DISCOVERY_MAX_BYTES') ?? 8_000_000,
+      config.get<number>('SITE_DISCOVERY_MAX_BYTES') ?? 16_000_000,
     );
     this.populationApiToken =
       config.get<string>('UN_POPULATION_API_TOKEN')?.trim() ?? '';
@@ -216,6 +219,7 @@ export class SiteDataDiscoveryService {
       { buffer: Buffer; headers: Headers }
     >();
     const scripts = new Map<string, string>();
+    const pageHtml = new Map<string, string>();
     const titles = new Map<string, string>();
     const inlineSources: CreateSourceInput[] = [];
     const apiEndpoint = populationPortalEndpoint(root);
@@ -241,8 +245,69 @@ export class SiteDataDiscoveryService {
         ),
       );
       scriptResponses += responses.filter(Boolean).length;
-      responses.forEach((response, index) => {
-        if (!response) return;
+      for (const [index, response] of responses.entries()) {
+        if (!response) continue;
+        const scriptText = response.buffer.toString('utf8');
+        const parent = scripts.get(scriptUrls[index])!;
+        for (const moduleUrl of portalPageModule(
+          scriptText,
+          scriptUrls[index],
+          parent,
+        )) {
+          if (
+            !this.sameHost(moduleUrl, hostname) ||
+            options.allowUrl?.(moduleUrl) === false
+          )
+            continue;
+          const moduleResponse = await this.fetchBytes(
+            moduleUrl,
+            'application/javascript',
+            navigationDeadline,
+            options.allowUrl,
+            'script',
+          );
+          if (!moduleResponse) continue;
+          const moduleText = moduleResponse.buffer.toString('utf8');
+          for (const catalogueUrl of portalCatalogueRequests(
+            moduleText,
+            pageHtml.get(parent) ?? '',
+            parent,
+          )) {
+            if (
+              !this.sameHost(catalogueUrl, hostname) ||
+              options.allowUrl?.(catalogueUrl) === false
+            )
+              continue;
+            const catalogue = await this.fetchBytes(
+              catalogueUrl,
+              'application/json',
+              navigationDeadline,
+              options.allowUrl,
+              'catalogue',
+            );
+            if (!catalogue) continue;
+            try {
+              const payload: unknown = JSON.parse(
+                catalogue.buffer
+                  .toString('utf8')
+                  .replace(/^\s*\/\/[^\r\n{\[]*/, ''),
+              );
+              for (const link of portalCatalogueFiles(
+                moduleText,
+                payload,
+                parent,
+              )) {
+                if (
+                  this.sameHost(link.url, hostname) &&
+                  options.allowUrl?.(link.url) !== false
+                )
+                  candidates.set(link.url, { ...link, depth: 1 });
+              }
+            } catch {
+              /* A non-JSON catalogue cannot provide verified links. */
+            }
+          }
+        }
         for (const link of portalDataLinks(
           response.buffer.toString('utf8'),
           scripts.get(scriptUrls[index])!,
@@ -254,7 +319,7 @@ export class SiteDataDiscoveryService {
           )
             candidates.set(link.url, { ...link, depth: 1 });
         }
-      });
+      }
       this.logger.debug(
         `site discovery script catalog processed host=${hostname} scriptResponses=${responses.filter(Boolean).length} candidates=${candidates.size}`,
       );
@@ -603,6 +668,7 @@ export class SiteDataDiscoveryService {
           });
         }
         for (const script of portalScriptLinks(html, current.url)) {
+          pageHtml.set(current.url, html);
           if (scripts.size >= 3) break;
           if (options.allowUrl?.(script) !== false)
             scripts.set(script, current.url);
@@ -617,7 +683,13 @@ export class SiteDataDiscoveryService {
             continue;
           // Cross-subdomain navigation must be explicitly selected from real links by
           // the model; generic heuristic crawling stays on the original host.
-          if (!this.sameHost(link.url, hostname) && !modelLinks.has(link.url))
+          if (
+            !this.sameHost(link.url, hostname) &&
+            !modelLinks.has(link.url) &&
+            !/\/(?:[^/]*download[^/]*|bulk)(?:[/.?]|$)/i.test(
+              new URL(link.url).pathname,
+            )
+          )
             continue;
           titles.set(link.url, title);
           const item = {
@@ -817,8 +889,12 @@ export class SiteDataDiscoveryService {
         !responseMime || responseMime.includes('octet-stream')
           ? mimeFromUrl(filename)
           : responseMime;
+      const archiveDownload =
+        /\.zip$/i.test(filename) ||
+        /application\/(?:zip|x-zip-compressed)/i.test(mimeType);
+      const extractionBudget = archiveDownload ? { calls: 5 } : budget;
       let modeled =
-        this.adaptiveEnabled && budget && this.adaptive?.configured
+        this.adaptiveEnabled && extractionBudget && this.adaptive?.configured
           ? await this.adaptive
               .fromBuffer(
                 response.buffer,
@@ -828,11 +904,32 @@ export class SiteDataDiscoveryService {
                 query,
                 context ?? {},
                 deadline,
-                budget,
+                extractionBudget,
                 sourceTitle,
               )
               .catch(() => undefined)
           : undefined;
+      if (
+        archiveDownload &&
+        !hasValidatedAnnualSeries(modeled?.rows, context)
+      ) {
+        return {
+          title: filename,
+          origin: 'exa',
+          storageType: 'knowledge',
+          sourceUrl: url,
+          mimeType,
+          recordCount: 0,
+          textContent: '',
+          searchText: filename,
+          metadata: {
+            extractionStatus: 'extraction_unresolved',
+            downloadVerified: true,
+            downloadBytes: response.buffer.length,
+            ...(modeled ? { adaptiveExtraction: modeled.diagnostic } : {}),
+          },
+        };
+      }
       let buffer = response.buffer;
       const pageUrls = [url];
       let paginationComplete = true;
@@ -1343,7 +1440,7 @@ function isNavigationLink(label: string, url: string) {
 }
 
 function isStructuredUrl(url: string) {
-  return /\.(csv|json|xlsx?)(?:$|[?#])/i.test(url);
+  return /\.(csv|json|zip|xlsx?)(?:$|[?#])/i.test(url);
 }
 
 function coversSelection(
@@ -1586,6 +1683,7 @@ function fileNameFromUrl(url: string) {
 }
 
 function mimeFromUrl(url: string) {
+  if (/\.zip(?:$|[?#])/i.test(url)) return 'application/zip';
   if (/\.csv(?:$|[?#])/i.test(url)) return 'text/csv';
   if (/\.json(?:$|[?#])/i.test(url)) return 'application/json';
   if (/\.xlsx(?:$|[?#])/i.test(url))
@@ -1605,7 +1703,8 @@ function downloadFileName(url: string, headers: Headers) {
       .trim()
       .split(/[\\/]/)
       .pop();
-    if (filename && /\.(?:csv|json|xlsx?)$/i.test(filename)) return filename;
+    if (filename && /\.(?:csv|json|zip|xlsx?)$/i.test(filename))
+      return filename;
   } catch {
     /* Use URL and format hints when the filename is malformed. */
   }
@@ -1615,7 +1714,7 @@ function downloadFileName(url: string, headers: Headers) {
     parsed.searchParams.get('format') ??
     parsed.searchParams.get('fileType') ??
     '';
-  return /^(?:csv|json|xlsx?)$/i.test(format)
+  return /^(?:csv|json|zip|xlsx?)$/i.test(format)
     ? `${name.replace(/\.bin$/, '')}.${format.toLowerCase()}`
     : name;
 }

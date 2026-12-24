@@ -39,7 +39,11 @@ export function structuredDownloadSearchQuery(
 export function entityGranularitySearchTerms(values: string[]): string[] {
   const text = values.join(' ').normalize('NFKC').toLowerCase();
   const terms: string[] = [];
-  if (/州|省|地级|市级|县级|state(?:s|[- ]level)?|province|subnational|regional/i.test(text))
+  if (
+    /州|省|地级|市级|县级|state(?:s|[- ]level)?|province|subnational|regional/i.test(
+      text,
+    )
+  )
     terms.push(
       '州级',
       '按州',
@@ -88,7 +92,7 @@ export function structuredDownloadSearchDomains(
   return [...domains];
 }
 
-const DOWNLOAD_EXTENSION = /\.(?:csv|json|xlsx?|tsv)(?:$|[?#])/i;
+const DOWNLOAD_EXTENSION = /\.(?:csv|json|zip|xlsx?|tsv)(?:$|[?#])/i;
 const DOCUMENT_EXTENSION = /\.(?:pdf|docx?|pptx?)(?:$|[?#])/i;
 const GENERIC_PATH_SEGMENTS = new Set([
   'assets',

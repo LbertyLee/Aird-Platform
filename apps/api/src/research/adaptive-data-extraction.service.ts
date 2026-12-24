@@ -2,6 +2,8 @@ import { parse as parseCsv } from 'csv-parse/sync';
 import { Injectable } from '@nestjs/common';
 import { z } from 'zod';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
+import { Readable } from 'node:stream';
 import { DeepSeekChatService } from '../infrastructure/ai/deepseek-chat.service';
 import {
   normalizeUnit,
@@ -56,7 +58,7 @@ function escapeRegExp(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const index = z.number().int().min(1).max(5000);
+const index = z.number().int().min(1).max(10000);
 const seriesSchema = z.object({
   tableId: z.string().max(80),
   axis: z.enum(['column', 'row', 'wide']),
@@ -94,7 +96,7 @@ const inspectionSchema = z.object({
   endColumn: index,
 });
 const planSchema = z.object({
-  series: z.array(seriesSchema).max(32),
+  series: z.array(seriesSchema).max(128),
   linkIds: z.array(z.string()).max(4),
   // Some models include a useful table-layout trace here. Keep it bounded, but
   // do not reject an otherwise valid extraction because the explanation is long.
@@ -310,6 +312,108 @@ export class AdaptiveDataExtractionService {
   ): Promise<AdaptiveExtraction | undefined> {
     if (!this.configured || !budget.calls || Date.now() >= deadline)
       return undefined;
+    if (
+      /\.zip$/i.test(filename) ||
+      /application\/(?:zip|x-zip-compressed)/i.test(mime)
+    ) {
+      const archive = await JSZip.loadAsync(buffer);
+      const entries = Object.values(archive.files);
+      if (entries.length > 2000)
+        throw new Error('Archive entry limit exceeded');
+      const files = entries
+        .filter(
+          (entry) =>
+            !entry.dir &&
+            /\.(?:csv|xlsx?|json)$/i.test(entry.name) &&
+            !entry.name.split(/[\\/]/).includes('..'),
+        )
+        .sort(
+          (a, b) =>
+            Number(
+              /all[_ -]?(?:areas|regions|entities)|complete|summary/i.test(
+                b.name,
+              ),
+            ) -
+            Number(
+              /all[_ -]?(?:areas|regions|entities)|complete|summary/i.test(
+                a.name,
+              ),
+            ),
+        );
+      const links = files.slice(0, 600).map((entry, i) => ({
+        id: `archive:${i}`,
+        url: `${sourceUrl.split('#')[0]}#archive-entry=${encodeURIComponent(entry.name)}`,
+        label: entry.name,
+      }));
+      const selection = await this.analyze(
+        {
+          grids: [],
+          text: { 'source:filename': filename },
+          links,
+          truncated: files.length > links.length,
+        },
+        query,
+        context,
+        deadline,
+        budget,
+      );
+      const rows: Array<Record<string, unknown>> = [];
+      const reasons: string[] = [];
+      let expandedBytes = 0;
+      for (const link of selection.links.slice(0, 4)) {
+        if (Date.now() >= deadline || budget.calls <= 0) break;
+        const index = links.findIndex((item) => item.url === link.url);
+        if (index < 0) continue;
+        const entry = files[index];
+        // Stream into a bounded buffer: compressed size is not an expansion limit.
+        const data = await new Promise<Buffer>((resolve, reject) => {
+          const chunks: Buffer[] = [];
+          const stream = entry.nodeStream() as Readable;
+          stream.on('data', (chunk: Buffer) => {
+            expandedBytes += chunk.length;
+            if (expandedBytes > 24_000_000) {
+              stream.destroy(new Error('Archive expansion limit exceeded'));
+            } else chunks.push(chunk);
+          });
+          stream.on('error', reject);
+          stream.on('end', () => resolve(Buffer.concat(chunks)));
+        });
+        const result = await this.fromBuffer(
+          data,
+          entry.name,
+          'application/octet-stream',
+          sourceUrl,
+          query,
+          context,
+          deadline,
+          budget,
+          sourceTitle,
+        );
+        if (result) {
+          rows.push(
+            ...result.rows.map((row) => ({
+              ...row,
+              sourceArchiveEntry: entry.name,
+            })),
+          );
+          reasons.push(
+            `${entry.name}: ${result.diagnostic.reason.slice(0, 240)}`,
+          );
+        }
+      }
+      return {
+        rows,
+        links: [],
+        diagnostic: {
+          status: rows.length ? 'extracted' : 'no_observations',
+          reason: reasons.join('；') || selection.diagnostic.reason,
+          accepted: rows.length,
+          rejected: 0,
+          attempts: selection.diagnostic.attempts,
+          truncated: files.length > links.length,
+        },
+      };
+    }
     let document: DataDocument;
     if (/json/i.test(mime) || /\.json$/i.test(filename))
       document = jsonDataDocument(JSON.parse(buffer.toString('utf8')));
@@ -320,20 +424,20 @@ export class AdaptiveDataExtractionService {
       const rows: string[][] = parseCsv(buffer, {
         bom: true,
         relax_column_count: true,
-        to: 5001,
+        to: 10001,
         max_record_size: 256_000,
         on_record: (row: string[]) => {
           cells += row.length;
-          if (cells > 100_000 || row.length > 200)
+          if (cells > 400_000 || row.length > 200)
             throw new Error('CSV layout budget exceeded');
           return row;
         },
       });
       document = {
-        grids: [{ id: 'csv:0', rows: rows.slice(0, 5000) }],
+        grids: [{ id: 'csv:0', rows: rows.slice(0, 10000) }],
         text: {},
         links: [],
-        truncated: rows.length > 5000,
+        truncated: rows.length > 10000,
       };
     } else if (/\.xlsx?$/i.test(filename) || /spreadsheet|excel/i.test(mime)) {
       const workbook = /\.xls$/i.test(filename)
@@ -520,7 +624,9 @@ export class AdaptiveDataExtractionService {
       } catch (error) {
         // A transient model timeout must not discard the remaining bounded plan
         // attempts. Keep the feedback short and never persist provider details.
-        feedback = ['上一轮模型调用失败，请基于同一份原始证据重新提交完整提取方案'];
+        feedback = [
+          '上一轮模型调用失败，请基于同一份原始证据重新提交完整提取方案',
+        ];
         if (
           attempt < MAX_PLAN_ATTEMPTS &&
           budget.calls > 0 &&

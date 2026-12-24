@@ -15,6 +15,42 @@ jest.mock('node:dns/promises', () => ({ lookup: jest.fn() }));
 
 const host = 'https://stats.gov.cn';
 
+it('follows a page loader to its catalogue and discovers the ZIP download', async () => {
+  const { service, fetchBytes } = setup();
+  fetchBytes.mockImplementation(async (url) => {
+    if (url === `${host}/regional/downloadzip.htm`)
+      return page(
+        `<title>Regional annual data</title><select id="kind"><option value="1">GDP</option></select><script src="js/app.js"></script>`,
+        'text/html',
+      );
+    if (url === `${host}/regional/js/app.js`)
+      return page(
+        `var p=window.location.pathname; app.REQUIRED.push(["modules/"+app.TEMPLATE]);`,
+        'application/javascript',
+      );
+    if (url === `${host}/regional/js/modules/downloadzip.js`)
+      return page(
+        `$.ajax({url: '/catalogue?kind='+kind}); var html='<a href="/zip/'+e.Zip+'.zip">data</a>';`,
+        'application/javascript',
+      );
+    if (url === `${host}/catalogue?kind=1`)
+      return page(
+        '//CATALOGUE\n{"CSV":[{"Zip":"Annual","TableDesc":"State annual GDP"}]}',
+        'application/json',
+      );
+    if (url === `${host}/zip/Annual.zip`)
+      return page('archive payload', 'application/zip');
+    return undefined;
+  });
+  await service.discover(
+    [{ sourceUrl: `${host}/regional/downloadzip.htm` }],
+    'State annual GDP',
+  );
+  expect(fetchBytes.mock.calls.map(([url]) => url)).toContain(
+    `${host}/zip/Annual.zip`,
+  );
+});
+
 function setup(
   maxPages = 8,
   adaptive?: {

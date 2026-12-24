@@ -265,6 +265,7 @@ export function selectScopedRows(
         'sourceUrl',
         'citation',
         'sourceColumn',
+        'sourceArchiveEntry',
         'sourceValue',
         'sourceFileUnit',
         'revision',

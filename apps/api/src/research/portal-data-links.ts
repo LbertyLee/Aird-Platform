@@ -28,13 +28,13 @@ export function portalDataLinks(html: string, baseUrl: string) {
   ))
     add(match[1], 'portal data endpoint');
   for (const match of html.matchAll(
-    /["']((?:https?:\/\/|\/|\.\/|\.\.\/)[^"'\s<>]+\.(?:csv|json|xlsx?)(?:\?[^"'\s<>]*)?)["']/gi,
+    /["']((?:https?:\/\/|\/|\.\/|\.\.\/)[^"'\s<>]+\.(?:csv|json|zip|xlsx?)(?:\?[^"'\s<>]*)?)["']/gi,
   ))
     add(match[1], 'portal data download');
   // Front-end catalogues commonly store relative file paths in JSON `url` fields;
   // allow spaces in those values and resolve them against the script/page URL.
   for (const match of html.matchAll(
-    /(?:["']?(?:url|href|file|path)["']?)\s*:\s*["']([^"'<>]+\.(?:csv|json|xlsx?)(?:\?[^"']*)?)["']/gi,
+    /(?:["']?(?:url|href|file|path)["']?)\s*:\s*["']([^"'<>]+\.(?:csv|json|zip|xlsx?)(?:\?[^"']*)?)["']/gi,
   )) {
     const prefix = html.slice(Math.max(0, match.index - 800), match.index);
     const fields = prefix.split(/[{}]/).pop() ?? '';
@@ -57,18 +57,117 @@ export function portalScriptLinks(html: string, baseUrl: string): string[] {
   } catch {
     /* Use page URL. */
   }
-  return [
-    ...html.matchAll(/<script\b[^>]*src\s*=\s*["']([^"']+)["']/gi),
-  ].flatMap((match) => {
-    try {
-      const url = new URL(match[1], resolvedBase);
-      return url.origin === base.origin && /\.js(?:$|\?)/i.test(url.href)
-        ? [url.href]
-        : [];
-    } catch {
-      return [];
+  return [...html.matchAll(/<script\b[^>]*src\s*=\s*["']([^"']+)["']/gi)]
+    .flatMap((match) => {
+      try {
+        const url = new URL(match[1], resolvedBase);
+        return url.origin === base.origin && /\.js(?:$|\?)/i.test(url.href)
+          ? [url.href]
+          : [];
+      } catch {
+        return [];
+      }
+    })
+    .sort((a, b) => {
+      const directory = new URL('.', base).pathname;
+      return (
+        Number(new URL(b).pathname.startsWith(directory)) -
+        Number(new URL(a).pathname.startsWith(directory))
+      );
+    });
+}
+
+/** Resolve a page module only when the loader explicitly builds it from the page name. */
+export function portalPageModule(
+  script: string,
+  scriptUrl: string,
+  pageUrl: string,
+): string[] {
+  if (
+    !/["']modules\/["']\s*\+\s*app\.TEMPLATE/.test(script) ||
+    !/window\.location\.pathname/.test(script)
+  )
+    return [];
+  const page = new URL(pageUrl);
+  const name = page.pathname.split('/').pop()?.split('.')[0];
+  if (!name || !/^[a-z0-9_-]+$/i.test(name)) return [];
+  return [new URL(`modules/${name}.js`, scriptUrl).href];
+}
+
+/** Literal GET catalogue templates; parameter values must occur in page options. */
+export function portalCatalogueRequests(
+  script: string,
+  pageHtml: string,
+  baseUrl: string,
+): string[] {
+  const urls: string[] = [];
+  for (const match of script.matchAll(
+    /url\s*:\s*['"]([^'"\r\n]+\?([a-z][\w]*)=)['"]\s*\+\s*([a-z][\w]*)/gi,
+  )) {
+    if (
+      match[2] !== match[3] ||
+      /key|token|secret|auth|fileName/i.test(match[2])
+    )
+      continue;
+    const selects = [
+      ...pageHtml.matchAll(/<select\b([^>]*)>([\s\S]*?)<\/select>/gi),
+    ];
+    for (const select of selects) {
+      if (!new RegExp(`(?:id|name)=["']${match[2]}["']`, 'i').test(select[1]))
+        continue;
+      for (const option of select[2].matchAll(
+        /<option\b[^>]*value=["']([\w-]+)["']/gi,
+      )) {
+        if (option[1].startsWith('-')) continue;
+        urls.push(
+          new URL(match[1] + encodeURIComponent(option[1]), baseUrl).href,
+        );
+      }
     }
-  });
+  }
+  return [...new Set(urls)].slice(0, 4);
+}
+
+/** Expand only an explicit ZIP URL template with literal catalogue field values. */
+export function portalCatalogueFiles(
+  script: string,
+  payload: unknown,
+  baseUrl: string,
+) {
+  const links: Array<{ url: string; label: string }> = [];
+  const templates = [
+    ...script.matchAll(
+      /(['"])([^'"<>\s]*\/)['"]\s*\+\s*\w+\.(\w+)\s*\+\s*(['"])(\.zip)/gi,
+    ),
+  ];
+  const visit = (value: unknown, depth: number) => {
+    if (depth > 5 || links.length >= 150) return;
+    if (Array.isArray(value)) {
+      value.slice(0, 150).forEach((item) => visit(item, depth + 1));
+      return;
+    }
+    if (!value || typeof value !== 'object') return;
+    const row = value as Record<string, unknown>;
+    for (const template of templates) {
+      const field = row[template[3]];
+      if (typeof field !== 'string' || !/^[\w -]{1,100}$/.test(field)) continue;
+      links.push({
+        url: new URL(
+          template[2] + encodeURIComponent(field) + template[5],
+          baseUrl,
+        ).href,
+        label: Object.values(row)
+          .filter((item) => typeof item === 'string')
+          .join(' ')
+          .slice(0, 600),
+      });
+    }
+    Object.values(row).forEach((item) => {
+      if (item && typeof item === 'object') visit(item, depth + 1);
+    });
+  };
+  visit(payload, 0);
+  return links;
 }
 
 /** Official population API uses the same explicit indicator/location/year scope as the portal. */
@@ -90,7 +189,7 @@ export function isPortalEndpoint(url: string): boolean {
       parsed.pathname,
     ) ||
     /\/(?:download|export)(?:\/|$)/i.test(parsed.pathname) ||
-    /^(?:csv|json|xlsx?)$/i.test(
+    /^(?:csv|json|zip|xlsx?)$/i.test(
       parsed.searchParams.get('format') ??
         parsed.searchParams.get('fileType') ??
         '',

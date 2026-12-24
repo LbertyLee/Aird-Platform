@@ -177,6 +177,9 @@ importers:
       ioredis:
         specifier: ^5.7.0
         version: 5.11.1
+      jszip:
+        specifier: 3.10.1
+        version: 3.10.1
       mammoth:
         specifier: ^1.12.0
         version: 1.12.0

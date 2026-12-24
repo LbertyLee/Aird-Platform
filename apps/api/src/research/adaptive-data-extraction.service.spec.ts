@@ -1,5 +1,6 @@
 import { ConfigService } from '@nestjs/config';
 import ExcelJS from 'exceljs';
+import JSZip from 'jszip';
 import { lookup } from 'node:dns/promises';
 import { AdaptiveDataExtractionService } from './adaptive-data-extraction.service';
 import {
@@ -354,6 +355,46 @@ function annualPlan() {
   };
 }
 
+it('selects a CSV from a ZIP with AI and copies original values with archive provenance', async () => {
+  const { chat, adaptive } = setup();
+  const archive = new JSZip();
+  archive.file(
+    'population.csv',
+    'Year,Population,Entity,Unit\n2020,25,AUS,people\n2021,26,AUS,people',
+  );
+  chat.planDataDocument
+    .mockResolvedValueOnce({
+      series: [],
+      linkIds: ['archive:0'],
+      reason: 'Observed population CSV',
+    })
+    .mockResolvedValueOnce({
+      ...annualPlan(),
+      series: [
+        {
+          ...annualPlan().series[0],
+          tableId: 'csv:0',
+          entityRef: 'csv:0:r2:c3',
+          metricRef: 'csv:0:r1:c2',
+          unitRef: 'csv:0:r2:c4',
+          frequencyRef: 'csv:0:r1:c1',
+        },
+      ],
+    });
+  const result = await adaptive.fromBuffer(
+    await archive.generateAsync({ type: 'nodebuffer' }),
+    'observations.zip',
+    'application/zip',
+    'https://stats.gov/observations.zip',
+    'Australia population 2020-2021',
+    context,
+    Date.now() + 10000,
+    { calls: 3 },
+  );
+  expect(result?.rows.map((row) => row.value)).toEqual([25, 26]);
+  expect(result?.rows[0].sourceArchiveEntry).toBe('population.csv');
+});
+
 it('interprets irregular valid HTML through a model plan and reads values from original cells', async () => {
   const { chat, adaptive } = setup();
   chat.planDataDocument.mockResolvedValue({ ...annualPlan(), value: 999999 });
@@ -386,10 +427,9 @@ it('interprets irregular valid HTML through a model plan and reads values from o
 it('retries a transient model failure and extracts a requested percentage series from a wide sheet', async () => {
   const { chat, adaptive } = setup();
   const workbook = new ExcelJS.Workbook();
-  workbook.addWorksheet('Read me').addRows([
-    ['Instructions'],
-    ['Population totals, methodology and notes'],
-  ]);
+  workbook
+    .addWorksheet('Read me')
+    .addRows([['Instructions'], ['Population totals, methodology and notes']]);
   workbook.addWorksheet('Cities').addRows([
     ['Population share (percent)', 'ISO3', '1950', '2020'],
     ['United States', 'USA', 64.2, 82.7],
@@ -420,7 +460,8 @@ it('retries a transient model failure and extracts a requested percentage series
         },
       ],
       linkIds: [],
-      reason: 'Percentage population series matches the requested level indicator',
+      reason:
+        'Percentage population series matches the requested level indicator',
     });
   const result = await adaptive.analyze(
     document,
