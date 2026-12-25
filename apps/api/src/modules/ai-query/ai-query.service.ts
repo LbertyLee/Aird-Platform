@@ -1099,6 +1099,12 @@ export class AiQueryService {
           return summary;
         },
         evaluate: async (summary) => {
+          const structuredEvaluation = structuredIntent
+            ? evaluateStructuredResearch(
+                summary.results.flatMap((group) => group.results), plan, null,
+              )
+            : null;
+          if (structuredEvaluation?.sufficient) return structuredEvaluation;
           const assessObservations = (evaluation: ResearchEvaluation | null) =>
             structuredIntent
               ? withDiscoveryFeedback(

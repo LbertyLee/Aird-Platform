@@ -10,6 +10,7 @@ import { inferQueryRegions } from '../../common/utils/query-regions';
 import { inferQueryCountries } from '../../common/utils/query-countries';
 import { bilingualResearchTerms } from './research-bilingual-terms';
 import { metricTranslationKey } from './research-metric-aliases';
+import { scopeBeaStateGdpGrowthPlan } from '../../research/bea-state-gdp';
 
 /** Shared constraints for retrieval ranking and LLM extraction. */
 export type ResearchQueryPlan = {
@@ -197,7 +198,7 @@ export function buildResearchQueryPlan(input: {
     periods,
     input.resolution.intent,
   );
-  return {
+  return scopeBeaStateGdpGrowthPlan({
     entityGroups: input.resolution.entityGroups,
     discovery: input.resolution.discovery,
     translations: input.resolution.sourcePlan?.translations,
@@ -214,7 +215,7 @@ export function buildResearchQueryPlan(input: {
     preferredIndicatorCodes,
     intent: input.resolution.intent,
     confidence: input.resolution.confidence,
-  };
+  }, input.filters);
 }
 
 /** Analysis path when semantic resolution is unavailable. */
@@ -262,7 +263,7 @@ export function buildResearchQueryPlanLite(
     ...metrics,
     ...periods.slice(-3),
   ]);
-  return {
+  return scopeBeaStateGdpGrowthPlan({
     originalQuery: originalQuery.trim(),
     searchQuery: composeSearchQuery(
       originalQuery,
@@ -281,7 +282,7 @@ export function buildResearchQueryPlanLite(
     preferredIndicatorCodes: [],
     intent: 'analysis',
     confidence: 0.5,
-  };
+  }, normalizedFilters);
 }
 
 export function entityMatchesPlan(

@@ -17,6 +17,7 @@ import { buildResearchQueryPlan } from './research-query-plan';
 import { recentYearRangeForQueries } from '../../common/utils/recent-years';
 import { reportResearchProgress } from './research-progress';
 import { planChinaRegionalSeries } from './china-regional-series-plan';
+import { BEA_STATE_GDP_URL, isBeaStateGdpGrowthQuery } from '../../research/bea-state-gdp';
 
 @Injectable()
 export class ResearchPlanningGraphService {
@@ -189,6 +190,13 @@ export class ResearchPlanningGraphService {
     };
     const plannedSources = planned?.sources ?? [];
     const orderedSources = [
+      ...(isBeaStateGdpGrowthQuery(query)
+        ? [{
+            websiteUrl: BEA_STATE_GDP_URL,
+            query,
+            reason: 'BEA SAGDP11 各州全行业实际 GDP 年度增长率原表',
+          }]
+        : []),
       ...plannedSources.slice(0, 2),
       ...(regionalSeries?.sources ?? []),
       ...plannedSources.slice(2),
@@ -204,6 +212,7 @@ export class ResearchPlanningGraphService {
       ...resolution,
       sourcePlan: {
         ...(planned ?? fallback),
+        status: chosen.length ? 'ready' : (planned ?? fallback).status,
         dataNeeds: [
           ...new Set([
             ...localGaps,

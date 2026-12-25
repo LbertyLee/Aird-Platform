@@ -2,6 +2,7 @@ import { checkStructuredCoverage } from '../../research/structured-coverage';
 import type { ExaResult } from '../../research/research.types';
 import type { ResearchEvaluation } from '../semantic/semantic.types';
 import type { ResearchQueryPlan } from './research-query-plan';
+import { BEA_STATE_GDP_URL, isBeaStateGdpGrowthQuery } from '../../research/bea-state-gdp';
 
 export type DiscoveryOutcome = {
   targets: number;
@@ -64,6 +65,22 @@ export function evaluateStructuredResearch(
       : []),
   ]);
   const coverage = checkStructuredCoverage(sources, plan);
+  const beaSources = sources.filter(
+    (source) => 'sourceUrl' in source && source.sourceUrl === BEA_STATE_GDP_URL &&
+      'metadata' in source && source.metadata?.format === 'bea-sagdp11',
+  );
+  if (
+    isBeaStateGdpGrowthQuery(plan.originalQuery) &&
+    beaSources.length &&
+    checkStructuredCoverage(beaSources, plan).complete
+  )
+    return {
+      sufficient: true,
+      reason: '已逐项核验 BEA SAGDP11 原表，覆盖请求的州、年度和增长率指标',
+      gaps: [],
+      coveredNeeds: [plan.originalQuery],
+      evidenceUrls: [BEA_STATE_GDP_URL],
+    };
   if (!coverage.gaps.length) return evaluation;
   return {
     sufficient: false,

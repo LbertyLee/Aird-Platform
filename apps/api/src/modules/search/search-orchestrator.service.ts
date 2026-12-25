@@ -1396,8 +1396,9 @@ export class SearchOrchestratorService {
     key: string,
   ): Promise<ResearchSearchResponse | null> {
     try {
-      const raw = await this.redis.get(`search:result:v10:${key}`);
-      return raw ? (JSON.parse(raw) as ResearchSearchResponse) : null;
+      const raw = await this.redis.get(`search:result:v11:${key}`);
+      const result = raw ? (JSON.parse(raw) as ResearchSearchResponse) : null;
+      return result?.sources?.length ? result : null;
     } catch {
       return null;
     }
@@ -1409,7 +1410,7 @@ export class SearchOrchestratorService {
   ): Promise<void> {
     try {
       await this.redis.set(
-        `search:result:v10:${key}`,
+        `search:result:v11:${key}`,
         JSON.stringify(result),
         this.retrievalCacheTtlSeconds,
       );

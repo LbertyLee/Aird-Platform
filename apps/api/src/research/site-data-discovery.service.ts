@@ -1,5 +1,8 @@
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { inflateRawSync } from 'node:zlib';
+import {
+  isBeaStateGdpGrowthQuery,
+  parseBeaStateGdpGrowth,
+} from './bea-state-gdp';
 import { getDomain } from 'tldts';
 import { ConfigService } from '@nestjs/config';
 import { DocumentParserService } from './document-parser.service';
@@ -173,38 +176,52 @@ export class SiteDataDiscoveryService {
       string,
       Promise<CreateSourceInput | undefined>
     >();
-    const results = (
-      await Promise.all(
-        roots.slice(0, 4).map(async (root) => {
-          const cacheKey = `${root}|${query.trim().toLowerCase()}|${JSON.stringify(options.context ?? {})}`;
-          const cached = this.cache.get(cacheKey);
-          if (!options.allowUrl && cached && cached.expiresAt > Date.now())
-            return cached.inputs;
-          const inputs = await this.discoverRoot(
-            root,
-            query,
-            {
-              ...options,
-              adaptiveBudget,
-              navigationBudget,
-            },
-            sharedDownloads,
-          );
-          if (
-            !options.allowUrl &&
-            inputs.length &&
-            inputs.every(
-              (input) => input.metadata?.paginationComplete !== false,
-            )
-          )
-            this.cache.set(cacheKey, {
-              expiresAt: Date.now() + 60 * 60_000,
-              inputs,
-            });
-          return inputs;
-        }),
+    const discoverTarget = async (root: string) => {
+      const cacheKey = `${root}|${query.trim().toLowerCase()}|${JSON.stringify(options.context ?? {})}`;
+      const cached = this.cache.get(cacheKey);
+      if (!options.allowUrl && cached && cached.expiresAt > Date.now())
+        return cached.inputs;
+      const inputs = await this.discoverRoot(
+        root,
+        query,
+        {
+          ...options,
+          adaptiveBudget,
+          navigationBudget,
+        },
+        sharedDownloads,
+      );
+      if (
+        !options.allowUrl &&
+        inputs.length &&
+        inputs.every((input) => input.metadata?.paginationComplete !== false)
       )
-    ).flat();
+        this.cache.set(cacheKey, {
+          expiresAt: Date.now() + 60 * 60_000,
+          inputs,
+        });
+      return inputs;
+    };
+    const officialFiles =
+      isBeaStateGdpGrowthQuery(query) &&
+      roots.includes(BEA_STATE_GDP_ZIP_URL) &&
+      (options.allowUrl?.(BEA_STATE_GDP_ZIP_URL) ?? true)
+        ? await discoverTarget(BEA_STATE_GDP_ZIP_URL)
+        : [];
+    if (
+      officialFiles.length &&
+      coversSelection(officialFiles, query, options.context)
+    )
+      return officialFiles;
+    const remainingRoots = officialFiles.length
+      ? roots.filter((root) => root !== BEA_STATE_GDP_ZIP_URL)
+      : roots;
+    const results = [
+      ...officialFiles,
+      ...(
+        await Promise.all(remainingRoots.slice(0, 4).map(discoverTarget))
+      ).flat(),
+    ];
     return [
       ...new Map(
         results.map((input) => [input.sourceUrl ?? input.title, input]),
@@ -917,8 +934,13 @@ export class SiteDataDiscoveryService {
           ? mimeFromUrl(filename)
           : responseMime;
       const archiveDownload =
-        /\.zip$/i.test(filename) || /application\/(?:zip|x-zip-compressed)/i.test(mimeType);
+        /\.zip$/i.test(filename) ||
+        /application\/(?:zip|x-zip-compressed)/i.test(mimeType);
       const extractionBudget = archiveDownload ? { calls: 5 } : budget;
+      if (archiveDownload && isBeaStateGdpGrowthQuery(query)) {
+        const bea = await parseBeaStateGdpGrowth(response.buffer, url);
+        if (bea) return bea;
+      }
       let modeled =
         this.adaptiveEnabled && extractionBudget && this.adaptive?.configured
           ? await this.adaptive

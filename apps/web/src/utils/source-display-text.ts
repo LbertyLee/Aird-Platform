@@ -1,3 +1,25 @@
+import type { ResearchSource } from '@agent/contracts';
+
+/** Summarize the observations available in a structured source. */
+export function sourceDataSummary(source: ResearchSource): string {
+  if (source.storageType !== 'structured' || !Array.isArray(source.structuredData))
+    return '';
+  const rows = source.structuredData.filter(
+    (row): row is Record<string, unknown> =>
+      !!row && typeof row === 'object' && !Array.isArray(row) &&
+      typeof row.value === 'number' && Number.isFinite(row.value),
+  );
+  if (!rows.length) return '';
+  const entities = new Set(rows.map((row) => row.entity).filter(Boolean));
+  const years = [...new Set(rows.map((row) => String(row.year ?? '')))]
+    .filter((year) => /^(19|20|21)\d{2}$/.test(year)).sort();
+  return [
+    entities.size ? `${entities.size} 个实体` : '',
+    years.length ? `${years[0]}—${years[years.length - 1]} 年` : '',
+    `${rows.length} 条数值记录`,
+  ].filter(Boolean).join(' · ');
+}
+
 /** Convert scraped markup to plain text for compact source cards. */
 export function sourceDisplayText(value: string | null | undefined): string {
   if (!value) return '';

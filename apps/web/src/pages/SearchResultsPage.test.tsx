@@ -18,7 +18,7 @@ import type {
   ResearchSource,
 } from '@agent/contracts';
 import SearchResultsPage from './SearchResultsPage';
-import { sourceBodyText, sourceCardTitle, sourceDisplayText } from '../utils/source-display-text';
+import { sourceBodyText, sourceCardTitle, sourceDataSummary, sourceDisplayText } from '../utils/source-display-text';
 import DataAnalysisWorkspace from '../DataAnalysisWorkspace';
 import {
   searchDataAnalysisAsync,
@@ -40,6 +40,14 @@ import {
 } from '../utils/analysis-visualization';
 
 it('来源展示将接口 JSON 和表格行转换为可读名称与摘要', () => {
+  expect(sourceDataSummary({
+    storageType: 'structured',
+    structuredData: [
+      { entity: 'Alabama', year: 2000, value: 1.3 },
+      { entity: 'Alabama', year: 2025, value: 2 },
+      { entity: 'Alaska', year: 2025, value: 4.7 },
+    ],
+  } as ResearchSource)).toBe('2 个实体 · 2000—2025 年 · 3 条数值记录');
   const payload = '{"data":{"types":[{"name":"年度数据","code":"3"}],"items":[{"explain":"出生率指标"}]}}';
   expect(sourceCardTitle(payload, 'https://data.stats.gov.cn/query')).toBe('国家数据');
   expect(sourceDisplayText(payload)).toBe('年度数据 · 出生率指标');

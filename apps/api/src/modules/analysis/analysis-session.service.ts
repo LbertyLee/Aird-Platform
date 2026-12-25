@@ -68,6 +68,7 @@ import {
   inferQueryDimensionHints,
 } from './indicator-query-rank';
 import { buildResearchQueryPlanLite } from '../search/research-query-plan';
+import { scopeBeaStateGdpGrowthPlan } from '../../research/bea-state-gdp';
 import type { ResearchQueryPlan } from '../search/research-query-plan';
 import { metricTranslationKey } from '../search/research-metric-aliases';
 import {
@@ -363,10 +364,13 @@ export class AnalysisSessionService {
         '手动字段映射用于普通表格分析。年度已核验数据保留原始口径。',
       );
     const context = searchContext(run.filters, run.resultJson);
-    const queryPlan = withSavedResearchSemantics(
-      buildResearchQueryPlanLite(dto.query.trim(), context),
-      selectedSources,
-      searchContext(run.filters, {}).indicators,
+    const queryPlan = scopeBeaStateGdpGrowthPlan(
+      withSavedResearchSemantics(
+        buildResearchQueryPlanLite(dto.query.trim(), context),
+        selectedSources,
+        searchContext(run.filters, {}).indicators,
+      ),
+      searchContext(run.filters, {}),
     );
     const scopedSources = annual
       ? selectedSources
@@ -1683,7 +1687,8 @@ export class AnalysisSessionService {
         const uploadedNames = new Set<string>();
         const rowLimit =
           source.metadata?.analysisProvider === 'un-wpp-2024' ||
-          source.metadata?.analysisProvider === 'owid-grapher'
+          source.metadata?.analysisProvider === 'owid-grapher' ||
+          source.metadata?.format === 'bea-sagdp11'
             ? 25_000
             : 1_000;
         if (values.length > rowLimit) truncatedSources += 1;
@@ -1821,15 +1826,17 @@ export class AnalysisSessionService {
             (isModelLayout ||
               ((source.origin === 'upload' ||
                 source.metadata?.provider === 'site-navigation') &&
-                /^(xlsx?|csv|json)$/.test(
+                /^(xlsx?|csv|json|bea-sagdp11)$/.test(
                   String(source.metadata?.format ?? ''),
                 ))) &&
             !inferredIndicator &&
             !matchedMappings.length
           ) {
             const dimensions = periodAndEntity(value);
+            const valueColumnOnly =
+              isModelLayout || source.metadata?.format === 'bea-sagdp11';
             const cells = uploadedNumericCells(value, dimensions.period).filter(
-              (cell) => !isModelLayout || cell.field === 'value',
+              (cell) => !valueColumnOnly || cell.field === 'value',
             );
             for (const cell of cells) {
               const category = categoryOf(value);

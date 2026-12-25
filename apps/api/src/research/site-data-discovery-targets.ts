@@ -129,7 +129,10 @@ export function siteDataDiscoveryTargets(
   const documentDirectories: string[] = [];
 
   for (const site of plannedSites) {
-    if (site.websiteUrl) plannedPages.push(site.websiteUrl);
+    if (!site.websiteUrl) continue;
+    if (DOWNLOAD_EXTENSION.test(site.websiteUrl))
+      directDownloads.push(site.websiteUrl);
+    else plannedPages.push(site.websiteUrl);
   }
   for (const hit of searchResults) {
     const { url, title } =

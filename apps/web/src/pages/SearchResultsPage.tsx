@@ -31,6 +31,7 @@ import { knowledgeSourceAttribution } from '../utils/knowledge-source';
 import {
   sourceBodyText,
   sourceCardTitle,
+  sourceDataSummary,
   sourceDisplayText,
 } from '../utils/source-display-text';
 import ConfirmDialog from '../components/ConfirmDialog';
@@ -1782,7 +1783,7 @@ function SourceCard({
       source.origin === 'exa' ? source.sourceUrl : undefined,
     ) || '未命名来源';
   const excerpt =
-    sourceDisplayText(
+    sourceDataSummary(source) || sourceDisplayText(
       source.excerpt ||
         (source as ResearchSource & { content?: string }).content,
     ) || '暂无摘要';
@@ -1832,7 +1833,7 @@ function SourceCard({
               ? '用户上传'
               : '用户补充'
             : knowledgeSourceAttribution(source)}{' '}
-          · {source.recordCount || 1} 个内容片段
+          · {source.recordCount || 1} {source.storageType === 'structured' ? '条数据记录' : '个内容片段'}
         </small>
         {!source.userAdded && source.origin === 'exa' && source.sourceUrl ? (
           <a

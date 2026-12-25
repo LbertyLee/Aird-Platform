@@ -5,6 +5,13 @@ import {
   structuredDownloadSearchQuery,
 } from './site-data-discovery-targets';
 
+it('uses a planned archive directly without appending catalogue routes to its filename', () => {
+  const url = 'https://apps.bea.gov/regional/zip/SAGDP.zip';
+  expect(siteDataDiscoveryTargets(
+    [{ websiteUrl: url }], [], new Set(['bea.gov']), new Set(),
+  )).toEqual([url]);
+});
+
 it('reserves crawl roots for catalogues before parameter variants of one API', () => {
   const targets = siteDataDiscoveryTargets(
     [

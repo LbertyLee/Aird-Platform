@@ -2,6 +2,7 @@ import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { resolve } from 'node:path';
+import { hostname } from 'node:os';
 import { APP_GUARD } from '@nestjs/core';
 import { TerminusModule } from '@nestjs/terminus';
 import { LoggerModule } from 'nestjs-pino';
@@ -73,6 +74,12 @@ const queuesEnabled = isQueuesEnabled();
           BullModule.forRootAsync({
             inject: [ConfigService],
             useFactory: (config: ConfigService) => ({
+              // Development workers sharing remote Redis must consume their own jobs.
+              prefix:
+                config.get<string>('BULLMQ_PREFIX') ||
+                (config.get('NODE_ENV') === 'production'
+                  ? 'bull'
+                  : `bull-${config.get('NODE_ENV')}-${hostname()}`),
               connection: {
                 host: config.getOrThrow<string>('REDIS_HOST'),
                 port: config.getOrThrow<number>('REDIS_PORT'),

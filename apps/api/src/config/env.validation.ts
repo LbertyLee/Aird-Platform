@@ -15,6 +15,7 @@ const environmentSchema = z.object({
   REDIS_PORT: z.coerce.number().int().positive().default(6379),
   REDIS_PASSWORD: z.string().optional(),
   REDIS_DB: z.coerce.number().int().nonnegative().default(0),
+  BULLMQ_PREFIX: z.string().trim().min(1).optional(),
   MINIO_ENDPOINT: z.string().url(),
   /** Browser-reachable object storage origin used in generated signed URLs. */
   MINIO_PUBLIC_ENDPOINT: optionalUrl,

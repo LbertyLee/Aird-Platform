@@ -24,6 +24,7 @@ import {
   WORLD_BANK_INDICATORS,
   worldBankAnnualIndicator,
 } from './world-bank-indicators';
+import { isBeaStateGdpGrowthQuery } from './bea-state-gdp';
 
 const nationalStatistics = 'https://www.stats.gov.cn';
 const worldBank = 'https://data.worldbank.org';
@@ -130,6 +131,7 @@ export function inferAnnualRequirements(
   resolution?: SemanticResolution,
 ): AnnualRequirements | undefined {
   const query = rawQuery.normalize('NFKC');
+  if (isBeaStateGdpGrowthQuery(query)) return;
   if (
     filters?.libraryIds?.length ||
     /预测|排名|政策|原因|影响|因果|驱动|季度|月度|按月|分季度|forecast|ranking|quarterly|monthly|causality|\bwhy\b/i.test(
