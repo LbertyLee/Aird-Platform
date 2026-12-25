@@ -1081,7 +1081,7 @@ export default function DataAnalysisWorkspace({
                 {exportError}
               </div>
             )}
-            {!savedSessionUnavailable && activeTab === 'matrix' && (
+            {!savedSessionUnavailable && !analysisLoading && !analysisLoadError && activeTab === 'matrix' && (
               <section className="prototype-matrix-shell">
                 <aside className="prototype-matrix-filter">
                   <div className="prototype-filter-title">多级筛选</div>
@@ -1436,6 +1436,7 @@ export default function DataAnalysisWorkspace({
             )}
 
             {!savedSessionUnavailable &&
+              !analysisLoading && !analysisLoadError &&
               (activeTab === 'charts' || activeTab === 'report') && (
                 <AnalysisResults
                   session={analysisSession}

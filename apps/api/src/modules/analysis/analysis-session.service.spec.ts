@@ -146,9 +146,9 @@ describe('saved analysis recovery', () => {
 
   it.each([
     { pipelineVersion: 16, observations: [], reason: 'empty' },
-    { pipelineVersion: 18, observations: [{ value: null }], reason: 'empty' },
+    { pipelineVersion: 19, observations: [{ value: null }], reason: 'empty' },
     {
-      pipelineVersion: 18,
+      pipelineVersion: 19,
       observations: [{ value: 12, normalizationStatus: 'unknown' }],
       reason: 'empty',
     },
@@ -184,12 +184,12 @@ describe('saved analysis recovery', () => {
   it.each([
     { pipelineVersion: 14, coverage: { status: 'unavailable' } },
     { pipelineVersion: 15, tableMapping: { sourceId: 'original' } },
-    { pipelineVersion: 18, observations: [{ value: 0 }] },
+    { pipelineVersion: 19, observations: [{ value: 0 }] },
     {
-      pipelineVersion: 18,
+      pipelineVersion: 19,
       observations: [{ value: null, normalizedValue: 0 }],
     },
-    { pipelineVersion: 18, observations: [{ value: null }, { value: 9 }] },
+    { pipelineVersion: 19, observations: [{ value: null }, { value: 9 }] },
   ])(
     'leaves verified, mapped and usable partial results intact: %j',
     async (result) => {
@@ -343,7 +343,7 @@ describe('AnalysisSessionService country coverage', () => {
       id: 'matching-ready',
       resultJson: {
         ...original.resultJson,
-        pipelineVersion: 18,
+        pipelineVersion: 19,
         observations: [{ value: 0 }],
         summary: [],
       },
@@ -389,7 +389,7 @@ describe('AnalysisSessionService country coverage', () => {
     { selectedIndicatorIds: ['different-indicator'] },
     { resultJson: { coverage: { status: 'unavailable' } } },
     { resultJson: { tableMapping: { sourceId: 'australia' } } },
-    { resultJson: { pipelineVersion: 18, observations: [{ value: 0 }] } },
+    { resultJson: { pipelineVersion: 19, observations: [{ value: 0 }] } },
   ])('rejects an ineligible or mismatched original %j', async (patch) => {
     const { service, input, original, create, findFirst } =
       populationAnalysis();
@@ -586,7 +586,7 @@ describe('AnalysisSessionService country coverage', () => {
         expect(result.preferredIndicatorIds).toEqual([nativeSeriesId]);
         expect(result.preferredIndicatorIds).not.toContain(catalog.id);
       }
-      expect(result.pipelineVersion).toBe(18);
+      expect(result.pipelineVersion).toBe(19);
       expect(result.visualDatasets).toHaveLength(4);
       for (const dataset of result.visualDatasets ?? []) {
         expect(dataset.points).toHaveLength(213);

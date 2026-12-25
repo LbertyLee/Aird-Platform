@@ -750,7 +750,8 @@ it('工作台同名指标按序列 ID 切换，单位相同也能独立选择', 
 
 it('工作台直接打开时自动创建所选来源的分析会话', async () => {
   const analysis = savedSession('workspace-analysis', initial, ['kept']);
-  vi.mocked(createAnalysisSession).mockResolvedValueOnce(analysis);
+  const extraction = deferred<AnalysisSession>();
+  vi.mocked(createAnalysisSession).mockReturnValueOnce(extraction.promise);
   vi.mocked(getAnalysisSession).mockResolvedValueOnce(analysis);
   render(
     <MemoryRouter initialEntries={['/analysis?view=matrix']}>
@@ -770,6 +771,10 @@ it('工作台直接打开时自动创建所选来源的分析会话', async () =
       expect.any(AbortSignal),
     ),
   );
+  expect(screen.getByText('正在提取所选来源并生成分析表...')).toBeTruthy();
+  expect(screen.queryByText('暂无可聚合的指标观测')).toBeNull();
+  expect(screen.queryByText('暂无可检查的有效观测')).toBeNull();
+  await act(async () => extraction.resolve(analysis));
   await waitFor(() =>
     expect(screen.getByTestId('location').textContent).toBe(
       '?view=matrix&sessionId=workspace-analysis',

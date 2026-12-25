@@ -313,6 +313,11 @@ it('retains every BEA observation when analysis restores a saved search plan', a
     createdAt: new Date().toISOString(),
     excerpt: '',
   } as SourceEntity;
+  const chat = {
+    summarizeAnalysis: jest.fn().mockImplementation(() => new Promise(() => {})),
+    translateDisplayNames: jest.fn().mockImplementation(() => new Promise(() => {})),
+  };
+  const discovery = { discover: jest.fn().mockResolvedValue([input]) };
   const service = new AnalysisSessionService(
     {
       researchRun: { findFirst: jest.fn().mockResolvedValue({
@@ -327,18 +332,33 @@ it('retains every BEA observation when analysis restores a saved search plan', a
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ id: 'analysis', createdAt: new Date() }),
       },
-      indicator: { findMany: jest.fn().mockResolvedValue([]) },
+      indicator: { findMany: jest.fn(async ({ where }) =>
+        where.code || where.OR ? [] : [{
+          id: 'nominal-gdp', code: 'gdp_current_usd', name: '国内生产总值(现价美元)',
+          unit: '美元', aliases: [{ alias: 'GDP' }], definition: '',
+        }],
+      ) },
     } as never,
     { getSourcesByIds: jest.fn().mockResolvedValue([source]) } as never,
     { resolveAccessibleKnowledgeIds: jest.fn().mockResolvedValue(new Set()) } as never,
-    { summarizeAnalysis: jest.fn().mockResolvedValue(''), translateDisplayNames: jest.fn().mockResolvedValue({}) } as never,
+    chat as never,
     { ensureFullText: jest.fn(async (sources: SourceEntity[]) => sources) } as never,
     { hydrateSources: jest.fn(async (sources: SourceEntity[]) => sources) } as never,
+    undefined,
+    undefined,
+    discovery as never,
   );
   const result = await service.create('user', { runId: 'run', query, sourceIds: [source.id] });
   expect(result.observations).toHaveLength(1300);
   expect(new Set(result.observations.map((row) => row.entity)).size).toBe(50);
   expect(result.observations.every((row) => row.unit === '%')).toBe(true);
+  expect(result.status).toBe('ready');
+  expect(result.queryDimensions.entities).toHaveLength(50);
+  expect(result.sources).toHaveLength(1);
+  expect(discovery.discover).not.toHaveBeenCalled();
+  expect(chat.summarizeAnalysis).not.toHaveBeenCalled();
+  expect(chat.translateDisplayNames).not.toHaveBeenCalled();
+  expect(result.warnings.join(' ')).not.toContain('尚无可用观测');
 }, 30_000);
 
 it('keeps explicit geographic filters', () => {

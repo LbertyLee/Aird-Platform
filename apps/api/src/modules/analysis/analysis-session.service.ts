@@ -57,6 +57,8 @@ import {
   researchEntityKey,
   requestedStructuredMetrics,
   scopeStructuredSource,
+  checkStructuredCoverage,
+  selectScopedRows,
 } from '../../research/structured-coverage';
 import {
   buildVisualDatasets,
@@ -68,7 +70,10 @@ import {
   inferQueryDimensionHints,
 } from './indicator-query-rank';
 import { buildResearchQueryPlanLite } from '../search/research-query-plan';
-import { scopeBeaStateGdpGrowthPlan } from '../../research/bea-state-gdp';
+import {
+  BEA_STATE_GDP_URL,
+  scopeBeaStateGdpGrowthPlan,
+} from '../../research/bea-state-gdp';
 import {
   scopeUnWupUrbanizationPlan,
   UN_WUP_URBANIZATION_FORMAT,
@@ -163,7 +168,7 @@ type IndicatorOption = {
   mappedSourceIds: string[];
 };
 
-const ANALYSIS_PIPELINE_VERSION = 18;
+const ANALYSIS_PIPELINE_VERSION = 19;
 
 type AnalysisResult = {
   coverage?: AnnualCoverage;
@@ -1033,7 +1038,12 @@ export class AnalysisSessionService {
       sources.length > 0 && sources.every(
         (source) => source.metadata?.format === UN_WUP_URBANIZATION_FORMAT,
       );
-    const selectedCatalogIndicators = usesWupCategories
+    const usesBeaStateGrowth = sources.length > 0 && sources.every(
+      (source) => source.sourceUrl === BEA_STATE_GDP_URL &&
+        source.metadata?.format === 'bea-sagdp11',
+    );
+    const usesOfficialTable = usesWupCategories || usesBeaStateGrowth;
+    const selectedCatalogIndicators = usesOfficialTable
       ? []
       : selection.selected;
     const extractionCatalog = [
@@ -1044,7 +1054,7 @@ export class AnalysisSessionService {
       ),
     ];
     const preferredCodes = uniqueIds([
-      ...(usesWupCategories
+      ...(usesOfficialTable
         ? []
         : [...selection.preferredCodes, ...queryPlan.preferredIndicatorCodes]),
       ...explicit.map((item) => item.code),
@@ -1059,6 +1069,7 @@ export class AnalysisSessionService {
       ].map(normalizeDisplayEntity),
     );
     if (contextEntities.length) dimensionHints.entities = contextEntities;
+    if (usesBeaStateGrowth) dimensionHints.entities = [...queryPlan.entities];
     const recentPeriods =
       periodsFromRecentYearPhrase(query) ?? explicitYearRangePeriods(query);
     if (recentPeriods) {
@@ -1142,6 +1153,7 @@ export class AnalysisSessionService {
     );
     if (
       this.siteDataDiscovery &&
+      !checkStructuredCoverage(sources, queryPlan).complete &&
       sources.some((source) => source.sourceUrl) &&
       /\b(?:BEA|Bureau of Economic Analysis)\b|经济分析局|GDP.{0,10}(?:州|state)|(?:州|state).{0,10}GDP/i.test(query)
     ) {
@@ -1160,19 +1172,32 @@ export class AnalysisSessionService {
           },
         },
       );
-      const discoveredSources = discovered.map((input, index) => ({
-        ...input,
-        id: `analysis-discovery-${createHash('sha256')
-          .update(input.sourceUrl ?? input.title)
-          .digest('hex')
-          .slice(0, 20)}-${index}`,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        excerpt: input.textContent.slice(0, 500),
-        score: 1,
-        metadata: input.metadata ?? {},
-      })) as SourceEntity[];
-      sources = [...sources, ...discoveredSources];
+      const discoveredSources = discovered.flatMap((input, index) => {
+        const scopedRows = selectScopedRows(input.structuredData, queryPlan);
+        if (!scopedRows.length) return [];
+        const existingSource = sources.find(
+          (source) => input.sourceUrl && source.sourceUrl === input.sourceUrl,
+        );
+        return [{
+          ...input,
+          structuredData: scopedRows,
+          recordCount: scopedRows.length,
+          id: existingSource?.id ?? `analysis-discovery-${createHash('sha256')
+            .update(input.sourceUrl ?? input.title)
+            .digest('hex')
+            .slice(0, 20)}-${index}`,
+          createdAt: existingSource?.createdAt ?? new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          excerpt: input.textContent.slice(0, 500),
+          score: 1,
+          metadata: input.metadata ?? {},
+        }];
+      }) as SourceEntity[];
+      sources = [...new Map(
+        [...sources, ...discoveredSources].map((source) => [
+          source.sourceUrl ?? source.id, source,
+        ]),
+      ).values()];
       logPrepareStage(
         'siteDataDiscovery',
         `stageMs=${Date.now() - discoveryStartedAt} sources=${discoveredSources.length}`,
@@ -2216,6 +2241,8 @@ export class AnalysisSessionService {
           ? `已从联合国 WPP 2024 中方案官方年度文件读取 ${normalizedObservations.length} 条观测，覆盖 ${[...new Set(normalizedObservations.map((item) => item.entity))].join('、')}；人口总量为7月1日人口，出生人数与净迁移人数为年度人数，具体年份、单位及缺失情况见明细与提示。`
           : usesWupCategories
             ? `已从联合国 WUP 2025 F02 官方原表读取 ${normalizedObservations.length} 条年度观测，覆盖 ${[...new Set(normalizedObservations.map((item) => item.entity))].join('、')}。数据采用 Degree of Urbanization 分类口径，保留 Rural（农村）、Towns（城镇）、Cities（城市）与 Cities and Towns（城市和城镇合计）的人口占比，单位为百分比。Cities and Towns 是合计类别，各类数据可按原表单元格引用核查。`
+          : usesBeaStateGrowth
+            ? `已从 BEA SAGDP11 全行业原表读取 ${normalizedObservations.length} 条各州实际 GDP 年度增长率观测，覆盖 ${new Set(normalizedObservations.map((item) => item.entity)).size} 个州，单位为百分比。每条观测保留原始年度、数值及来源引用。`
           : await this.chat.summarizeAnalysis(
               query,
               normalizedObservations.map((item) => ({
@@ -2401,14 +2428,14 @@ export class AnalysisSessionService {
     };
     const names = collectDisplayNames(display);
     const translationStartedAt = Date.now();
-    const translations: Record<string, string> = usesWupCategories
+    const translations: Record<string, string> = usesOfficialTable
       ? {}
       : await this.chat.translateDisplayNames(names);
     logPrepareStage(
       'translate',
       `stageMs=${Date.now() - translationStartedAt} names=${names.length}`,
     );
-    if (!usesWupCategories && names.some((name) => !translations[name]))
+    if (!usesOfficialTable && names.some((name) => !translations[name]))
       warnings.push('部分英文名称暂未获得可靠中文译名，已保留原名。');
     logPrepareStage(
       'complete',
