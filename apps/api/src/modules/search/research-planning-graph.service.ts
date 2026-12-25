@@ -18,6 +18,10 @@ import { recentYearRangeForQueries } from '../../common/utils/recent-years';
 import { reportResearchProgress } from './research-progress';
 import { planChinaRegionalSeries } from './china-regional-series-plan';
 import { BEA_STATE_GDP_URL, isBeaStateGdpGrowthQuery } from '../../research/bea-state-gdp';
+import {
+  isUnWupUrbanizationQuery,
+  UN_WUP_URBANIZATION_URL,
+} from '../../research/un-wup-urbanization';
 
 @Injectable()
 export class ResearchPlanningGraphService {
@@ -190,6 +194,13 @@ export class ResearchPlanningGraphService {
     };
     const plannedSources = planned?.sources ?? [];
     const orderedSources = [
+      ...(isUnWupUrbanizationQuery(query)
+        ? [{
+            websiteUrl: UN_WUP_URBANIZATION_URL,
+            query,
+            reason: '联合国 WUP 2025 F02 按城乡类别划分的人口占比原表',
+          }]
+        : []),
       ...(isBeaStateGdpGrowthQuery(query)
         ? [{
             websiteUrl: BEA_STATE_GDP_URL,

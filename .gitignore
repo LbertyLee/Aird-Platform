@@ -13,6 +13,7 @@ coverage/
 !apps/api/src/research/un-wpp-data.service.spec.ts
 !apps/api/src/research/site-data-discovery.service.spec.ts
 !apps/api/src/research/bea-state-gdp.spec.ts
+!apps/api/src/research/un-wup-urbanization.spec.ts
 !apps/api/src/research/site-data-discovery-targets.spec.ts
 !apps/api/src/research/adaptive-workbook-layout.spec.ts
 !apps/api/src/research/annual-research.service.spec.ts

@@ -2226,17 +2226,20 @@ liveWupTest(
     );
     expect(f02?.storageType).toBe('structured');
     const rows = f02?.structuredData as Record<string, unknown>[];
+    expect(rows).toHaveLength(852);
     for (const iso of ['CHN', 'USA', 'IND']) {
-      const country = rows.filter((row) => row.ISO3_Code === iso);
-      expect(country).toHaveLength(4);
-      expect(new Set(country.map((row) => row.__sheet)).size).toBe(4);
-      for (const row of country) {
-        for (let year = 1950; year <= 2020; year++) {
-          expect(String(row[year])).toMatch(/^\d+(?:\.\d+)?$/);
-        }
+      const country = rows.filter((row) => row.entityCode === iso);
+      expect(country).toHaveLength(284);
+      for (const category of ['Rural', 'Towns', 'Cities', 'Cities and Towns']) {
+        const series = country.filter((row) => row.category === category);
+        expect(series).toHaveLength(71);
+        expect(series.map((row) => row.year)).toEqual(
+          Array.from({ length: 71 }, (_, index) => 1950 + index),
+        );
       }
     }
     expect(adaptive.analyze).not.toHaveBeenCalled();
+    expect(adaptive.fromBuffer).not.toHaveBeenCalled();
   },
   150_000,
 );

@@ -2,7 +2,16 @@ import { checkStructuredCoverage } from '../../research/structured-coverage';
 import type { ExaResult } from '../../research/research.types';
 import type { ResearchEvaluation } from '../semantic/semantic.types';
 import type { ResearchQueryPlan } from './research-query-plan';
-import { BEA_STATE_GDP_URL, isBeaStateGdpGrowthQuery } from '../../research/bea-state-gdp';
+import {
+  BEA_STATE_GDP_URL,
+  isBeaStateGdpGrowthQuery,
+} from '../../research/bea-state-gdp';
+import {
+  isUnWupUrbanizationQuery,
+  UN_WUP_URBANIZATION_CATEGORIES,
+  UN_WUP_URBANIZATION_FORMAT,
+  UN_WUP_URBANIZATION_URL,
+} from '../../research/un-wup-urbanization';
 
 export type DiscoveryOutcome = {
   targets: number;
@@ -24,13 +33,15 @@ export function withDiscoveryFeedback(
   return {
     sufficient: false,
     reason: evaluation?.reason || '尚未获得符合请求范围的结构化数据',
-    gaps: [...new Set([
-      gap,
-      ...(outcome.extractionReasons ?? []).map(
-        (reason) => `已下载来源未满足请求：${reason}`,
-      ),
-      ...(evaluation?.gaps ?? []),
-    ])],
+    gaps: [
+      ...new Set([
+        gap,
+        ...(outcome.extractionReasons ?? []).map(
+          (reason) => `已下载来源未满足请求：${reason}`,
+        ),
+        ...(evaluation?.gaps ?? []),
+      ]),
+    ],
     coveredNeeds: evaluation?.coveredNeeds ?? [],
     evidenceUrls: evaluation?.evidenceUrls ?? [],
   };
@@ -65,9 +76,44 @@ export function evaluateStructuredResearch(
       : []),
   ]);
   const coverage = checkStructuredCoverage(sources, plan);
+  const urbanizationSources = sources.filter(
+    (source) =>
+      'sourceUrl' in source &&
+      source.sourceUrl === UN_WUP_URBANIZATION_URL &&
+      'metadata' in source &&
+      source.metadata?.format === UN_WUP_URBANIZATION_FORMAT,
+  );
+  if (
+    isUnWupUrbanizationQuery(plan.originalQuery) &&
+    urbanizationSources.length
+  ) {
+    const categoryGaps = UN_WUP_URBANIZATION_CATEGORIES.flatMap((category) =>
+      checkStructuredCoverage(
+        urbanizationSources.map((source) => ({
+          ...source,
+          structuredData: (
+            source.structuredData as Record<string, unknown>[]
+          ).filter((row) => row.category === category),
+        })),
+        plan,
+      ).gaps.map((gap) => `${category}：${gap}`),
+    );
+    return {
+      sufficient: categoryGaps.length === 0,
+      reason: categoryGaps.length
+        ? '联合国 WUP 2025 F02 原表仍有国家、年度或城乡类别缺失'
+        : '已逐项核验联合国 WUP 2025 F02 原表，覆盖所需国家、年度及四个城乡类别',
+      gaps: categoryGaps,
+      coveredNeeds: [plan.originalQuery],
+      evidenceUrls: [UN_WUP_URBANIZATION_URL],
+    };
+  }
   const beaSources = sources.filter(
-    (source) => 'sourceUrl' in source && source.sourceUrl === BEA_STATE_GDP_URL &&
-      'metadata' in source && source.metadata?.format === 'bea-sagdp11',
+    (source) =>
+      'sourceUrl' in source &&
+      source.sourceUrl === BEA_STATE_GDP_URL &&
+      'metadata' in source &&
+      source.metadata?.format === 'bea-sagdp11',
   );
   if (
     isBeaStateGdpGrowthQuery(plan.originalQuery) &&

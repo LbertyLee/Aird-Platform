@@ -4,6 +4,11 @@ import {
   parseBeaStateGdpGrowth,
 } from './bea-state-gdp';
 import { getDomain } from 'tldts';
+import {
+  isUnWupUrbanizationQuery,
+  parseUnWupUrbanization,
+  UN_WUP_URBANIZATION_URL as UN_WUP_2025_URBAN_SHARE_URL,
+} from './un-wup-urbanization';
 import { ConfigService } from '@nestjs/config';
 import { DocumentParserService } from './document-parser.service';
 import { decodeExternalHtml } from '../common/utils/external-text-quality';
@@ -45,8 +50,6 @@ import {
 } from './adaptive-data-extraction.service';
 export { needsStructuredDiscovery } from './data-discovery-intent';
 
-const UN_WUP_2025_URBAN_SHARE_URL =
-  'https://population.un.org/wup/assets/Download/Countries%20and%20Aggregates/WUP2025-F02-Degree-of-Urbanization_percPop_by_category.xlsx';
 const BEA_STATE_GDP_ZIP_URL = 'https://apps.bea.gov/regional/zip/SAGDP.zip';
 const BEA_DOWNLOAD_CATALOG_URL = 'https://apps.bea.gov/regional/downloadzip.htm';
 
@@ -940,6 +943,12 @@ export class SiteDataDiscoveryService {
       if (archiveDownload && isBeaStateGdpGrowthQuery(query)) {
         const bea = await parseBeaStateGdpGrowth(response.buffer, url);
         if (bea) return bea;
+      }
+      if (isUnWupUrbanizationQuery(query)) {
+        const urbanization = await parseUnWupUrbanization(
+          response.buffer, url, query, context,
+        );
+        if (urbanization) return urbanization;
       }
       let modeled =
         this.adaptiveEnabled && extractionBudget && this.adaptive?.configured

@@ -69,6 +69,10 @@ import {
 } from './indicator-query-rank';
 import { buildResearchQueryPlanLite } from '../search/research-query-plan';
 import { scopeBeaStateGdpGrowthPlan } from '../../research/bea-state-gdp';
+import {
+  scopeUnWupUrbanizationPlan,
+  UN_WUP_URBANIZATION_FORMAT,
+} from '../../research/un-wup-urbanization';
 import type { ResearchQueryPlan } from '../search/research-query-plan';
 import { metricTranslationKey } from '../search/research-metric-aliases';
 import {
@@ -364,13 +368,15 @@ export class AnalysisSessionService {
         '手动字段映射用于普通表格分析。年度已核验数据保留原始口径。',
       );
     const context = searchContext(run.filters, run.resultJson);
-    const queryPlan = scopeBeaStateGdpGrowthPlan(
-      withSavedResearchSemantics(
-        buildResearchQueryPlanLite(dto.query.trim(), context),
-        selectedSources,
-        searchContext(run.filters, {}).indicators,
+    const queryPlan = scopeUnWupUrbanizationPlan(
+      scopeBeaStateGdpGrowthPlan(
+        withSavedResearchSemantics(
+          buildResearchQueryPlanLite(dto.query.trim(), context),
+          selectedSources,
+          searchContext(run.filters, {}).indicators,
+        ),
+        searchContext(run.filters, {}),
       ),
-      searchContext(run.filters, {}),
     );
     const scopedSources = annual
       ? selectedSources
@@ -1021,16 +1027,26 @@ export class AnalysisSessionService {
     const explicit = rankable.filter((item) =>
       requestedIndicatorIds?.includes(item.id),
     );
+    // F02 categories define their own percentage series. A broad catalog match
+    // for urbanization rate must not add an unobserved national-definition series.
+    const usesWupCategories =
+      sources.length > 0 && sources.every(
+        (source) => source.metadata?.format === UN_WUP_URBANIZATION_FORMAT,
+      );
+    const selectedCatalogIndicators = usesWupCategories
+      ? []
+      : selection.selected;
     const extractionCatalog = [
-      ...selection.selected,
+      ...selectedCatalogIndicators,
       ...explicit.filter(
         (item) =>
-          !selection.selected.some((selected) => selected.id === item.id),
+          !selectedCatalogIndicators.some((selected) => selected.id === item.id),
       ),
     ];
     const preferredCodes = uniqueIds([
-      ...selection.preferredCodes,
-      ...queryPlan.preferredIndicatorCodes,
+      ...(usesWupCategories
+        ? []
+        : [...selection.preferredCodes, ...queryPlan.preferredIndicatorCodes]),
       ...explicit.map((item) => item.code),
     ]);
     const dimensionHints = inferQueryDimensionHints(query);
@@ -1688,7 +1704,8 @@ export class AnalysisSessionService {
         const rowLimit =
           source.metadata?.analysisProvider === 'un-wpp-2024' ||
           source.metadata?.analysisProvider === 'owid-grapher' ||
-          source.metadata?.format === 'bea-sagdp11'
+          source.metadata?.format === 'bea-sagdp11' ||
+          source.metadata?.format === UN_WUP_URBANIZATION_FORMAT
             ? 25_000
             : 1_000;
         if (values.length > rowLimit) truncatedSources += 1;
@@ -1712,6 +1729,8 @@ export class AnalysisSessionService {
             typeof (value.citation as Record<string, unknown>).valueRef ===
               'string';
           const catalogIndicator = inferredIndicatorFor(value);
+          const isWupUrbanization =
+            source.metadata?.format === UN_WUP_URBANIZATION_FORMAT;
           // A label match alone cannot establish a conversion. Keep the
           // original unit in its own series, separate from catalog totals.
           const originalUnit = sourceUnit(value);
@@ -1731,7 +1750,7 @@ export class AnalysisSessionService {
           // A catalog label does not identify a particular source category.
           // Keep verified layout categories in independent original-unit series.
           const preserveLayoutCategory =
-            isModelLayout &&
+            (isModelLayout || isWupUrbanization) &&
             !matchedMappings.length &&
             Boolean(categoryOf(value).category);
           const inferredIndicator =
@@ -1824,6 +1843,7 @@ export class AnalysisSessionService {
           }
           if (
             (isModelLayout ||
+              isWupUrbanization ||
               ((source.origin === 'upload' ||
                 source.metadata?.provider === 'site-navigation') &&
                 /^(xlsx?|csv|json|bea-sagdp11)$/.test(
@@ -1834,7 +1854,9 @@ export class AnalysisSessionService {
           ) {
             const dimensions = periodAndEntity(value);
             const valueColumnOnly =
-              isModelLayout || source.metadata?.format === 'bea-sagdp11';
+              isModelLayout ||
+              isWupUrbanization ||
+              source.metadata?.format === 'bea-sagdp11';
             const cells = uploadedNumericCells(value, dimensions.period).filter(
               (cell) => !valueColumnOnly || cell.field === 'value',
             );
@@ -1842,7 +1864,7 @@ export class AnalysisSessionService {
               const category = categoryOf(value);
               const name =
                 source.metadata?.tableMapping === undefined
-                  ? isModelLayout && category.category
+                  ? (isModelLayout || isWupUrbanization) && category.category
                     ? `${cell.label} · ${category.category}`
                     : cell.label
                   : (source.metadata.tableMapping as ResearchTableMapping)
@@ -2192,6 +2214,8 @@ export class AnalysisSessionService {
         ? undefined
         : officialWppOnly
           ? `已从联合国 WPP 2024 中方案官方年度文件读取 ${normalizedObservations.length} 条观测，覆盖 ${[...new Set(normalizedObservations.map((item) => item.entity))].join('、')}；人口总量为7月1日人口，出生人数与净迁移人数为年度人数，具体年份、单位及缺失情况见明细与提示。`
+          : usesWupCategories
+            ? `已从联合国 WUP 2025 F02 官方原表读取 ${normalizedObservations.length} 条年度观测，覆盖 ${[...new Set(normalizedObservations.map((item) => item.entity))].join('、')}。数据采用 Degree of Urbanization 分类口径，保留 Rural（农村）、Towns（城镇）、Cities（城市）与 Cities and Towns（城市和城镇合计）的人口占比，单位为百分比。Cities and Towns 是合计类别，各类数据可按原表单元格引用核查。`
           : await this.chat.summarizeAnalysis(
               query,
               normalizedObservations.map((item) => ({
@@ -2377,12 +2401,14 @@ export class AnalysisSessionService {
     };
     const names = collectDisplayNames(display);
     const translationStartedAt = Date.now();
-    const translations = await this.chat.translateDisplayNames(names);
+    const translations: Record<string, string> = usesWupCategories
+      ? {}
+      : await this.chat.translateDisplayNames(names);
     logPrepareStage(
       'translate',
       `stageMs=${Date.now() - translationStartedAt} names=${names.length}`,
     );
-    if (names.some((name) => !translations[name]))
+    if (!usesWupCategories && names.some((name) => !translations[name]))
       warnings.push('部分英文名称暂未获得可靠中文译名，已保留原名。');
     logPrepareStage(
       'complete',
